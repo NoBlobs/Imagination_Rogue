@@ -663,6 +663,7 @@ void frag_csw_request(fwaddr_t new_ctx)
 	csw.req = true;
 	csw.yield_to = new_ctx;
 	TRACE(SFID_CSW_11);
+	hcs_arm(DM_FRAG);
 }
 
 /**
@@ -698,6 +699,7 @@ bool frag_csw_end(struct dm_state *s, uint32_t ev)
 
 	if (!csw.req)
 		return false;
+	hcs_disarm(DM_FRAG);
 	csw.req = false;
 	if (!ctx)
 		return false;

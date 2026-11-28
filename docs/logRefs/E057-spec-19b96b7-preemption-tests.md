@@ -101,4 +101,4 @@ default (`OS_CTXSWITCH_CDM_EN` = 0).
   mainline kernel cannot set `OS_CTXSWITCH_FRAG_EN`.
 - The Q42 discard removes the second HWR.
 - The CDM store behaves as the original firmware does (unusable on this host).
-- The TA store waits for Q43.
+- The TA store waits for Q43 (answered in `769e2ba` and implemented in [E058](E058-spec-769e2ba-ta-store.md)).

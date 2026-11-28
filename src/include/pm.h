@@ -75,6 +75,7 @@ static_assert(sizeof(struct pm_freelist) == 0x40);
 #define HWRT_FLAGS               0x0A8
 /** ``hwrtdata.flags``: a partial render ran in this frame (Q31 answer). */
 #define HWRT_FLAGS_PRIOR_PR      0x8     /* a partial render ran (Q31 answer) */
+#define HWRT_FLAGS_TA_STORED     0x400   /* the TA was stored: the next kick resumes (Q43) */
 #define HWRT_STATE               0x0AC
 #define HWRT_FREELISTS           0x0B0
 #define HWRT_VHEAP_TABLE         0x0C8
@@ -243,6 +244,9 @@ void spm_geom_kick(fwaddr_t hwrt, fwaddr_t cmd_fw, const void *pr_fence,
 void spm_zsbuffer_update(fwaddr_t zsb, bool done, bool backing);
 bool spm_zsbuffer_cleanup(fwaddr_t zsb);
 bool spm_pr_zs_unbacked(void);
+bool spm_active(void);
+/* The host freed an HWRTData or a free list: drop every reference to it (FW 0001). */
+void pm_resource_freed(fwaddr_t addr);
 void spm_oom(void);
 bool spm_pr_armed(fwaddr_t hwrt);
 bool spm_pr_fence_ok(const struct ufo *u);

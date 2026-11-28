@@ -319,6 +319,46 @@ void geom_rta_oom(uint8_t *hwrt, fwaddr_t memctx)
 	geom_rta_fill(hwrt, memctx, rtc);
 }
 
+/* ------------------------------------------- TA context store (Q43) */
+/*
+ * scheduler.md "TA (geometry / DM 2) context store and resume register
+ * protocol" (19b96b7, 769e2ba). The sources are the render context's
+ * static_render_context_state.ctxswitch_regs[0]
+ * (rogue_fwif_geom_registers_caswitch, render context + 0x130) and the
+ * geometry context state (rogue_fwif_geom_ctx_state).
+ */
+#define RCTX_GEOM_CSWITCH        0x130    /* render context: ctxswitch_regs[0] */
+#define GCS_VDM_BASE             0x00     /* geom_reg_vdm_context_state_base_addr */
+#define GCS_TA_BASE              0x10     /* geom_reg_ta_context_state_base_addr */
+#define GCS_STATE                0x18     /* geom_state[2], 10 u64 each */
+#define GCS_STATE_SIZE           80
+#define GS_STORE_TASK0           0x00
+#define GS_STORE_TASK1           0x08
+#define GS_STORE_TASK2           0x10
+#define GS_RESUME_TASK0          0x18
+#define GS_RESUME_TASK1          0x20
+#define GS_RESUME_TASK2          0x28
+#define GCTX_RESUME_ADDR         0x00     /* geom_ctx_state: vdm_call_stack_pointer */
+#define GCTX_USING_BUFFER        0x20     /* geom_current_idx (u16): 0 = A, 1 = B */
+#define GEOM_RESUME_TASK0_SIZE   0x38     /* cmd_geom regs: vdm_context_resume_task0_size */
+#define CR_TA_CTX_STATE_BASE     0x0CC0
+#define CR_VDM_STORE_TASK0       0x0438
+#define CR_VDM_STORE_TASK1       0x0440
+#define CR_VDM_STORE_TASK2       0x0448
+#define CR_VDM_RESUME_TASK0      0x0450
+#define CR_VDM_RESUME_TASK1      0x0458
+#define CR_VDM_RESUME_TASK2      0x0460
+#define CR_VDM_STORE_START       0x0468
+#define CR_VDM_STORE_STATUS      0x0430   /* bit 0: done, bit 1: stored (NEED_RESUME) */
+#define OS_CTXSWITCH_GEOM_EN     (1u << 1) /* ROGUE_FWIF_INICFG_OS_CTXSWITCH_GEOM_EN */
+
+/** The geometry context switch in progress (as ``csw`` in frag.c). */
+static struct {
+	bool req;
+	fwaddr_t stored, yield_to;
+} gcsw;
+
+
 /**
  * Kick a geometry (TA) command.
  *
@@ -359,9 +399,20 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	const uint8_t *common = hwrt ? fwptr(rd32(hwrt, HWRT_COMMON_FW_ADDR)) : NULL;
 	const uint8_t *gstate = fwptr(ctx->context_state_addr);
 	uint32_t slot;
+	bool resume;
 
 	if (!hwrt || !common || !hwrt_freelist(hwrt, PM_FL_LOCAL))
 		return false;   /* cannot run without a render target: retire */
+	/*
+	 * A stored TA (hwrtdata.flags bit 10, Q43) resumes. Assumption: its
+	 * first-kick work (PM reset, region-header init, layer reset) was done
+	 * before the store, so the resumed kick is a later kick.
+	 */
+	resume = rd32(hwrt, HWRT_FLAGS) & HWRT_FLAGS_TA_STORED;
+	if (resume)
+		flags &= ~GEOM_FLAGS_FIRSTKICK;
+	if (ctxaddr == gcsw.yield_to)
+		geom_csw_yield_done();  /* the higher-priority geometry runs now */
 	/* a later kick of a render an HWR broke: retire without touching the GPU (Q42) */
 	if (!(flags & GEOM_FLAGS_FIRSTKICK) &&
 	    hwrt_discard(DM_GEOM, ctxaddr, ctx, hwrt_fw, cmd_off))
@@ -407,9 +458,25 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		   rd64(common, COMMON_MSCTL_FLIPPED) : rd64(common, COMMON_MSCTL));
 	/* the spec reads pds_ctrl at cmd + 0x6C, padding in the public layout: observed 0 */
 	cr_write32(CR_PDS_CTRL_GEOM, 0);
-	if (gstate)
-		cr_write64(CR_VDM_CALL_STACK_PTR, rd64(gstate, 8)); /* call_stack_pointer_init */
-	cr_write64(CR_VDM_CTRL_STREAM_BASE, rd64(regs, 0x00));
+	if (resume && gstate) {
+		/*
+		 * TA resume (Q43): the VDM restarts from the stored state, the A/B
+		 * buffer flips, and the call stack pointer is the saved resume address.
+		 */
+		const uint8_t *cs = (const uint8_t *)fwptr(ctxaddr) + RCTX_GEOM_CSWITCH;
+		uint32_t cur = hw_rd32(gstate, GCTX_USING_BUFFER);
+		uint64_t ra = rd64(gstate, GCTX_RESUME_ADDR);
+
+		TRACE(SFID_CSW_14, ctxaddr, (uint32_t)(ra >> 32), (uint32_t)ra);
+		bcast_write64(CR_VDM_CTRL_STREAM_BASE, rd64(cs, GCS_VDM_BASE));
+		hw_wr32(gstate, GCTX_USING_BUFFER, (cur & ~0xFFFFu) | ((cur ^ 1) & 0xFFFFu));
+		TRACE(SFID_CSW_30, cur & 1, (cur ^ 1) & 1);
+		cr_write64(CR_VDM_CALL_STACK_PTR, ra);
+	} else {
+		if (gstate)
+			cr_write64(CR_VDM_CALL_STACK_PTR, rd64(gstate, 8)); /* call_stack_pointer_init */
+		cr_write64(CR_VDM_CTRL_STREAM_BASE, rd64(regs, 0x00));
+	}
 
 	/*
 	 * D. VDM context-state base (static render-context state, E028), the
@@ -460,7 +527,7 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		RTDATA_STATE_KICK_GEOM_FIRST : RTDATA_STATE_KICK_GEOM);
 	hw_wr32(hwrt, HWRT_OWNER_GEOM, ctxaddr);
 	TRACE(SFID_MAIN_119, ctxaddr, cmd_off, hwrt_fw, !!(flags & GEOM_FLAGS_FIRSTKICK),
-	      !!(flags & GEOM_FLAGS_LASTKICK), 0, ctx->pid, ctx->priority, rd32(cmd, 0),
+	      !!(flags & GEOM_FLAGS_LASTKICK), resume ? 1u : 0u, ctx->pid, ctx->priority, rd32(cmd, 0),
 	      hdr->ext_job_ref, hdr->int_job_ref);
 	cr_write32(CR_EVENT_CLEAR, EV_TA_FINISHED);
 	dm_start(DM_GEOM, ctxaddr, cmd_off, EV_TA_FINISHED, SFID_MAIN_8, slot);
@@ -488,13 +555,17 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
  * Args:
  *     s: The geometry data master's state.
  */
-void geom_done(struct dm_state *s)
+/**
+ * The flushes of TA finished: the VHeap store (when asked), the TPC and,
+ * when there is one, the RTC.
+ *
+ * Args:
+ *     vheap: Store the VHeap (a non-last kick, or a stored TA).
+ *     rtc: An RTC is programmed.
+ */
+static void geom_flush_tail(bool vheap, bool rtc)
 {
-	uint8_t *hwrt = fwptr(s->hwrt);
-	bool last = s->flags & GEOM_FLAGS_LASTKICK;
-	bool rtc = cr_read64(CR_RTC_BASE) != 0;
-
-	if (!last) {
+	if (vheap) {
 		cr_write32(CR_VHEAP_STORE, 1);
 		if (!cr_poll32(CR_VHEAP_STORE, 1, 0, 10000))
 			TRACE(SFID_DBG_2, 0xE0420B60u);
@@ -507,9 +578,35 @@ void geom_done(struct dm_state *s)
 	}
 	if (!cr_poll32(CR_TE_TPC_FLUSH, 0x40000000u, 0, 10000))
 		TRACE(SFID_DBG_2, 0xE0420C50u);
+}
 
+/**
+ * Save the PM stack pointers and last catalogue bases into the HWRTData,
+ * for a reload after another HWRTData evicted it.
+ *
+ * Args:
+ *     hwrt: The HWRTData.
+ */
+static void geom_save_pm(uint8_t *hwrt)
+{
+	hw_wr64(hwrt, HWRT_ALIST_SP, cr_read32(CR_PM_ALIST_SP));
+	hw_wr32(hwrt, HWRT_MLIST_SP, cr_read32(CR_PM_MLIST_SP));
+	hw_wr64(hwrt, HWRT_VCE_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_VCE0));
+	hw_wr64(hwrt, HWRT_TE_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_TE0));
+	hw_wr64(hwrt, HWRT_ALIST_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_ALIST0));
+}
+
+void geom_done(struct dm_state *s)
+{
+	uint8_t *hwrt = fwptr(s->hwrt);
+	bool last = s->flags & GEOM_FLAGS_LASTKICK;
+	bool rtc = cr_read64(CR_RTC_BASE) != 0;
+
+	geom_flush_tail(!last, rtc);
 	if (!hwrt)
 		return;
+	/* the TA ran to its end: nothing to resume (Q43 assumption) */
+	hw_wr32(hwrt, HWRT_FLAGS, rd32(hwrt, HWRT_FLAGS) & ~HWRT_FLAGS_TA_STORED);
 	/* render-target arrays: the hardware count of touched layers (Q31) */
 	/*
 	 * CR[0x0D20] counts the layers newly marked by this kick (Q35): it gives
@@ -524,10 +621,141 @@ void geom_done(struct dm_state *s)
 	}
 	if (last)
 		hw_wr32(hwrt, HWRT_GEOM_CACHES_ZEROING, 0);
-	hw_wr64(hwrt, HWRT_ALIST_SP, cr_read32(CR_PM_ALIST_SP));
-	hw_wr32(hwrt, HWRT_MLIST_SP, cr_read32(CR_PM_MLIST_SP));
-	hw_wr64(hwrt, HWRT_VCE_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_VCE0));
-	hw_wr64(hwrt, HWRT_TE_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_TE0));
-	hw_wr64(hwrt, HWRT_ALIST_LAST_CAT_BASE, cr_read64(CR_BIF_PM_CAT_BASE_ALIST0));
+	geom_save_pm(hwrt);
 	hw_wr32(hwrt, HWRT_STATE, RTDATA_STATE_GEOM_FINISHED);
+}
+
+/** Whether the geometry may be preempted (``OS_CTXSWITCH_GEOM_EN``, or ``EXP_CSW_FORCE``). */
+static bool geom_csw_enabled(void)
+{
+#ifdef EXP_CSW_FORCE
+	return true;
+#else
+	return g.osdata && (g.osdata->fw_os_config_flags & OS_CTXSWITCH_GEOM_EN);
+#endif
+}
+
+/**
+ * Ask the running TA to store its context, for a higher-priority geometry.
+ *
+ * Programs the VDM and TA state bases and the store/resume task words of
+ * the current A/B buffer, ORs the command's ``vdm_context_resume_task0_size``
+ * into ``0x0450``, then starts the store (``CR[0x0468] = 1``, ``CSW_17``).
+ * Not during out-of-memory handling (assumption: the SPM owns the TA then).
+ *
+ * Args:
+ *     new_ctx: Firmware address of the waiting context.
+ */
+void geom_csw_request(fwaddr_t new_ctx)
+{
+	const struct dm_state *s = &dms[DM_GEOM];
+	const struct fwcommoncontext *run = fwptr(s->ctx);
+	const struct fwcommoncontext *nc = fwptr(new_ctx);
+	const uint8_t *cs, *gs, *gctx, *ccb;
+	uint32_t buf;
+
+	if (!geom_csw_enabled() || gcsw.req || spm_active() || !run || !nc ||
+	    nc->priority <= run->priority)
+		return;
+	cs = (const uint8_t *)fwptr(s->ctx) + RCTX_GEOM_CSWITCH;
+	gctx = fwptr(run->context_state_addr);
+	ccb = fwptr(run->ccb_fw_addr);
+	if (!gctx || !ccb)
+		return;
+	TRACE(SFID_CSW_38, DM_GEOM, 0u, 0u, run->priority, 0u, 0u, nc->priority, 0u);
+	buf = hw_rd32(gctx, GCTX_USING_BUFFER) & 1;
+	gs = cs + GCS_STATE + GCS_STATE_SIZE * buf;
+	ccb += s->cmd_off + sizeof(struct ccb_cmd_header);     /* the running cmd_geom */
+	cr_write64(CR_VDM_CTX_STATE_BASE, rd64(cs, GCS_VDM_BASE));
+	cr_write64(CR_TA_CTX_STATE_BASE, rd64(cs, GCS_TA_BASE));
+	cr_write64(CR_VDM_STORE_TASK0, rd64(gs, GS_STORE_TASK0));
+	cr_write32(CR_VDM_STORE_TASK1, (uint32_t)rd64(gs, GS_STORE_TASK1));
+	cr_write64(CR_VDM_STORE_TASK2, rd64(gs, GS_STORE_TASK2));
+	cr_write64(CR_VDM_RESUME_TASK0, rd64(gs, GS_RESUME_TASK0) | rd32(ccb, GEOM_RESUME_TASK0_SIZE));
+	cr_write32(CR_VDM_RESUME_TASK1, (uint32_t)rd64(gs, GS_RESUME_TASK1));
+	cr_write64(CR_VDM_RESUME_TASK2, rd64(gs, GS_RESUME_TASK2));
+	cr_write32(CR_VDM_STORE_START, 1);
+	gcsw.req = true;
+	gcsw.yield_to = new_ctx;
+	TRACE(SFID_CSW_17);
+	hcs_arm(DM_GEOM);
+}
+
+/**
+ * Finish a TA whose store was requested, at ``TA_FINISHED``.
+ *
+ * Waits for ``CR[0x0430]`` bit 0. Without bit 1 the store came too late:
+ * the ``hwrtdata.flags`` resume bit is cleared and the normal completion
+ * follows. With it, the VDM resume pointer (``CR[0x0418]``) is saved in the
+ * geometry context state, ``hwrtdata.flags |= 0x400``, and the VHeap, TPC
+ * and RTC are flushed (``CSW_13``). ``CSW_16`` is logged in both cases. The PM stack pointers and
+ * catalogues are saved for a reload after eviction (as at TA finished). The
+ * caller flushes the geometry caches and releases the data master; the
+ * ``GEOM`` command is not retired.
+ *
+ * Args:
+ *     s: The geometry data master's state.
+ *
+ * Returns:
+ *     ``true`` when the TA was stored.
+ */
+bool geom_csw_end(struct dm_state *s)
+{
+	const struct fwcommoncontext *ctx = fwptr(s->ctx);
+	uint8_t *hwrt = fwptr(s->hwrt);
+	uint8_t *gctx;
+	uint32_t st;
+
+	if (!gcsw.req)
+		return false;
+	hcs_disarm(DM_GEOM);
+	gcsw.req = false;
+	if (!cr_poll32(CR_VDM_STORE_STATUS, 1, 1, 10000))
+		TRACE(SFID_DBG_2, 0xE0570001u);
+	st = cr_read32(CR_VDM_STORE_STATUS);
+	gctx = ctx ? fwptr(ctx->context_state_addr) : NULL;
+	TRACE(SFID_CSW_16);     /* also when the TA simply finished, as the reference logs */
+	if (!(st & 2) || !hwrt || !gctx) {
+		if (hwrt)
+			hw_wr32(hwrt, HWRT_FLAGS, rd32(hwrt, HWRT_FLAGS) & ~HWRT_FLAGS_TA_STORED);
+		gcsw.yield_to = 0;
+		return false;
+	}
+	hw_wr64(gctx, GCTX_RESUME_ADDR, cr_read64(CR_VDM_CALL_STACK_PTR));
+	hw_wr32(hwrt, HWRT_FLAGS, rd32(hwrt, HWRT_FLAGS) | HWRT_FLAGS_TA_STORED);
+	geom_flush_tail(true, cr_read64(CR_RTC_BASE) != 0);
+	geom_save_pm(hwrt);
+	TRACE(SFID_CSW_13, s->ctx);
+	gcsw.stored = s->ctx;
+	s->keep = true;         /* the GEOM command stays at the head: it is resumed later */
+	s->hwrt = 0;
+	return true;
+}
+
+/**
+ * The context a stored geometry context must let run first.
+ *
+ * Args:
+ *     ctxaddr: Firmware address of a context about to kick a geometry.
+ *
+ * Returns:
+ *     The higher-priority context it yields to, or 0.
+ */
+fwaddr_t geom_csw_yield_to(fwaddr_t ctxaddr)
+{
+	return gcsw.stored == ctxaddr ? gcsw.yield_to : 0;
+}
+
+/** Stop yielding the geometry data master. */
+void geom_csw_yield_done(void)
+{
+	gcsw.stored = 0;
+	gcsw.yield_to = 0;
+}
+
+/** Forget a geometry context switch (after a hardware recovery). */
+void geom_hwr_reset(void)
+{
+	gcsw.req = false;
+	geom_csw_yield_done();
 }

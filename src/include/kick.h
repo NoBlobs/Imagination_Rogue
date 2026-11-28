@@ -60,6 +60,9 @@ enum {
 void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status);
 uint64_t kick_bif_pc(uint32_t slot);
 void hwr_watchdog(void);
+/* Hard context switch watchdog of a context-store request. */
+void hcs_arm(uint32_t dm);
+void hcs_disarm(uint32_t dm);
 
 /* shared kick helpers (kick.c) */
 uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm);
@@ -89,3 +92,9 @@ void cdm_csw_request(fwaddr_t new_ctx);
 fwaddr_t cdm_csw_yield_to(fwaddr_t ctxaddr);
 void cdm_csw_yield_done(void);
 void cdm_hwr_reset(void);
+/* geometry (TA) context store and resume (scheduler.md, Q43) */
+void geom_csw_request(fwaddr_t new_ctx);
+bool geom_csw_end(struct dm_state *s);
+fwaddr_t geom_csw_yield_to(fwaddr_t ctxaddr);
+void geom_csw_yield_done(void);
+void geom_hwr_reset(void);

@@ -9,17 +9,17 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-11-28: Q43 (TA context store register mapping) is open. Q40–Q42 were
-answered in `05cfa90`, implemented in E056 and tested in E057.**
+**State on 2026-11-28: Q44 (HCS details and context-switch profiles) is open. Q40–Q42
+(`05cfa90`) are implemented in E056 and tested in E057; Q43 (`769e2ba`) in E058.**
 - Every question below has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole vkfwtest battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
 - **Still to implement:**
   - preemption (Q24, `steps.md` phase 8, optional): the 3D store and resume work (E056,
-    E057, behind `OS_CTXSWITCH_FRAG_EN` or `EXP_CSW_FORCE`). The CDM store is implemented
-    and, like the original firmware, faults on this host (E057). The TA store waits for
-    Q43;
+    E057, behind `OS_CTXSWITCH_FRAG_EN` or `EXP_CSW_FORCE`). The CDM store (E057) and
+    the TA store (E058) are implemented and behave like the original firmware on this host:
+    the CDM store faults, and the TA always finishes before storing;
   - on-demand `ZSBUFFER_BACKING` (Q23, Q30 item 4): implemented in E052 and revised with
     the Q41 answer in E056, but the mainline stack never uses it, so it is untested.
 
@@ -28,7 +28,52 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the vkfwtest battery
 
-#### Q43 — TA context store: which public fields are the "task sizes"? (open, 2026-11-28)
+#### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (open, 2026-11-28)
+
+[E059](logRefs/E059-hcs-watchdog.md) implements HCS from `scheduler.md` ("if the store does
+not complete in the configured time, the firmware forces the switch"), the public
+`runtime_cfg.hcs_deadline_ms`, and the strings `HWR_60`, `MAIN_132` (`Triggered HCS (see HWR
+logs)`) and `MAIN_133`. With a 1 ms deadline:
+- a 3D HCS recovers cleanly;
+- after an HCS that interrupts a **pending TA store**, the next first geometry kick hangs:
+  `CR[0x0C68]` stays 1 (`HW poll … reg:0x00000c68 val:0x00000001`) until the 30 s
+  watchdog. A normal HWR does not do this.
+
+1. **Deadline 0.** Does `hcs_deadline_ms == 0` (what the mainline host leaves) disable HCS,
+   or is there a default deadline?
+2. **When it is measured.** From the store request? Is it checked on the timer tick, or
+   with a dedicated timer?
+3. **What "force the switch" does.** A full HWR of the GPU, or a reset of the one data
+   master (`CTXSWITCH_SRESET_EN`: "soft reset")? Is the command being stored discarded,
+   or retried from the start? Which `hwr_type` and reset reason go to the host?
+4. **HCS during a TA store.** Besides the normal recovery, what must be reset so that the
+   next geometry kick's `0x0C68` completes?
+
+   Measured in [E060](logRefs/E060-kernel-ctx-switch-param.md):
+   - when HCS fires, `CR[0x0430]` already reads 1 (done, no `NEED_RESUME`) while the TA
+     still runs;
+   - the soft reset clears neither `0x0430` nor `0x0438`–`0x0460`;
+   - restoring `0x0CC0` and `0x0438`–`0x0460` to their values before the request (0) does
+     not help.
+
+   Is there a VDM/TA store abort or acknowledge, for example a write to `0x0430`? Or a
+   reset bit that the HCS recovery adds to the soft reset? Or does the reference never
+   force a TA store, waiting for `TA_FINISHED` as it does in practice?
+5. **`CTXSWITCH_PROFILE_*`** (init config flags bits 16–18: FAST 1, MEDIUM 2, SLOW 3,
+   NODELAY 4). What does each change: the delay before a store request, the HCS deadline,
+   something else? And with no profile (0)?
+6. **`CTXSWITCH_MODE_RAND`** (bit 0) and **`CTXSWITCH_SRESET_EN`** (bit 1): what does each
+   enable?
+
+**Assumptions until answered:**
+- 0 disables HCS;
+- the deadline starts at the request and is checked on the timer tick;
+- forcing is a recovery that discards the command;
+- the profile and mode flags are ignored.
+
+The mainline host enables none of this.
+
+#### Q43 — TA context store: which public fields are the "task sizes"? (answered in `769e2ba`: `vdm_context_resume_task0..2`, `task0` ORed with `cmd_geom.regs.vdm_context_resume_task0_size`; sources from render context `+0x130`; end at `TA_FINISHED`; implemented in E058)
 
 `scheduler.md` (`19b96b7`), "TA (geometry / DM 2) context store and resume", writes from
 "buffer `buf`'s store task descriptors":
@@ -51,8 +96,7 @@ and `vdm_context_resume_task3..4`. No field is named `*_size`.
 4. Which DM 2 completion event marks the end of a store: `TA_FINISHED` as usual, or also
    `TA_TERMINATE`?
 
-**Assumption until answered:** no TA store. A higher-priority geometry waits for the
-running one, which the reference also effectively does on this stack (Q24).
+**Answer (`769e2ba`, `scheduler.md`):** see the E058 summary.
 
 #### Q42 — After an HWR that discards a geometry, what happens to the 3D of that render? (answered in `05cfa90`: discard a 3D or non-first TA on an HWRTData in state `HWR`; implemented in E056)
 

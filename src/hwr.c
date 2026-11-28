@@ -26,6 +26,11 @@
 /* no public names (hardware-recovery.md) */
 /** ``ROGUE_FWIF_CONTEXT_FLAGS_NEED_RESUME`` (3D, core 0). */
 #define CTX_FLAGS_NEED_RESUME_BIT   0x1u
+
+/** ``CR_TIMER`` deadline of the pending store per data master (0: none). */
+static uint64_t hcs_deadline[DM_MAX];
+/** The last ``hcs_deadline_ms`` seen, to trace a change (``MAIN_133``). */
+static uint32_t hcs_ms_seen;
 #define CR_BIF_STALL                0x1340
 #define CR_BIF_PENDING_A            0x1350
 #define CR_BIF_PENDING_B            0x1338
@@ -193,6 +198,8 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
 			hwrts[n++] = dms[DM_FRAG].hwrt;
 		frag_hwr_reset();
 		cdm_hwr_reset();
+		memset(hcs_deadline, 0, sizeof(hcs_deadline));
+		geom_hwr_reset();
 		pm_hwr_reconstruct(hwrts, n);
 		dms[DM_GEOM].hwrt = 0;
 		dms[DM_FRAG].hwrt = 0;
@@ -246,16 +253,91 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
 	sched_run();
 }
 
+/* ----------------------------------------- hard context switch (HCS) */
+/*
+ * scheduler.md "Preemption": a context-store request arms the HCS watchdog;
+ * if the store does not complete in time the firmware forces the switch.
+ * The time is runtime_cfg.hcs_deadline_ms (public). Assumptions (Q44): 0
+ * (what the mainline host leaves) disables it, and forcing the switch is a
+ * recovery of the data master, as the public "Triggered HCS (see HWR logs)"
+ * suggests. The deadlines are declared at the top of the file.
+ */
+
+/**
+ * Arm the HCS watchdog for a context-store request.
+ *
+ * Args:
+ *     dm: The data master asked to store its context.
+ */
+void hcs_arm(uint32_t dm)
+{
+	uint32_t ms = g.runtime_cfg ? g.runtime_cfg->hcs_deadline_ms : 0;
+
+#ifdef EXP_HCS_MS
+	ms = EXP_HCS_MS;        /* test knob: the mainline host leaves it at 0 */
+#endif
+
+	if (ms != hcs_ms_seen) {
+		hcs_ms_seen = ms;
+		TRACE(SFID_MAIN_133, ms);
+	}
+	if (dm < DM_MAX)
+		hcs_deadline[dm] = ms ? gpu_timer() + (uint64_t)g.timer_ticks_per_ms * ms : 0;
+}
+
+/**
+ * Disarm the HCS watchdog: the store completed (or the task finished).
+ *
+ * Args:
+ *     dm: The data master.
+ */
+void hcs_disarm(uint32_t dm)
+{
+	if (dm < DM_MAX)
+		hcs_deadline[dm] = 0;
+}
+
+/**
+ * Force the context switch of a data master whose store missed its HCS
+ * deadline (``HWR_60``, ``MAIN_132``): the data master is recovered.
+ *
+ * Args:
+ *     now: The current ``CR_TIMER``.
+ *
+ * Returns:
+ *     ``true`` when a recovery was started.
+ */
+static bool hcs_check(uint64_t now)
+{
+	for (uint32_t d = 0; d < DM_MAX; d++) {
+		uint64_t dl = hcs_deadline[d];
+
+		if (!dl || !dms[d].busy || now < dl)
+			continue;
+		TRACE(SFID_HWR_60, d, (uint32_t)(now >> 32), (uint32_t)now,
+		      (uint32_t)(dl >> 32), (uint32_t)dl);
+		TRACE(SFID_MAIN_132, d);
+		memset(hcs_deadline, 0, sizeof(hcs_deadline));
+		hwr_recover(HWR_REASON_LOCKUP, 0, 0);
+		return true;
+	}
+	return false;
+}
+
 /**
  * Detect a data master that runs for too long; called from the timer tick.
  *
  * Compares each busy data master's run time with its context's
  * ``max_deadline_ms`` (or :c:macro:`HWR_TIMEOUT_DEFAULT_MS`) and starts a
- * lockup recovery for the first one over it.
+ * lockup recovery for the first one over it. A context store that missed
+ * its HCS deadline is recovered first.
  */
 void hwr_watchdog(void)
 {
 	uint64_t now = gpu_timer();
+
+	if (hcs_check(now))
+		return;
 
 	for (uint32_t d = 0; d < DM_MAX; d++) {
 		if (!dms[d].busy)

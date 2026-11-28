@@ -278,6 +278,7 @@ void cdm_csw_request(fwaddr_t new_ctx)
 	cdm_csw.req = true;
 	cdm_csw.yield_to = new_ctx;
 	TRACE(SFID_CSW_5);
+	hcs_arm(DM_CDM);
 }
 
 /**
@@ -301,6 +302,7 @@ static bool cdm_csw_end(struct dm_state *s)
 
 	if (!cdm_csw.req)
 		return false;
+	hcs_disarm(DM_CDM);
 	cdm_csw.req = false;
 	if (!ctx)
 		return false;
@@ -825,9 +827,11 @@ void kick_events(uint32_t ev)
 		cr_write32(CR_EVENT_CLEAR, s->event_mask);
 		/*
 		 * A 3D context store (no layer loop, no PM_3D_MEM_FREE, no retire,
-		 * Q40) or a compute context store (no retire): flush and release.
+		 * Q40), a compute or a TA context store (no retire; the TA's own
+		 * flushes are done by geom_csw_end, Q43): flush and release.
 		 */
-		if ((d == DM_FRAG && frag_csw_end(s, ev)) || (d == DM_CDM && cdm_csw_end(s))) {
+		if ((d == DM_FRAG && frag_csw_end(s, ev)) || (d == DM_CDM && cdm_csw_end(s)) ||
+		    (d == DM_GEOM && geom_csw_end(s))) {
 			dm_cache_flush(d);
 			cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
 			sched_dm_done(d);

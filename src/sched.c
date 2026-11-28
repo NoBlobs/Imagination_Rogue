@@ -418,12 +418,15 @@ static bool ctx_process(struct ctx_ent *e)
 					frag_csw_request(e->addr);
 				else if (dm == DM_CDM)
 					cdm_csw_request(e->addr);
+				else if (dm == DM_GEOM)
+					geom_csw_request(e->addr);
 				return progress;
 			}
-			if (dm == DM_FRAG || dm == DM_CDM) {
+			if (dm == DM_FRAG || dm == DM_CDM || dm == DM_GEOM) {
 				/* a stored context lets the context that preempted it run first */
 				fwaddr_t y = dm == DM_FRAG ? frag_csw_yield_to(e->addr) :
-							     cdm_csw_yield_to(e->addr);
+					     dm == DM_CDM ? cdm_csw_yield_to(e->addr) :
+							    geom_csw_yield_to(e->addr);
 
 				if (y) {
 					struct ctx_ent *w = ctx_find(y, false);
@@ -432,8 +435,10 @@ static bool ctx_process(struct ctx_ent *e)
 						return progress;
 					if (dm == DM_FRAG)
 						frag_csw_yield_done();
-					else
+					else if (dm == DM_CDM)
 						cdm_csw_yield_done();
+					else
+						geom_csw_yield_done();
 				}
 			}
 			if (!g.forced_idle) {
@@ -725,7 +730,10 @@ uint32_t sched_cleanup(uint32_t type, fwaddr_t addr)
 		return 0;
 	case CLEANUP_HWRTDATA:
 	case CLEANUP_FREELIST:
-		return kick_resource_busy(type, addr) ? KCCB_RTN_CLEANUP_BUSY : 0;
+		if (kick_resource_busy(type, addr))
+			return KCCB_RTN_CLEANUP_BUSY;
+		pm_resource_freed(addr);        /* no stale PM slot or SPM reference (FW 0001) */
+		return 0;
 	default:
 		return 0;
 	}

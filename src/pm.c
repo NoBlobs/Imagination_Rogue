@@ -303,6 +303,7 @@ void pm_invalidate(void)
 	memset(pm_slots, 0, sizeof(pm_slots));
 }
 
+
 /**
  * Which free lists the two PM contexts share (Q38): bit 1 set when the local
  * lists differ, bit 0 when the global lists differ.
@@ -599,6 +600,31 @@ void spm_reset(void)
 		prb_count(PRB_EXECUTED);
 	memset(&spm, 0, sizeof(spm));
 	memset(grown, 0, sizeof(grown));
+}
+
+/**
+ * Forget a resource the host has just freed (KCCB ``CLEANUP`` of an
+ * HWRTData or a free list, answered "not busy").
+ *
+ * A PM context that was loaded from it is no longer tracked: its free lists
+ * are not stored back, not synchronised and not collected for a
+ * reconstruction after an HWR, since the memory is gone (FW 0001: an HWR
+ * read a destroyed free list, ID ``0xDEADBEE0``, and its reconstruction
+ * never completed). The SPM forgets an HWRTData it was tracking.
+ *
+ * Args:
+ *     addr: Firmware address of the HWRTData or free list.
+ */
+void pm_resource_freed(fwaddr_t addr)
+{
+	for (uint32_t c = 0; c < 2; c++) {
+		struct pm_slot *sl = &pm_slots[c];
+
+		if (sl->hwrt == addr || sl->fl[0] == addr || sl->fl[1] == addr)
+			memset(sl, 0, sizeof(*sl));
+	}
+	if (spm.hwrt == addr)
+		spm_reset();
 }
 
 /**
@@ -1090,6 +1116,18 @@ bool spm_pr_armed(fwaddr_t hwrt)
 	return spm.st == SPM_WAIT_HW && spm.hwrt == hwrt;
 }
 
+/**
+ * Whether the SPM is handling an out-of-memory event of the running
+ * geometry (the TA must not be stored then).
+ *
+ * Returns:
+ *     ``true`` while the SPM is not idle.
+ */
+bool spm_active(void)
+{
+	return spm.st != SPM_NONE;
+}
+
 /** Record that the armed partial render was kicked. */
 void spm_pr_started(void)
 {
@@ -1286,8 +1324,9 @@ void pm_reconstruct_update(const uint32_t *ids, uint32_t n)
 			TRACE(SFID_HWR_55, id);
 		else
 			TRACE(SFID_HWR_53, id);
+		/* compare without the failure flag on both sides (FW 0001) */
 		for (uint32_t k = 0; k < recon.cnt; k++)
-			if (recon.ids[k] == id) {
+			if ((recon.ids[k] & ~FL_RECONSTRUCT_FAILED) == id) {
 				recon.ids[k] = recon.ids[--recon.cnt];
 				break;
 			}
