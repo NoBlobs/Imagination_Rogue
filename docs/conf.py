@@ -51,10 +51,17 @@ for _lib in (os.environ.get("LIBCLANG"), str(_wheel_lib), "/usr/lib/libclang.so"
         break
 
 hawkmoth_root = str(Path(__file__).resolve().parent.parent / "src")
+# The standard headers come from docs/clang-include/, never from the build
+# machine's clang: the libclang wheel and a system clang of another version
+# do not agree on the compiler's predefined macros (the GitHub runner's clang
+# 21 <stdint.h> needs __INT32_C, which libclang 18 does not define).
+hawkmoth_autoconf = []     # no stdinc from the host clang
 hawkmoth_clang = [
     "-target", "mipsel-unknown-elf",
     "-std=gnu23",
     "-ffreestanding",
+    "-nostdinc",
+    f"-isystem{Path(__file__).resolve().parent / 'clang-include'}",
     f"-I{hawkmoth_root}/include",
 ]
 hawkmoth_transform_default = "napoleon"   # Google-style comments
