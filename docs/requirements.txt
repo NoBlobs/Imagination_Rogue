@@ -2,4 +2,4 @@ sphinx>=8
 sphinx-rtd-theme
 sphinx-rtd-dark-mode
 hawkmoth
-clang
+libclang

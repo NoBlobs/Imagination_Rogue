@@ -35,13 +35,16 @@ exclude_patterns = [
 # Hawkmoth: the "Firmware (Source)" pages are generated from the /** */
 # documentation comments in src/ (Google style: Args:/Returns:, through napoleon),
 # parsed with libclang as the firmware is built: freestanding C23 for MIPS.
-# LIBCLANG=/path/to/libclang.so overrides the system library.
+# The `libclang` wheel (requirements.txt) ships its own libclang.so, so the
+# build needs no system LLVM (the GitHub runner has none). Without the wheel
+# the system library is used. LIBCLANG=/path/to/libclang.so overrides both.
 # ---------------------------------------------------------------------------
 import os
 
 import clang.cindex
 
-for _lib in (os.environ.get("LIBCLANG"), "/usr/lib/libclang.so",
+_wheel_lib = Path(clang.cindex.__file__).parent / "native" / "libclang.so"
+for _lib in (os.environ.get("LIBCLANG"), str(_wheel_lib), "/usr/lib/libclang.so",
              "/usr/lib64/libclang.so"):
     if _lib and Path(_lib).exists():
         clang.cindex.Config.set_library_file(_lib)
