@@ -158,3 +158,24 @@
 #define CR_DBG_KICKS_CDM        0x1A18  /* CDM kicks issued (shares EXC_CAUSE) */
 /** MTS_INTCTX at the last IRQ task entry (shares EXC_BADVA). */
 #define CR_DBG_INT_CTX          0x1A28  /* MTS_INTCTX at the last IRQ task entry (shares EXC_BADVA) */
+
+/* GPU-unit initialisation and power (boot-gpu-init.md; no public names except SLC_CTRL_BYPASS). */
+/** Dust / unit power request (bit 0 on/off, bit 1 trigger). */
+#define CR_POWER_REQ                    0x0038
+/** Active-dusts mask. */
+#define CR_ACTIVE_DUSTS                 0x0050
+/** PDS execution base (64-bit). */
+#define CR_PDS_EXEC_BASE                0x0610
+/** USC execution bases (64-bit). */
+#define CR_USC_EXEC_BASE0               0x4008
+#define CR_USC_EXEC_BASE1               0x4010
+#define CR_USC_EXEC_BASE2               0x4028
+/** Init-done handshakes (USC bank, PDS buffers, TE/PPP). */
+#define CR_INIT_DONE_A                  0x4068
+#define CR_INIT_DONE_B                  0x0660
+#define CR_INIT_DONE_C                  0x0670
+#define CR_INIT_DONE_D                  0x0CD8
+/** Unit reset pulse. */
+#define CR_UNIT_RESET_PULSE             0x6000
+/** SLC bypass control (64-bit, pvr_rogue_cr_defs.h). */
+#define CR_SLC_CTRL_BYPASS              0x3828

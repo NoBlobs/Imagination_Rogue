@@ -12,7 +12,7 @@ experimental.
 | GPU | BVNC | SoC | State |
 |---|---|---|---|
 | **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | runs on the board (status below) |
-| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | constants, boot and exception code written; GPU unit initialisation not implemented yet, so it does not build |
+| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | builds (boot, exception code and GPU unit initialisation written from its specification); not run on a K3 yet |
 
 ## Status (BXE-2-32, K1)
 
@@ -88,7 +88,7 @@ Requirements: GCC and binutils for `mipsel-elf` (default: `/opt/rgxcross`), pyth
 
 ```bash
 make -C src                        # BXE-2-32 (default BVNC=36.29.52.182)
-make -C src BVNC=36.56.104.183     # BXM-4-64 (stops at gpu_init.c for now)
+make -C src BVNC=36.56.104.183     # BXM-4-64 (not tested on hardware yet)
 ```
 
 The output is `build/rogue_<b.v.n.c>_v1.fw`, the container that the mainline

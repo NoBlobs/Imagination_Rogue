@@ -7,41 +7,17 @@
  * - :c:func:`gpu_power_on`: section C (XPU broadcast, ``SYS_BUS_SECURE``,
  *   BIF fault page, MTS task-context association) and section B (event
  *   routing).
- * - :c:func:`gpu_units_init`: section A (dusts, SLC bypass, reset pulse,
- *   PDS/USC execution bases, unit defaults, init-done handshakes).
- * - :c:func:`dust_power`: section D (power-island request).
+ * - :c:func:`gpu_units_init`: section A: powers the dusts, then runs the
+ *   GPU's own sequence (``bvnc_units_init`` in ``src/bvnc/<bvnc>/seq.c``).
+ * - ``dust_power`` (section D, power-island request) is per GPU, in ``seq.c``.
  */
 /**/
 #include "fw.h"
 #include "mips.h"
+#include "bvnc_seq.h"
 
-/*
- * Unit-initialisation steps a BVNC header may need that this file does not
- * implement yet (src/bvnc/<bvnc>/bvnc.h): fail the build rather than run the
- * BXE-2-32 sequence on another GPU.
- */
-#if defined(BVNC_NEEDS_INIT_MMU_INVAL) || defined(BVNC_NEEDS_SLC_SIZE_DETECT) || \
-    defined(BVNC_NEEDS_UNIT_SET_BITS) || defined(BVNC_NEEDS_MULTICORE_INDICES) || \
-    defined(BVNC_NEEDS_STARTED_BARRIER)
-#error "this BVNC needs unit-init steps gpu_init.c does not implement yet (BVNC_NEEDS_* in its src/bvnc header)"
-#endif
-
-/* Registers without a public name (boot-gpu-init.md). */
-#define CR_POWER_REQ            0x0038
-#define CR_ACTIVE_DUSTS         0x0050
-#define CR_UNIT_RESET_PULSE     0x6000
-#define CR_PDS_EXEC_BASE        0x0610
-#define CR_USC_EXEC_BASE0       0x4008
-#define CR_USC_EXEC_BASE1       0x4010
-#define CR_USC_EXEC_BASE2       0x4028
-#define CR_INIT_DONE_A          0x4068
-#define CR_INIT_DONE_B          0x0660
-#define CR_INIT_DONE_C          0x0670
-#define CR_INIT_DONE_D          0x0CD8
-#define CR_TPU_FILTER_MODE      0x17B8
 
 /* Public (pvr_rogue_cr_defs.h). */
-#define CR_SLC_CTRL_BYPASS      0x3828
 #define CR_BIF_FAULT_READ       0x13E0
 #define CR_SYS_BUS_SECURE       0xA100
 
@@ -101,7 +77,7 @@ void gpu_power_on(void)
  *     ``default_dusts_num_init`` from the runtime configuration, or 1 when
  *     it is 0 or more than 8.
  */
-static uint32_t num_dusts(void)
+uint32_t gpu_num_dusts(void)
 {
 	uint32_t n = g.runtime_cfg ? g.runtime_cfg->default_dusts_num_init : 0;
 
@@ -111,46 +87,14 @@ static uint32_t num_dusts(void)
 }
 
 /**
- * Request a dust power-island transition.
- *
- * Powering up first marks the dusts active. The request is written, then
- * the firmware waits (10 ms at most) for ``POWER_COMPLETE``.
- *
- * Args:
- *     on: Power the dusts up (``true``) or down.
- *
- * Returns:
- *     ``true`` when the transition completed without ``POWER_ABORT``.
- */
-bool dust_power(bool on)
-{
-	uint32_t req = on ? 1u : 0u;
-	uint32_t n = num_dusts();
-	bool ok;
-
-	if (on)
-		bcast_write32(CR_ACTIVE_DUSTS, (1u << n) - 1);
-	cr_write32(CR_XPU_BROADCAST, 1);
-	cr_write32(CR_EVENT_CLEAR, EV_POWER_COMPLETE | EV_POWER_ABORT);
-	cr_write32(CR_POWER_REQ, req);
-	cr_write32(CR_POWER_REQ, req | 2);
-	ok = cr_poll32(CR_EVENT_STATUS, EV_POWER_COMPLETE, EV_POWER_COMPLETE, 10000);
-	if (cr_read32(CR_EVENT_STATUS) & EV_POWER_ABORT)
-		ok = false;
-	cr_write32(CR_EVENT_CLEAR, EV_POWER_COMPLETE | EV_POWER_ABORT);
-	cr_write32(CR_XPU_BROADCAST, 1);
-	TRACE(SFID_POW_7, req, ok ? (1u << n) - 1 : 0);
-	return ok;
-}
-
-/**
  * Initialise the GPU units (``boot-gpu-init.md`` section A).
  *
- * Powers the dusts up, configures the SLC bypass, pulses the unit reset, sets
- * the PDS and USC execution bases, writes the unit defaults before and after
- * the init-done handshakes, and sets the TPU filter mode and the TPU, PBE,
- * ISP and TE defaults. Clock gating is left in AUTO, as the host configures
- * it.
+ * Powers the dusts up, then runs the BVNC's sequence. BXE-2-32: configures
+ * the SLC bypass, pulses the unit reset, sets the PDS and USC execution
+ * bases, writes the unit defaults before and after the init-done
+ * handshakes, and sets the TPU filter mode and the TPU, PBE, ISP and TE
+ * defaults. BXM-4-64: :c:func:`units_init_xe_tpu2`. Clock gating is left in
+ * AUTO, as the host configures it.
  */
 void gpu_units_init(void)
 {
@@ -169,70 +113,17 @@ void gpu_units_init(void)
 	if (!dust_power(true))
 		ok = false;
 
-	/* 3. SLC bypass (per BVNC: the SLC size) */
-	bcast_write32(CR_SLC_CTRL_BYPASS, cr_read32(CR_SLC_CTRL_BYPASS) | BVNC_SLC_BYPASS_LO_SET);
-	bcast_write32(CR_SLC_CTRL_BYPASS + 4, cr_read32(CR_SLC_CTRL_BYPASS + 4) | BVNC_SLC_BYPASS_HI_SET);
-
-	/* 4. reset pulse */
-	bcast_write32(CR_UNIT_RESET_PULSE, 1);
-	bcast_write32(CR_UNIT_RESET_PULSE, 0);
-
-	/* 5. PDS / USC execution bases */
-#ifdef EXP_NO_PDS_BASE
-	bcast_write64(CR_PDS_EXEC_BASE, 0);     /* E025: reproduce the E006 page fault */
-#else
-	bcast_write64(CR_PDS_EXEC_BASE, si->pds_exec_base);
-#endif
-	bcast_write64(CR_USC_EXEC_BASE0, si->usc_exec_base);
-	bcast_write64(CR_USC_EXEC_BASE1, si->usc_exec_base);
-	bcast_write64(CR_USC_EXEC_BASE2, si->usc_exec_base);
-
-	/* 6. unit defaults, part 1: before the init-done polls (per BVNC) */
-	static const struct { uint16_t off; uint32_t val; } defaults1[] = { BVNC_UNIT_DEFAULTS_1 };
-	for (uint32_t i = 0; i < sizeof(defaults1) / sizeof(defaults1[0]); i++)
-		bcast_write32(defaults1[i].off, defaults1[i].val);
-
-	/* 7. init-done handshakes */
-	bcast_write32(CR_INIT_DONE_A, 1);
-	if (!cr_poll32(CR_INIT_DONE_A, 1, 0, 10000))
-		ok = false;
-	bcast_write32(CR_INIT_DONE_B, 1);
-	bcast_write32(CR_INIT_DONE_C, 1);
-	bcast_write32(CR_INIT_DONE_D, 1);
-	if (!cr_poll32(CR_INIT_DONE_D, 1, 0, 10000))
+	/* 3-10. the BVNC's own sequence (src/bvnc/<bvnc>/seq.c) */
+	if (!bvnc_units_init(si))
 		ok = false;
 
-	/* 8. unit defaults, part 2: after the init-done polls (per BVNC) */
-	static const struct { uint16_t off; uint32_t val; } defaults2[] = { BVNC_UNIT_DEFAULTS_2 };
-	for (uint32_t i = 0; i < sizeof(defaults2) / sizeof(defaults2[0]); i++)
-		bcast_write32(defaults2[i].off, defaults2[i].val);
-
-	/*
-	 * 9. TPU filter/truncation mode and the TPU/PBE/ISP/TE unit defaults
-	 * (boot-gpu-init.md step 9; texture rounding, the TQ_3D NPOT copies).
-	 * Mode 8 unless only filter_flags bit 3 is set (mode 4); bit 1 forced.
-	 */
-	{
-		uint32_t f = si->filter_flags;
-		uint32_t mode = (!(f & 0x4) && (f & 0x8)) ? 4 : 8;
-
-		bcast_write32(CR_TPU_FILTER_MODE, mode);
-		bcast_write32(CR_TPU_FILTER_MODE, cr_read32(CR_TPU_FILTER_MODE) | 2);
-	}
-	static const struct { uint16_t off; uint32_t val; } defaults3[] = { BVNC_UNIT_DEFAULTS_3 };
-	for (uint32_t i = 0; i < sizeof(defaults3) / sizeof(defaults3[0]); i++)
-		bcast_write32(defaults3[i].off, defaults3[i].val);
-	for (uint32_t i = 0; i < BVNC_UNIT_ZERO_COUNT; i++)
-		bcast_write32(BVNC_UNIT_ZERO_BASE + 4 * i, 0);
-
-	/* 10. per-core index registers: single core (core 0 -> 0), reset value */
 
 	/* read-backs for the host-side sampler */
 	cr_write32(CR_DBG_UNITS_PDS, cr_read32(CR_PDS_EXEC_BASE + 4));
 	cr_write32(CR_DBG_UNITS_USC, cr_read32(CR_USC_EXEC_BASE0 + 4));
 
 	units_ready = ok;
-	TRACE(SFID_MAIN_69, ok ? (1u << num_dusts()) - 1 : 0);
+	TRACE(SFID_MAIN_69, ok ? (1u << gpu_num_dusts()) - 1 : 0);
 }
 
 /**

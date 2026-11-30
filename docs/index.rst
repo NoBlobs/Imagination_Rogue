@@ -27,8 +27,8 @@ firmware per GPU core (``make BVNC=<b.v.n.c>``, :doc:`firmware/build-and-toolcha
    * - **BXM-4-64**
      - ``36.56.104.183``
      - SpacemiT K3
-     - Constants, boot and exception code written; GPU unit
-       initialisation not implemented yet, so it does not build
+     - Builds (boot, exception code and GPU unit initialisation written
+       from its specification); not run on a K3 yet
 
 The documentation is written directly from the implementation in ``src/``,
 the host integration on the ``IMG-BXE-2-32`` Linux branch, and black-box

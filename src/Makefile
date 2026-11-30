@@ -29,8 +29,10 @@ CFLAGS  := $(TARGET) -std=$(STD) -O2 -g -ffreestanding -fno-builtin -fno-pic -mn
 ASFLAGS := $(TARGET) -fno-pic -mno-abicalls -G0 -I. -Iinclude -DBVNC_HEADER='"$(BVNC_H)"'
 
 SRCS_C  := main.c util.c kccb.c power.c mmu.c sched.c kick.c gpu_init.c hwr.c stats.c geom.c frag.c pm.c
+# per-GPU C: bvnc/<bvnc>/seq.c (the sequences that differ between GPUs, bvnc_seq.h)
+SRCS_BVNC := seq.c
 SRCS_S  := boot.S vectors.S
-OBJS    := $(addprefix $(BUILD)/obj/,$(SRCS_S:.S=.o) $(SRCS_C:.c=.o))
+OBJS    := $(addprefix $(BUILD)/obj/,$(SRCS_S:.S=.o) $(SRCS_C:.c=.o) $(SRCS_BVNC:.c=.o))
 
 ELF     := $(BUILD)/fw.elf
 FW      := $(BUILD)/rogue_$(BVNC)_v1.fw
@@ -40,12 +42,16 @@ all: $(FW)
 $(BUILD)/obj/%.o: %.c include/*.h $(BVNC_H) Makefile | $(BUILD)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# per-GPU C: bvnc/<bvnc>/seq.c
+$(BUILD)/obj/%.o: $(BVNC_DIR)/%.c include/*.h $(BVNC_H) Makefile | $(BUILD)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # per-GPU assembly: bvnc/<bvnc>/boot.S and vectors.S (same object names for every GPU)
 $(BUILD)/obj/%.o: $(BVNC_DIR)/%.S include/*.h $(BVNC_H) Makefile | $(BUILD)/obj
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(ELF): $(OBJS) fw.ld
-	python3 $(TOOLS)/check-trace-args.py include/sfid.h $(SRCS_C)
+	python3 $(TOOLS)/check-trace-args.py include/sfid.h $(SRCS_C) $(addprefix $(BVNC_DIR)/,$(SRCS_BVNC))
 	$(LD) -T fw.ld -o $@ $(OBJS)
 	$(OBJDUMP) -d $@ > $(BUILD)/fw.dis
 

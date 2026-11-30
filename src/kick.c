@@ -11,6 +11,7 @@
 /**/
 #include "kick.h"
 #include "pm.h"
+#include "bvnc_seq.h"
 
 /* Registers without a public name, from the spec. */
 #define CR_CDM_RUN                  0x0478
@@ -21,10 +22,9 @@
 #define CR_CDM_TERMINATE_PDS        0x04B8
 #define CR_CDM_TERMINATE_PDS1       0x04C0
 #define CR_TPU_BORDER_COLOUR_CDM    0x17A8
-#define CR_MULTICORE_COMPUTE_CTRL   0xF330
+#define CR_TPU_TAG_CDM_CTRL         0x1858  /* with TPU_DM_GLOBAL_REGISTERS */
 
 
-static void dm_cache_flush(uint32_t dm);
 
 /* ------------------------------------------------------------ BIF */
 /** Number of BIF page-catalogue slots; slot 0 belongs to the firmware. */
@@ -356,13 +356,15 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	struct fwcomputecontext *cctx = (struct fwcomputecontext *)ctx;
 	uint32_t slot, resume;
 
-	(void)cr_read32(CR_MULTICORE_SYSTEM);
-	bcast_write32(CR_MULTICORE_COMPUTE_CTRL, (cmd->execute_count << 8) | 1);
+	bvnc_cdm_multicore_ctrl(cmd);
 
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_CDM);
 	bif_set_index(DM_CDM, slot);
 
 	bcast_write64(CR_CDM_CTRL_STREAM_BASE, cmd->regs.cdm_ctrl_stream_base);
+#ifdef BVNC_FEAT_TPU_DM_GLOBAL_REGISTERS
+	bcast_write32(CR_TPU_TAG_CDM_CTRL, cmd->regs.tpu_tag_cdm_ctrl);
+#endif
 	bcast_write64(CR_TPU_BORDER_COLOUR_CDM, cmd->regs.tpu_border_colour_table);
 	bcast_write64(CR_CDM_CONTEXT_STATE_BASE, cmd->regs.cdm_context_state_base_addr);
 
@@ -473,7 +475,7 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	slc_flush_inval();      /* E020: rule out stale SLC lines in the PDS/PBE data */
 #endif
 #ifdef EXP_DM_FLUSH_PER_KICK
-	dm_cache_flush(DM_FRAG);        /* E026: rule out stale TPU/MCU/SLC data between TQs */
+	bvnc_dm_cache_flush(DM_FRAG);        /* E026: rule out stale TPU/MCU/SLC data between TQs */
 #endif
 #ifndef EXP_FRAG_CTRL
 #define EXP_FRAG_CTRL 1
@@ -559,8 +561,7 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	 * implemented (contexts are never stored).
 	 */
 	isp = r->isp_render & ~0x10u;
-	bcast_write32(CR_ISP_RENDER, isp);
-	bcast_write32(CR_PIXEL_LAUNCH, 1);      /* last write */
+	bvnc_tq_launch(isp);
 	cr_write32(CR_MTS_SCHEDULE, 0);         /* request a BG pass, as the original does */
 	return true;
 }
@@ -731,69 +732,6 @@ static void mmu_fault(void)
 	hwr_recover(HWR_REASON_MMU_FAULT, mmu, req);
 }
 
-/*
- * Per-job cache flush on completion, before the command is retired
- * (kick-compute-and-3d.md, "Completion: per-job cache flush", answer to Q14).
- * None of these registers has a public name except MCU_FENCE and the SLC.
- */
-#define CR_FLUSH_FE     0x4000
-#define CR_FLUSH_USC    0x0688
-#define CR_FLUSH_PDS    0x0668
-#define CR_FLUSH_TPU    0x1608
-#define CR_FLUSH_1480   0x1480
-#define CR_FLUSH_1488   0x1488
-#define CR_MCU_FENCE    0x1740
-#define CR_FLUSH_1720   0x1720
-#define CR_FLUSH_1728   0x1728
-
-/**
- * Per-job cache flush on completion, before the command is retired.
- *
- * Follows ``kick-compute-and-3d.md`` "Completion: per-job cache flush"
- * (answer to Q14; geometry values from Q19b): front end, USC, PDS and TPU
- * flushes, the MCU fence for the data master, then an SLC flush. Data
- * masters other than geometry, fragment and compute only flush the SLC.
- *
- * Args:
- *     dm: The data master that finished.
- */
-static void dm_cache_flush(uint32_t dm)
-{
-	bool frag = dm == DM_FRAG;
-
-	if (dm != DM_FRAG && dm != DM_CDM && dm != DM_GEOM) {
-		slc_flush_inval();
-		return;
-	}
-	static const struct {
-		uint32_t usc, pds, tpu, mcu_dm, f1720, slc;
-	} v[3] = {
-		/* geometry (answer to Q19b), fragment/transfer, compute */
-		{ 1, 5, 0x10001, 0x080, 0x27, 2 },
-		{ 2, 3, 0x38001, 0x180, 0x2B, 6 },
-		{ 4, 9, 0x10001, 0x280, 0x33, 8 },
-	};
-	uint32_t i = dm == DM_GEOM ? 0 : frag ? 1 : 2;
-
-	bcast_write32(CR_FLUSH_FE, 1);
-	bcast_write32(CR_FLUSH_USC, v[i].usc);
-	cr_poll32(CR_FLUSH_USC, v[i].usc, 0, 10000);
-	bcast_write32(CR_FLUSH_PDS, v[i].pds);
-	cr_poll32(CR_FLUSH_PDS, 1, 0, 10000);
-	bcast_write32(CR_FLUSH_TPU, v[i].tpu);
-	cr_poll32(CR_FLUSH_TPU, 1, 0, 10000);
-	if (frag)
-		bcast_write32(CR_FLUSH_1480, 1);
-	bcast_write32(CR_FLUSH_1488, 1);
-	bcast_write64(CR_MCU_FENCE, (uint64_t)v[i].mcu_dm << 32);
-	bcast_write32(CR_FLUSH_1720, v[i].f1720);
-	cr_poll32(CR_FLUSH_1728, 1, 0, 10000);
-	if (dm != DM_CDM)
-		write_barrier();
-	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, v[i].slc);
-	cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
-}
-
 /**
  * Handle GPU events.
  *
@@ -832,11 +770,13 @@ void kick_events(uint32_t ev)
 		 */
 		if ((d == DM_FRAG && frag_csw_end(s, ev)) || (d == DM_CDM && cdm_csw_end(s)) ||
 		    (d == DM_GEOM && geom_csw_end(s))) {
-			dm_cache_flush(d);
+			bvnc_dm_cache_flush(d);
 			cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
 			sched_dm_done(d);
 			continue;
 		}
+		if (d == DM_FRAG)
+			bvnc_frag_end_sync();
 		/* render-target array: next layer, before the flush and the retire */
 		if (d == DM_FRAG && frag_rta_next(s))
 			continue;
@@ -845,7 +785,7 @@ void kick_events(uint32_t ev)
 #ifdef EXP_SLC_ONLY_FLUSH
 		slc_flush_inval();      /* E023 control: the old SLC-only flush */
 #else
-		dm_cache_flush(d);
+		bvnc_dm_cache_flush(d);
 #endif
 		cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
 		if (d == DM_FRAG && s->hwrt)

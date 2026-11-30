@@ -11,6 +11,7 @@
 /**/
 #include "kick.h"
 #include "pm.h"
+#include "bvnc_seq.h"
 
 #define COMMON_SCREEN_PIXEL_MAX  0x04
 #define COMMON_MSCTL             0x08
@@ -63,7 +64,6 @@
 #define CR_RTC_CTRL              0x0CB8   /* 1 at kick, 2 = flush (TA finished) */
 #define CR_TE_TPC_STRIDE         0x0C48
 #define CR_TE_TPC_FLUSH          0x0C50   /* bit 30 */
-#define CR_TA_CACHE_INIT_FIRST   0x0258
 #define CR_TA_CACHE_INIT         0x0250
 #define CR_VHEAP_STORE           0x0260
 #define CR_RTA_ACTIVE            0x0D20
@@ -189,9 +189,7 @@ static void geom_pm_load(fwaddr_t ctxaddr, fwaddr_t memctx, fwaddr_t hwrt_fw, ui
 		if (rd32(hwrt, HWRT_GEOM_CACHES_ZEROING))
 			geom_zero_caches(ctxaddr, memctx, hwrt, common);
 		hw_wr32(hwrt, HWRT_GEOM_CACHES_ZEROING, 1);
-		cr_write32(CR_TA_CACHE_INIT_FIRST, 1);
-		if (!cr_poll32(CR_TA_CACHE_INIT_FIRST, 1, 0, 10000))
-			TRACE(SFID_DBG_2, 0xE0430258u);
+		bvnc_geom_first_kick_pm();
 		cr_write32(CR_PM_CTX_SEL_A, cr_read32(CR_PM_CTX_SEL_A) & ~0x10000u);
 		cr_write32(CR_PM_CTX_SEL_B, cr_read32(CR_PM_CTX_SEL_B) & ~0x100u);
 		cr_write32(CR_PM_RESET_A, 1);

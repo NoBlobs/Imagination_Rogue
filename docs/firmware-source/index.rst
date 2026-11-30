@@ -37,6 +37,7 @@ For how the pieces fit together, see :doc:`/firmware/index`.
    src-stats
    src-gpu_init
    src-util
+   bvnc-seq
    asm
 
 .. toctree::
@@ -51,5 +52,6 @@ For how the pieces fit together, see :doc:`/firmware/index`.
    inc-regs
    inc-mips
    inc-sfid
+   inc-bvnc_seq
    bvnc-36.29.52.182
    bvnc-36.56.104.183

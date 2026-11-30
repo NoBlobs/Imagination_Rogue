@@ -55,35 +55,62 @@ Per-GPU constants
 Everything that depends on the GPU core is in one directory,
 ``src/bvnc/<b.v.n.c>/``, selected with ``make BVNC=<b.v.n.c>`` (default
 ``36.29.52.182``, the BXE-2-32 of the K1; :doc:`/firmware-source/bvnc-36.29.52.182`).
-It holds the constants header ``bvnc.h`` and the GPU's own assembly,
-``boot.S`` and ``vectors.S`` (:doc:`/firmware-source/asm`): the boot and
-exception code is kept per GPU even where two GPUs are alike, so that a new
-architecture can change it freely. The header gives:
+Each GPU has the same three kinds of file there, and each cites only the
+``docsClean`` of its own GPU:
 
-* the BVNC and the ``.fw`` file name (``rogue_<b.v.n.c>_v1.fw``);
-* the device information of the container (``BVNC_FEAT_*``, ``BVNC_QUIRKS``,
-  ``BVNC_ERNS``), which ``tools/mkfw.py --bvnc`` reads from the header;
-* the hardware values of the code: the unit-default tables and the SLC bypass
-  of ``gpu_init.c``, and the tiles-in-flight cap of the 3D and transfer kicks.
-* the wired TLB layout (``TLB_WIRED_*``, ``TLB_NUM_WIRED``) that its
-  ``boot.S`` and ``vectors.S`` use.
+* ``bvnc.h``, the values (:doc:`/firmware-source/bvnc-36.29.52.182`): the
+  BVNC and the ``.fw`` name (``rogue_<b.v.n.c>_v1.fw``), the container's
+  device information (``BVNC_FEAT_*``, ``BVNC_QUIRKS``, ``BVNC_ERNS``, read by
+  ``tools/mkfw.py --bvnc``), the register tables of the unit initialisation,
+  the tiles-in-flight cap, and the wired TLB layout of the assembly;
+* ``boot.S`` and ``vectors.S``, the reset and exception code
+  (:doc:`/firmware-source/asm`);
+* ``seq.c``, the hardware sequences whose order or structure differs between
+  GPUs (:doc:`/firmware-source/bvnc-seq`), behind the interface of
+  ``include/bvnc_seq.h``: the GPU-unit initialisation, the dust power
+  request, the HWR soft reset, the per-job cache flush, the TQ_3D launch, the
+  multicore compute control, the end-of-render sync and the PM steps of the
+  first geometry kick.
 
-The BXM-4-64 (``36.56.104.183``) has its own ``boot.S`` and ``vectors.S``,
-written from its ``execution-environment.md``: ``Config.K0 = 3`` with the
-I-cache and D-cache initialised by index at boot, ``Status = 0x1C00``,
-``Compare = 0xFFFFFFFF``, every remap entry cleared, and one 4 MiB TLB entry
-for the register and broadcast banks (``Wired = 4``). Only KSEG0 (the
-exception code) is cached: the heap stays mapped uncached and the boot-data
-page is reached through KSEG1, so the C code needs no D-cache maintenance.
-Its build still stops at the ``#error`` of ``gpu_init.c`` (``BVNC_NEEDS_*``).
+How a difference between GPUs is handled:
 
-There are no defaults. A BVNC without a directory does not build, and a header
-that lacks a value fails to compile: another GPU never inherits this one's
-constants. Each value cites the ``docsClean`` of its own GPU.
+* a different **value** goes to ``bvnc.h``;
+* a different **order or structure** goes to ``seq.c``: each GPU writes its
+  whole sequence, even when it repeats most of another GPU's, and the shared
+  code only calls it;
+* a **hardware feature** declared in the device information stays an
+  ``#ifdef BVNC_FEAT_*`` in the shared code (for example ``0x1858 =
+  tpu_tag_cdm_ctrl`` with ``TPU_DM_GLOBAL_REGISTERS``), as the mainline
+  driver does with features.
 
-Moving these constants out of the code left the firmware unchanged:
-``.boot``, ``.exc``, ``.text`` and ``.data`` are byte-identical, as are the
-container's device information and header block.
+There are no defaults. A BVNC without a directory does not build, a header
+that lacks a value fails to compile, and a ``seq.c`` that lacks a function
+does not link: another GPU never inherits this one's constants or
+sequences.
+
+The BXM-4-64 (``36.56.104.183``): its ``boot.S`` and ``vectors.S`` follow its
+``execution-environment.md`` (``Config.K0 = 3`` with the I-cache and D-cache
+initialised by index, ``Status = 0x1C00``, ``Compare = 0xFFFFFFFF``, every
+remap entry cleared, one 4 MiB TLB entry for the register and broadcast banks,
+``Wired = 4``). Only KSEG0 (the exception code) is cached: the heap stays
+mapped uncached and the boot-data page is reached through KSEG1, so the C code
+needs no D-cache maintenance. Its ``seq.c`` differs from the BXE-2-32 one in:
+the unit initialisation (MMU cache invalidation, SLC bypass from the size in
+``0x3970``, ORed writes, core indices), the HWR soft-reset value
+(``0xFFEFFFF8F3FFFC1D``), the 3D flush (``0x1470``/``0x1478``) and the wrapper
+barrier for compute, the TQ_3D launch order (``0x0F00`` before
+``ISP_RENDER``), the ``ISP_ZLS_END`` wait, and no ``0x0258`` at the first
+geometry kick. It builds; nothing of it has run on a K3 yet. Not resolved
+(open points at the end of its ``bvnc.h``): the power request to ``0x0038``
+(the specification does not give the number of units, so its ``dust_power``
+still sends the plain request), the overalloc controls, and two places where
+its specification contradicts itself.
+
+For the BXE-2-32, moving the constants to ``bvnc.h`` left the firmware
+byte-identical. Moving the sequences to ``seq.c`` changes the image only by
+the calls between files: every object other than ``gpu_init.o``,
+``kick.o``, ``hwr.o`` and ``geom.o`` is byte-identical, and the moved
+functions are the same source (the flush minus the BXM-only steps).
 
 .. note::
 

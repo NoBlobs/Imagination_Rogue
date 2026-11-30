@@ -239,7 +239,8 @@ void sched_ufo_signal(const struct ufo *u);
 void gpu_power_on(void);
 void gpu_units_init(void);
 bool gpu_units_ready(void);
-bool dust_power(bool on);
+bool dust_power(bool on);           /* per BVNC: src/bvnc/<bvnc>/seq.c */
+uint32_t gpu_num_dusts(void);
 
 /* statistics, time correlation, HWR log, robustness (stats.c) */
 void stats_init(void);

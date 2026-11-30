@@ -7,10 +7,9 @@
 
 The BXM-4-64 of the SpacemiT K3, from its own specification
 (:dcm:`docsClean/BXM-4-64/ <README>`). The device information and the kick
-constants are complete. The unit-initialisation sequence is recorded as the
-specification gives it, but ``gpu_init.c`` does not implement it yet, so
-``make BVNC=36.56.104.183`` stops with an error naming the missing steps
-(``BVNC_NEEDS_*``). The open points for the specification team are listed at
+constants are complete, and the sequences that differ from other GPUs are in
+its ``seq.c`` (:doc:`bvnc-seq`); ``make BVNC=36.56.104.183`` builds, but
+nothing has run on a K3 yet. The open points for the specification team are listed at
 the end of the header.
 
 .. c:namespace:: bvnc_36_56_104_183

@@ -13,15 +13,8 @@
 /**/
 #include "kick.h"
 #include "pm.h"
+#include "bvnc_seq.h"
 
-/** ``CR_SOFT_RESET`` low word, first stage: every GPU unit except the MIPS and MTS wrapper. */
-#define SOFT_RESET_HWR_LO           0x13FFFC1Du
-/** ``CR_SOFT_RESET`` high word, first stage. */
-#define SOFT_RESET_HWR_HI           0xFFEFFE00u
-/** Low-word bits added in the second stage. */
-#define SOFT_RESET_HWR_LO2          0x10610000u   /* second stage, ORed in */
-/** High-word bits added in the second stage. */
-#define SOFT_RESET_HWR_HI2          0x00080004u
 
 /* no public names (hardware-recovery.md) */
 /** ``ROGUE_FWIF_CONTEXT_FLAGS_NEED_RESUME`` (3D, core 0). */
@@ -152,16 +145,7 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
 	cr_write32(CR_PM_PARTIAL_RENDER_ENABLE, 0);
 
 	/* 4. two-stage soft reset of the GPU units (not the MIPS / MTS wrapper) */
-	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
-	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
-	write_barrier();
-	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO | SOFT_RESET_HWR_LO2);
-	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI | SOFT_RESET_HWR_HI2);
-	(void)cr_read32(CR_SOFT_RESET);
-	udelay(10);
-	bcast_write32(CR_SOFT_RESET, 0);
-	bcast_write32(CR_SOFT_RESET + 4, 0);
-	(void)cr_read32(CR_SOFT_RESET);
+	bvnc_hwr_soft_reset();
 	TRACE(SFID_MAIN_27);
 
 	/* 5. re-initialise the units, unstall the BIF, TPU and SLC clean-up, BIF catalogue */

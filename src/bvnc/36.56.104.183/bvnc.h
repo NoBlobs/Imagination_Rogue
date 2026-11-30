@@ -10,11 +10,10 @@
  * ``clean-room-process.md``). The file and section are named with each
  * group.
  *
- * Status: the device information and the kick constants are complete. The
- * unit-initialisation sequence is recorded as the specification gives it,
- * but ``gpu_init.c`` only implements the BXE-2-32 sequence, so a build for
- * this BVNC stops with an error naming what is missing (``BVNC_NEEDS_*``).
- * The points the specification leaves open are listed at the end.
+ * Status: the device information and the kick constants are complete; the
+ * sequences that differ from other GPUs are in ``seq.c`` (this directory).
+ * It builds; nothing has run on a K3 yet. The points the
+ * specification leaves open are listed at the end.
  */
 #ifndef BVNC_36_56_104_183_H
 #define BVNC_36_56_104_183_H
@@ -98,13 +97,6 @@
  * a size-dependent SLC setup, extra steps), not only in values.
  */
 
-/** Steps gpu_init.c must implement for this GPU before it can build (see the #error there). */
-#define BVNC_NEEDS_INIT_MMU_INVAL       1   /* section 2.2: BCAST[0x12A0] = 0x1C, poll 0 */
-#define BVNC_NEEDS_SLC_SIZE_DETECT      1   /* section 2.3: CR[0x3970] -> SLC bypass */
-#define BVNC_NEEDS_UNIT_SET_BITS        1   /* section 4.3: |= writes */
-#define BVNC_NEEDS_MULTICORE_INDICES    1   /* section 5.1: 0xF338 / 0xF318 / 0x0890 */
-#define BVNC_NEEDS_STARTED_BARRIER      1   /* section 6: 0xBFC01800 = 1, ehb, sync */
-
 /** Section 2.2: MMU invalidation mask before the unit setup. */
 #define BVNC_INIT_MMU_INVAL_MASK        0x1C
 
@@ -131,33 +123,37 @@
 	{ 0x18D0, 0x007FC000 }, { 0x18E0, 0x007FC000 }
 
 /**
- * Sections 4.1 to 4.3: plain writes after the init-done polls (BIF, PM,
- * PDS, VDM/CDM, TE/PPP, ISP, PBE, TPU), in the specification's order.
+ * Sections 4.1 to 4.3, after the init-done polls, in the specification's
+ * order ({ register, operation, value }, broadcast writes): INIT_SET writes
+ * the value, INIT_OR ORs it into the current value (0x17B8 TPU enable,
+ * 0x1850 per-DM TPU control, 0x1858 CDM TPU control). The operation names
+ * are defined in seq.c.
  */
 #define BVNC_INIT_POST_POLL \
-	{ 0x13F8, 0x07 }, { 0x0358, 0x05 }, { 0x0244, 0x80 }, { 0x0240, 0x00 }, \
-	{ 0x20F8, 0x01 }, { 0x2010, 0x00 }, { 0x2100, 0x00 }, \
-	{ 0x0700, 0x01 }, { 0x0708, 0x01 }, { 0x06B0, 0x00 }, { 0x0470, 0x00 }, \
-	{ 0x1498, 0x01 }, { 0x0C78, 0x88 }, { 0x0C90, 0x3089705F }, \
-	{ 0x0C94, 0x3089705F }, { 0x0FA0, 0x88 }, { 0x1500, 0x80 }, \
-	{ 0x1710, 0x90000000 }, { 0x1714, 0x00 }, { 0x1780, 0x21 }, \
-	{ 0x1788, 0x20 }, { 0x178C, 0x20 }, \
-	{ 0x17C8, 0x04 }, { 0x17D0, 0x04 }, { 0x1800, 0x20 }, { 0x1810, 0x20 }, \
-	{ 0x1870, 0x20 }, { 0x1874, 0x20 }, { 0x1878, 0x20 }, { 0x187C, 0x20 }, \
-	{ 0x18E8, 0x0F }, { 0x18F0, 0x0F }, { 0x18F8, 0x0F }, { 0x1900, 0x0F }
-
-/**
- * Section 4.3: bits ORed into the current value ({ register, bits }):
- * TPU enable (XE_TPU2), per-DM TPU control, CDM TPU control
- * (tpu_tag_cdm_ctrl).
- */
-#define BVNC_INIT_POST_POLL_SET_BITS \
-	{ 0x17B8, 0x02 }, { 0x1850, 0x02 }, { 0x1858, 0x02 }
-
-/** Section 4.2: the PBE / MRT state table cleared to 0 (16 dwords, stride 4). */
-#define BVNC_UNIT_ZERO_BASE      0x15A0
-/** Number of registers in that block. */
-#define BVNC_UNIT_ZERO_COUNT     16
+	/* 4.1 BIF, PM, sidekick */ \
+	{ 0x13F8, INIT_SET, 0x7 }, { 0x0358, INIT_SET, 0x5 }, { 0x0244, INIT_SET, 0x80 }, \
+	{ 0x0240, INIT_SET, 0x0 }, { 0x20F8, INIT_SET, 0x1 }, { 0x2010, INIT_SET, 0x0 }, \
+	{ 0x2100, INIT_SET, 0x0 }, \
+	/* 4.2 PDS, VDM/CDM, TE/PPP, ISP, PBE */ \
+	{ 0x0700, INIT_SET, 0x1 }, { 0x0708, INIT_SET, 0x1 }, { 0x06B0, INIT_SET, 0x0 }, \
+	{ 0x0470, INIT_SET, 0x0 }, { 0x1498, INIT_SET, 0x1 }, { 0x0C78, INIT_SET, 0x88 }, \
+	{ 0x0C90, INIT_SET, 0x3089705F }, { 0x0C94, INIT_SET, 0x3089705F }, { 0x0FA0, INIT_SET, 0x88 }, \
+	{ 0x1500, INIT_SET, 0x80 }, \
+	/* 4.2 PBE / MRT state table 0x15A0..0x15DC cleared */ \
+	{ 0x15A0, INIT_SET, 0x0 }, { 0x15A4, INIT_SET, 0x0 }, { 0x15A8, INIT_SET, 0x0 }, \
+	{ 0x15AC, INIT_SET, 0x0 }, { 0x15B0, INIT_SET, 0x0 }, { 0x15B4, INIT_SET, 0x0 }, \
+	{ 0x15B8, INIT_SET, 0x0 }, { 0x15BC, INIT_SET, 0x0 }, { 0x15C0, INIT_SET, 0x0 }, \
+	{ 0x15C4, INIT_SET, 0x0 }, { 0x15C8, INIT_SET, 0x0 }, { 0x15CC, INIT_SET, 0x0 }, \
+	{ 0x15D0, INIT_SET, 0x0 }, { 0x15D4, INIT_SET, 0x0 }, { 0x15D8, INIT_SET, 0x0 }, \
+	{ 0x15DC, INIT_SET, 0x0 }, \
+	/* 4.3 TPU / MCU (XE_TPU2, TPU_DM_GLOBAL_REGISTERS) */ \
+	{ 0x1710, INIT_SET, 0x90000000 }, { 0x1714, INIT_SET, 0x0 }, { 0x1780, INIT_SET, 0x21 }, \
+	{ 0x1788, INIT_SET, 0x20 }, { 0x178C, INIT_SET, 0x20 }, { 0x17B8, INIT_OR, 0x2 }, \
+	{ 0x17C8, INIT_SET, 0x4 }, { 0x17D0, INIT_SET, 0x4 }, { 0x1800, INIT_SET, 0x20 }, \
+	{ 0x1810, INIT_SET, 0x20 }, { 0x1850, INIT_OR, 0x2 }, { 0x1858, INIT_OR, 0x2 }, \
+	{ 0x1870, INIT_SET, 0x20 }, { 0x1874, INIT_SET, 0x20 }, { 0x1878, INIT_SET, 0x20 }, \
+	{ 0x187C, INIT_SET, 0x20 }, { 0x18E8, INIT_SET, 0xF }, { 0x18F0, INIT_SET, 0xF }, \
+	{ 0x18F8, INIT_SET, 0xF }, { 0x1900, INIT_SET, 0xF }
 
 /*
  * MIPS TLB layout, used by boot.S and vectors.S (this directory):
@@ -193,6 +189,18 @@
  * 4. Section 4.3 writes only BCAST[0x17B8] |= 2: is the TPU filter mode
  *    (a value written from sysinit.filter_flags) not programmed on this GPU?
  * 5. Section 3.1: BCAST[0x6000] = 0 only: no 1 -> 0 unit reset pulse?
+ * 6. power-management.md section 2.1/2.3: the power request (0x0038) is
+ *    DIR | 0x200 | units << 10 | dusts << 24, wrapped in a soft-reset
+ *    assert/release; the number of units (n_units) is not given. dust_power()
+ *    in seq.c still sends the plain request (DIR only, no soft reset), which this
+ *    GPU may reject.
+ * 7. HWR soft reset: hardware-recovery.md step 9 asserts the standard value
+ *    and ORs the extra bits; power-management.md section 2.2 says the HWR
+ *    path only ORs the extra bits into the current value. The first is
+ *    implemented (bvnc_hwr_soft_reset in seq.c).
+ * 8. kick-compute-and-3d.md section 2.1.1 c) names 0x0F48 "isp_zload_base",
+ *    where section 2.1 step 20 and partial-render-spm.md give ISP_ZLSCTL;
+ *    the code follows the latter.
  */
 
 #endif
