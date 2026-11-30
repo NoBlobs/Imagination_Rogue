@@ -5,10 +5,13 @@
 Hardware
 ========
 
-Hardware reference for the **Imagination Rogue BXE-2-32** GPU (BVNC
-``36.29.52.182``) and its integration in the **SpacemiT K1** SoC. These pages
-consolidate the hardware behaviour documented in the clean-room specification
-:dc:`docsClean/ <README>`, the public upstream ``drm/imagination`` / Mesa
+Hardware reference for the Imagination Rogue B-Series GPUs supported by the
+firmware. These pages currently cover the **BXE-2-32** (BVNC
+``36.29.52.182``) and its integration in the **SpacemiT K1** SoC; the
+BXM-4-64 (SpacemiT K3) is described for now by its own clean-room
+specification, :dcm:`docsClean/BXM-4-64/ <README>`. They consolidate the
+hardware behaviour documented in the clean-room specification
+:dc:`docsClean/BXE-2-32/ <README>`, the public upstream ``drm/imagination`` / Mesa
 definitions, and black-box silicon measurements recorded in
 :lr:`docs/logRefs/ <>`.
 

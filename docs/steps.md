@@ -4,7 +4,7 @@
 # Steps to finish the firmware
 
 The roadmap from the current state to a firmware that passes the acceptance oracle of
-[`docsClean/board-testing-oracle.md`](../docsClean/board-testing-oracle.md). Phases are in
+[`docsClean/BXE-2-32/board-testing-oracle.md`](../docsClean/BXE-2-32/board-testing-oracle.md). Phases are in
 dependency order. Each step gives:
 - **Do:** the work to implement;
 - **Spec:** the `docsClean/` section it rests on;
@@ -344,11 +344,11 @@ and resumes without faults.
    - `HW poll .* failed`, `BIF.*fault`, `MMU.*fault`, `FW fault`, `Lockup`;
    - `Discarded cmd`, `FWCCB.*112`, `device lost`, `error -22`.
 
-   Save a summary in `docs/logRefs/data/`.
+   Save a summary in `docs/logRefs/36.29.52.182/data/`.
 3. **Stability:** `tools/stab-run.sh` with rendering included, plus wider groups
    (`draw.*`, `renderpasses.*`). Never run `memory.allocation.basic.*` unguarded.
 4. **Docs:** update the `.rst` pages (status, kicks, PM/SPM), the README and
-   `questions.md`. Record every step as an experiment in `docs/logRefs/`.
+   `questions.md`. Record every step as an experiment in `docs/logRefs/<bvnc>/`.
 5. **Release:** tag a version once stages A–D pass on the default build.
 
 ---

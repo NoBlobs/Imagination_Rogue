@@ -1,3 +1,6 @@
-[submodule "docsClean"]
-	path = docsClean
+[submodule "docsClean_BXE-2-32"]
+	path = docsClean/BXE-2-32
 	url = https://github.com/NoBlobs-docsClean/Imagination_BXE-2-32
+[submodule "docsClean_BXM-4-64"]
+	path = docsClean/BXM-4-64
+	url = https://github.com/NoBlobs-docsClean/Imagination_BXM-4-64

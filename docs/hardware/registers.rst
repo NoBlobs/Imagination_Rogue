@@ -207,7 +207,7 @@ Values left by the host after boot (``E007``)
 =============================================
 
 From the read-only register survey with the clean firmware idle
-(:exp:`E007`, raw dump :lr:`data/survey-0-2000.txt`):
+(:exp:`E007`, raw dump :lr:`36.29.52.182/data/survey-0-2000.txt`):
 
 .. list-table::
    :header-rows: 1

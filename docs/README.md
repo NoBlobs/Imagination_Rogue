@@ -3,22 +3,24 @@
 
 # docs — project documentation
 
-This folder holds the documentation of the free Imagination Rogue **BXE-2-32**
-(BVNC `36.29.52.182`) GPU firmware for the **SpacemiT K1** SoC. It is written
+This folder holds the documentation of the free Imagination Rogue B-Series
+GPU firmware: the **BXE-2-32** (BVNC `36.29.52.182`, SpacemiT K1) and the
+**BXM-4-64** (BVNC `36.56.104.183`, SpacemiT K3, in progress). It is written
 by the clean team in reStructuredText (`.rst`) and built with Sphinx. It
-complements, and never modifies, the clean-room specification in
-[`../docsClean/`](../docsClean/README.md).
+complements, and never modifies, the clean-room specifications in
+[`../docsClean/BXE-2-32/`](../docsClean/BXE-2-32/README.md) and
+[`../docsClean/BXM-4-64/`](../docsClean/BXM-4-64/README.md).
 
 ## Structure
 
 ```
 docs/
 ├── index.rst            entry point, status overview and provenance labels
-├── hardware/            BXE-2-32 GPU and K1 SoC hardware as seen by the firmware
+├── hardware/            GPU and SoC hardware as seen by the firmware (BXE-2-32 / K1 so far)
 ├── linux-driver/        mainline Linux powervr driver integration and host contract
 ├── firmware/            clean-room GPLv3 firmware implementation
 ├── firmware-source/     reference generated from the /** */ comments in src/ (Hawkmoth)
-├── logRefs/             experiment log (E001…) and raw dumps in logRefs/data/
+├── logRefs/<b.v.n.c>/   experiment log per GPU (E001…), raw dumps in logRefs/<b.v.n.c>/data/
 ├── questions.md         questions for the clean-room spec maintainer (dirty team)
 ├── steps.md             roadmap: the remaining steps to finish the firmware
 ├── conf.py              Sphinx configuration (Read the Docs theme + dark mode)
@@ -73,8 +75,8 @@ make distclean  # also remove .venv/
   |---|---|---|
   | `:dc:` | ``:dc:`boot-gpu-init` `` | `docsClean/boot-gpu-init.md` at the pinned submodule commit |
   | `:dc:` with title | ``:dc:`docsClean/ <README>` `` | submodule root at the pinned commit |
-  | `:exp:` | ``:exp:`E013` `` | `docs/logRefs/E013-*.md` (warns if missing) |
-  | `:lr:` | ``:lr:`data/survey-0-2000.txt` `` | file or directory under `docs/logRefs/` on `main` |
+  | `:exp:` | ``:exp:`E013` ``, ``:exp:`36.56.104.183/E001` `` | `docs/logRefs/<bvnc>/E013-*.md`, BXE-2-32 when no BVNC is given (warns if missing) |
+  | `:lr:` | ``:lr:`36.29.52.182/data/survey-0-2000.txt` `` | file or directory under `docs/logRefs/` on `main` |
 
 ## Publishing (GitHub Pages)
 

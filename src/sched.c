@@ -39,6 +39,12 @@ struct ctx_ent {
 	bool pending;
 	/** The client CCB is unusable (bad command header or missing buffers). */
 	bool dead;
+	/**
+	 * The host cleaned the context up while one of its tasks ran: the entry
+	 * is freed when that task ends, without touching the context's memory
+	 * (FW 0002).
+	 */
+	bool freed;
 	/** The context's data master, from ``fwcommoncontext.dm``. */
 	uint8_t dm;
 	/** Cleanup control blocks of the kicks not yet retired (FIFO). */
@@ -52,7 +58,10 @@ struct ctx_ent {
 };
 
 /** The context table. */
-static struct ctx_ent ctxs[MAX_CTX];
+static struct ctx_ent ctxs[MAX_CTX] __attribute__((section(".persist")));
+/** ``ctxs`` holds a table from an earlier boot (E064). */
+#define CTXS_MAGIC      0x43545853u     /* "CTXS" */
+static uint32_t ctxs_magic __attribute__((section(".persist")));
 /** Per data master: the task it runs, if any (see :c:struct:`dm_state`). */
 struct dm_state dms[DM_MAX];
 /** Where the next round-robin pass starts. */
@@ -174,7 +183,36 @@ static void update_pow_state(void)
  */
 void sched_init(void)
 {
-	memset(ctxs, 0, sizeof(ctxs));
+	/*
+	 * Warm boot (E064): the host restarted the firmware after a power-off
+	 * without reloading it. Contexts whose kicks were consumed but whose
+	 * commands did not all run (a runtime suspend that raced new work) are
+	 * kept and processed again from their read offsets; otherwise they would
+	 * wait for the host's next kick, which may never come. A cold boot finds
+	 * the table zero (no magic) and starts empty.
+	 */
+#ifdef EXP_PERSIST_CTX
+	if (ctxs_magic == CTXS_MAGIC) {
+		uint32_t kept = 0;
+
+		for (uint32_t i = 0; i < MAX_CTX; i++) {
+			struct ctx_ent *e = &ctxs[i];
+
+			if (!e->used || e->freed) {
+				memset(e, 0, sizeof(*e));
+				continue;
+			}
+			e->pending = true;
+			e->cq_head = e->cq_count = 0;   /* no task survives a power-off */
+			kept++;
+		}
+		TRACE(SFID_DBG_4, 0xE0640001u, kept, 0u);
+	} else
+#endif
+	{
+		memset(ctxs, 0, sizeof(ctxs));
+		ctxs_magic = CTXS_MAGIC;
+	}
 	memset(dms, 0, sizeof(dms));
 	rr_next = 0;
 	kick_init();
@@ -535,7 +573,7 @@ void sched_run(void)
 		for (uint32_t k = 0; k < MAX_CTX; k++) {
 			struct ctx_ent *e = &ctxs[(rr_next + k) % MAX_CTX];
 
-			if (!e->used || !e->pending || e->dead)
+			if (!e->used || !e->pending || e->dead || e->freed)
 				continue;
 			if (ctx_process(e))
 				progress = true;
@@ -569,7 +607,11 @@ void sched_dm_done(uint32_t dm)
 		return;
 	s->busy = false;
 	e = ctx_find(s->ctx, false);
-	if (e && s->keep) {
+	if (e && e->freed) {
+		/* cleaned up while running: its memory is gone (FW 0002) */
+		s->keep = false;
+		e->used = false;
+	} else if (e && s->keep) {
 		/* a partial render: FRAG_PR stays at the head for the next one */
 		s->keep = false;
 		e->pending = true;
@@ -711,15 +753,27 @@ uint32_t sched_cleanup(uint32_t type, fwaddr_t addr)
 
 		if (!e)
 			return 0;
+		/*
+		 * Busy while a task runs or commands are queued (hardware-recovery.md
+		 * "Cleanup"). The mainline host does not retry a context cleanup and
+		 * frees the memory anyway (pvr_queue_destroy), so the firmware stops
+		 * using the context at once either way (FW 0002): a queued context
+		 * is dropped now, a running one when its task ends.
+		 */
 		for (uint32_t d = 0; d < DM_MAX; d++)
-			if (dms[d].busy && dms[d].ctx == e->addr)
+			if (dms[d].busy && dms[d].ctx == e->addr) {
+				e->freed = true;
+				e->pending = false;
 				return KCCB_RTN_CLEANUP_BUSY;
+			}
 		struct cccb_ctl *ctl = fwptr(ctx_ptr(e)->ccbctl_fw_addr);
+		bool queued = ctl && ctl->read_offset != ctl->write_offset && !e->dead;
 
-		if (ctl && ctl->read_offset != ctl->write_offset && !e->dead)
-			return KCCB_RTN_CLEANUP_BUSY;
+		frag_csw_yield_done();          /* no yield to or from a freed context */
+		cdm_csw_yield_done();
+		geom_csw_yield_done();
 		e->used = false;
-		return 0;
+		return queued ? KCCB_RTN_CLEANUP_BUSY : 0;
 	}
 	case CLEANUP_ZSBUFFER:
 		if (spm_zsbuffer_cleanup(addr)) {

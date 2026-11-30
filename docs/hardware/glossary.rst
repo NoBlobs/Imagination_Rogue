@@ -5,8 +5,9 @@
 Glossary
 ========
 
-Acronyms and terms used across the Imagination Rogue BXE-2-32 hardware, driver
-and firmware documentation (:dc:`glossary`).
+Acronyms and terms used across the Imagination Rogue B-Series hardware, driver
+and firmware documentation (:dc:`glossary`). Values given as examples are
+those of the BXE-2-32.
 
 .. list-table::
    :header-rows: 1

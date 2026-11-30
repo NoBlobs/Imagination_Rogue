@@ -58,8 +58,8 @@ translation model and MIPS virtual address map.
 Boot markers are mirrored to scratch register ``0x1A00`` so the host can
 inspect boot progress live via ``tools/gpu-regs.py``.
 
-Boot sequence (``src/boot.S``)
-==============================
+Boot sequence (``src/bvnc/36.29.52.182/boot.S``)
+================================================
 
 Every boot — cold or warm after runtime PM — executes the full sequence from
 ``0xBFC00000``:
@@ -106,8 +106,8 @@ runs ``gpu_power_on()`` and ``gpu_units_init()`` in ``src/gpu_init.c``
 (:doc:`../hardware/gpu-bringup`), publishes ``firmware_started = 1``,
 arms the 1 ms timer, processes any queued KCCB entries and enters ``WAIT``.
 
-Dynamic TLB refill and flush (``src/vectors.S``)
-================================================
+Dynamic TLB refill and flush (``src/bvnc/36.29.52.182/vectors.S``)
+==================================================================
 
 ``refill_main`` (``+0x000`` → ``+0xA00``) handles misses in ``0xC0xxxxxx``:
 

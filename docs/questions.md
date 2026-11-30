@@ -30,7 +30,7 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 #### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (open, 2026-11-28)
 
-[E059](logRefs/E059-hcs-watchdog.md) implements HCS from `scheduler.md` ("if the store does
+[E059](logRefs/36.29.52.182/E059-hcs-watchdog.md) implements HCS from `scheduler.md` ("if the store does
 not complete in the configured time, the firmware forces the switch"), the public
 `runtime_cfg.hcs_deadline_ms`, and the strings `HWR_60`, `MAIN_132` (`Triggered HCS (see HWR
 logs)`) and `MAIN_133`. With a 1 ms deadline:
@@ -49,7 +49,7 @@ logs)`) and `MAIN_133`. With a 1 ms deadline:
 4. **HCS during a TA store.** Besides the normal recovery, what must be reset so that the
    next geometry kick's `0x0C68` completes?
 
-   Measured in [E060](logRefs/E060-kernel-ctx-switch-param.md):
+   Measured in [E060](logRefs/36.29.52.182/E060-kernel-ctx-switch-param.md):
    - when HCS fires, `CR[0x0430]` already reads 1 (done, no `NEED_RESUME`) while the TA
      still runs;
    - the soft reset clears neither `0x0430` nor `0x0438`–`0x0460`;
@@ -100,8 +100,8 @@ and `vdm_context_resume_task3..4`. No field is named `*_size`.
 
 #### Q42 — After an HWR that discards a geometry, what happens to the 3D of that render? (answered in `05cfa90`: discard a 3D or non-first TA on an HWRTData in state `HWR`; implemented in E056)
 
-[E053](logRefs/E053-hwr-cache-zeroing.md) and
-[E054](logRefs/E054-freelist-reconstruction-hold.md) set up the following.
+[E053](logRefs/36.29.52.182/E053-hwr-cache-zeroing.md) and
+[E054](logRefs/36.29.52.182/E054-freelist-reconstruction-hold.md) set up the following.
 - A `multiframe` renderer keeps submitting frames on one device and one framebuffer.
 - Beside it, `hwr-frag` locks up the 3D.
 - The 30 s watchdog finds DM 3 locked (the guilty context) and DM 2 overrunning (the
@@ -133,7 +133,7 @@ The result is identical when the E053 zeroing or the E054 hold is disabled.
 
 #### Q41 — On-demand ZS/MSAA buffer backing: when to unback, and what to do when backing fails? (answered in `05cfa90`: unback only at cleanup; a failed backing lets `FRAG_PR` run without the buffer; implemented in E056)
 
-[E052](logRefs/E052-zsbuffer-on-demand.md) implements the request side from
+[E052](logRefs/36.29.52.182/E052-zsbuffer-on-demand.md) implements the request side from
 `partial-render-spm.md` ("requested on demand ... only when `cmd_geom.pr_buffer_fw_addr[]`
 is non-zero"), the public `rogue_fwif_prbuffer` (`buffer_id`, `on_demand`, `state`), the
 FWCCB/KCCB payloads and the public `SPM` trace strings (ids 21–31, 42, 46–52). The spec
@@ -160,7 +160,7 @@ The mainline kernel never fills `pr_buffer_fw_addr[]` (it only sets `frame_num` 
 
 #### Q40 — 3D context store and resume: what is saved, and how a store is told from a normal end? (answered in `05cfa90`: `0x0130` bit 3 and `0x1038` bit 0; `0x1008`, `0x0360`, `0x0370` saved; implemented in E056)
 
-Implementing preemption (`steps.md` phase 8, Q24). [E051](logRefs/E051-3d-store-probe.md)
+Implementing preemption (`steps.md` phase 8, Q24). [E051](logRefs/36.29.52.182/E051-3d-store-probe.md)
 requested a 3D store on our firmware (`BCAST[0x1000] = 1` while `(ISP_RENDER & 3) != 3`,
 when a higher-priority 3D waited, `vkfwtest prio-3d`):
 - the low-priority render ended about 40 k timer ticks after the request (instead of
@@ -230,7 +230,7 @@ With render-target arrays:
 
 #### Q38 — `vkfwtest stress`: intermittent lockups with four contexts (both firmwares) (answered in `1524931`: cross-context PM free-list sync; implemented in E049, `stress` 8/8; the remaining ~4 % failures were a bug in our sync, fixed in E050: 400/400)
 
-[E047](logRefs/E047-vkfwtest-investigation-tests.md). `stress` runs `multiframe`, `pre-ta`,
+[E047](logRefs/36.29.52.182/E047-vkfwtest-investigation-tests.md). `stress` runs `multiframe`, `pre-ta`,
 `pre-cdm` and `xfer` on four devices at once.
 - **With our firmware** it fails about half the time: 3 of 6 runs, with Mesa RTA off and on.
 - **The failing runs** show `Guilty overrunning` and `Guilty lockup` resets. The firmware
@@ -249,7 +249,7 @@ With render-target arrays:
 
 #### Q37 — Render-target array with load op LOAD: the background load reads layer 0 (answered by data, vkfwtest baselines `9d74761`: the manufacturer firmware fails step 3 the same way; E047)
 
-[E047](logRefs/E047-vkfwtest-investigation-tests.md). Most vkfwtest failures, including the
+[E047](logRefs/36.29.52.182/E047-vkfwtest-investigation-tests.md). Most vkfwtest failures, including the
 step-3 failure of Q36 and the `msaa` failure of Q34, were a Mesa synchronisation bug. Mesa
 ignores render-pass dependencies to `VK_SUBPASS_EXTERNAL`, so the read-back copy raced the
 render. vkfwtest now puts an explicit barrier before every read-back.
@@ -279,7 +279,7 @@ render. vkfwtest now puts an explicit barrier before every read-back.
 
 #### Q36 — Render-target array with load op LOAD: the clears of the touched layers are lost (answered in `88e48e7`: the manufacturer firmware fails the same way, Mesa side; bit 0 comes from the hardware/VDM stream)
 
-[E045](logRefs/E045-rta-fw-1.1.md), `vkfwtest rta` step 3 (vkfwtest after this change):
+[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md), `vkfwtest rta` step 3 (vkfwtest after this change):
 - the 6-layer colour image is filled by earlier render passes;
 - a render pass with load op `LOAD` and **no draw** runs `vkCmdClearAttachments` on layer 1
   (whole area) and layer 5 (an inner rect).
@@ -302,7 +302,7 @@ Mesa, step 3 passes too.
 
 #### Q34 — MSAA resolve in the PBE (`downscale`) writes nothing (`msaa` with `gs_rta_support`; answered in `b50fabe`; E047: it was the Mesa read-back race, `msaa` with RTA on now passes)
 
-[E045](logRefs/E045-rta-fw-1.1.md). When Mesa sees firmware 1.1 it turns `gs_rta_support` on, and
+[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md). When Mesa sees firmware 1.1 it turns `gs_rta_support` on, and
 with it it resolves MSAA attachments in the PBE at the end of the render
 (`attachment->is_pbe_downscalable`, PBE `REG_WORD0.downscale`, bit 56), instead of a separate
 transfer. With the old Mesa (no RTA) `vkfwtest msaa` passes. With RTA on, the render runs
@@ -315,7 +315,7 @@ transfer. With the old Mesa (no RTA) `vkfwtest msaa` passes. With RTA on, the re
 
 #### Q35 — `CR[0x0D20]` reads 0 at TA finished of the last kick (render-target arrays; answered in `b50fabe`, implemented in E045: bitmap scan at the last kick through a GPU-MMU walk)
 
-[E045](logRefs/E045-rta-fw-1.1.md). Six-layer render in two geometry kicks (`FIRSTKICK`, then
+[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md). Six-layer render in two geometry kicks (`FIRSTKICK`, then
 `LASTKICK`), RTC present:
 - **First kick:** `CR[0x0D20]` reads 6 at TA finished.
 - **Last kick:** we write `CR[0x0D20] = 6` before the kick, then it reads 0 at TA finished.
@@ -366,7 +366,7 @@ ours it reads `0` (E044). Our fragment kick does not write `rogue_fwif_frag_regs
 
 #### Q33 — Who supplies the render-target id to the end-of-tile program? (answered in `dd37220`: `BCAST[0x03D8]`; `rta` passes, E045)
 
-[E045](logRefs/E045-rta-fw-1.1.md). With firmware 1.1 and a public Mesa that enables
+[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md). With firmware 1.1 and a public Mesa that enables
 `gs_rta_support`, the layer loop runs (`Kick RTA render 2 of 6` … `6 of 6`). But every layer
 is written to layer 0: a 6-layer colour image shows the layer-5 clear colour in layer 0.
 - **Public Mesa:** for an image that is not 3D, the end-of-tile program computes the PBE
@@ -386,7 +386,7 @@ is written to layer 0: a 6-layer colour image shows the layer-5 clear colour in 
 
 #### Q30 — Restart after the second partial render on the same HWRTData (answered in `50055ae` and `partial-render-spm.md`; implemented in E049, `bigpb` passes; item 4, on-demand ZS backing, not implemented)
 
-[E043](logRefs/E043-pm-mmu-inval-first-kick-reset-hwr.md), `vkfwtest bigpb` frame 3 (4 M
+[E043](logRefs/36.29.52.182/E043-pm-mmu-inval-first-kick-reset-hwr.md), `vkfwtest bigpb` frame 3 (4 M
 triangles). The partial render now runs:
 - `FENCE_PR` is passed through the SPM failing-UFO check without being consumed;
 - the `FRAG_PR` is kicked with PM context 1 = the geometry's current catalogues and SPs,
@@ -418,7 +418,7 @@ With the full PM-MMU invalidation in the restart (SLC `0x10`, `BIF_CTRL_INVAL = 
 
 #### Q29b — The second HWRTData of a render-target dataset still fails (answered in `d244503`, fixed in E043)
 
-[E042](logRefs/E042-spec-fab1fc9-tpc-oom-init.md). The Q29 answer is implemented:
+[E042](logRefs/36.29.52.182/E042-spec-fab1fc9-tpc-oom-init.md). The Q29 answer is implemented:
 - the TA-finished sequence: VHEAP store, TPC flush `0x0C50` with its poll, RTC flush;
 - the full geometry cache flush;
 - RTC programming (`0x0CB0 = 0`, `0x0CE0 = 1/3`, `0x0CB8 = 1`, `0x0D20`);
@@ -464,7 +464,7 @@ Per HWRTData we write:
 
 #### Q29 — Why does the second render on a device stall the TA? (answered in `fab1fc9` and `d244503`; fixed in E042/E043, see Q29b; the later "frame 1" failures were a Mesa bug, E047)
 
-[E041](logRefs/E041-render-default-and-spm.md), `vkfwtest pre-3d`. One device draws the same
+[E041](logRefs/36.29.52.182/E041-render-default-and-spm.md), `vkfwtest pre-3d`. One device draws the same
 quad several times, and Mesa alternates the two HWRTData of the render-target dataset.
 
 Render 1 (HWRTData 0) works:
@@ -515,7 +515,7 @@ changes. In the same form as the other answers:
 #### Q16n — Input-attachment render: state outside the dumped ranges (resolved by the Q29b answer: `d32_sfloat.input.*` 72/72 in E043)
 
 Our second render now matches `input-attachment-dump.md` in every dumped range
-([E040](logRefs/E040-input-attachment-dump-diff.md)), and the shared-PB rule
+([E040](logRefs/36.29.52.182/E040-input-attachment-dump-diff.md)), and the shared-PB rule
 (`CONTEXT_PB_BASE` 3 → 0, no reload) is in place. It still faults on an IPF control read at
 `0x2000`.
 1. During that second render in the reference: the non-zero registers in `0x0800–0x0BFF`,
@@ -528,7 +528,7 @@ Our second render now matches `input-attachment-dump.md` in every dumped range
 
 #### Q16m — Input-attachment renders, `FRAG_PR`, and multi-kick geometry (answered; see E039; the input case was fixed with Q29b, E043)
 
-With the Q16l answer applied ([E038](logRefs/E038-zls-mem-free-and-depth.md)):
+With the Q16l answer applied ([E038](logRefs/36.29.52.182/E038-zls-mem-free-and-depth.md)):
 - `basic_draw` passes 203/331, with no failures (the rest is not supported);
 - `PM_3D_MEM_FREE` is seen after every render;
 - depth load and store work.
@@ -552,7 +552,7 @@ Open:
 
 #### Q16l — Remaining render items after the first working draws (answered, see E038)
 
-Since [E037](logRefs/E037-pm-list-sp-load-commands.md) the clean firmware renders:
+Since [E037](logRefs/36.29.52.182/E037-pm-list-sp-load-commands.md) the clean firmware renders:
 - `simple_draw` 4/4 and `api.smoke` 8/8;
 - `basic_draw` 201/331 (2 fail, 128 not supported);
 - no faults.
@@ -576,8 +576,8 @@ Open points, in priority order:
 #### Q16k — Loading the ALIST/MLIST stack pointers of PM context 1, and freeing the pages after the 3D (answered + E037: commands `0x0288`/`0x0190`)
 
 The geometry finishes, and **the first draw of a run renders correctly** 
-([E035](logRefs/E035-pm-freelist-load-commands.md),
-[E036](logRefs/E036-first-3d-render.md)). At the fragment kick we load PM context 1:
+([E035](logRefs/36.29.52.182/E035-pm-freelist-load-commands.md),
+[E036](logRefs/36.29.52.182/E036-first-3d-render.md)). At the fragment kick we load PM context 1:
 - local `0x0218`/`0x0230`/`0x0398`, then the command `0x0200`;
 - global `0x2078` bank, then the command `0x20A8`;
 - `0x02B0 = 0`, `0x02E0`, `PM_CAT_BASE_*1` = the catalogues the geometry built;
@@ -607,7 +607,7 @@ Problems:
 
 #### Q16j — The exact register writes from `Activate MemCtx` to `Load Freelist` (answered: free-list load commands, E035)
 
-With the Q16i answer applied ([E034](logRefs/E034-pm-copy-q16i-variants.md)), our register
+With the Q16i answer applied ([E034](logRefs/36.29.52.182/E034-pm-copy-q16i-variants.md)), our register
 state at the geometry kick matches every value the spec observed in the original:
 - `0xF320` = 0;
 - the unit values of the first load (`0x1500`, `0x1780`, `0x1788`, `0x178C`, `0x0FA0`,
@@ -632,7 +632,7 @@ step changes no register value. Sampling cannot settle this; it needs the origin
 
 #### Q16i — What action copies the loaded free list into the PM's live stack pointers? (answered in part, E034; resolved with Q16j/Q16k)
 
-With the Q16h answer applied ([E033](logRefs/E033-pm-first-load-flags.md)), our PM state
+With the Q16h answer applied ([E033](logRefs/36.29.52.182/E033-pm-first-load-flags.md)), our PM state
 after init equals the original's: the same non-zero list, with `0x20F8` going 0 → 1 at the
 load. At the first geometry load we write, in the observed order: `0x20F8 = 1`, `0x0240`,
 `0x03D0 = 0x100`, `0x03D4 = 1`, `0x0210`/`0x0224`, `0x20B8`/`0x20C0`/`0x20D0`/`0x20D4`,
@@ -659,7 +659,7 @@ of 136 loads), so it is something that leaves no value change in 6 µs sampling.
 
 #### Q16h — What makes the PM copy `+0x08`/`0x0224` into its live stack pointers? (answered: first-load registers, see E033)
 
-With the Q16g answer applied ([E032](logRefs/E032-pm-live-sp-load-variants.md)): `0x0240 =
+With the Q16g answer applied ([E032](logRefs/36.29.52.182/E032-pm-live-sp-load-variants.md)): `0x0240 =
 0x80_0000_0000`, local `0x0210`/`0x0224`, geometry bank `0x20B8`/`0x20C0`/`0x20D0`/`0x20D4`,
 `0x02B0 = 3`, MLIST, VHeap. The values land, but **`0x20C8` and `0x0348` stay 0**, read by
 the firmware itself right after the writes. Tried without effect: handshakes after the
@@ -689,7 +689,7 @@ afterwards, partly by `docsClean` and partly by experiments (E027–E043).
 
 #### Q16g — How does the firmware load the free lists into the PM's live state? (resolved: free-list load commands, E035/E037)
 
-After the Q16f answer ([E031](logRefs/E031-pm-live-stack-pointers.md)):
+After the Q16f answer ([E031](logRefs/36.29.52.182/E031-pm-live-stack-pointers.md)):
 - The live global stack pointer `0x2088` and the live counter `0x2098` **read 0 although
   we write them**. `0x2088` is also not writable in our E008 probe.
 - `PM_CAT_BASE_{VCE,TE,ALIST}0` **stay 0** for the whole job. There is no MMU fault in
@@ -720,7 +720,7 @@ Both polls succeed.
 #### Q16f — PM page catalogues on a first kick (resolved: catalogue bases and the first-kick PM reset, E037/E043)
 
 With every PM register the spec identified now programmed as observed
-([E030](logRefs/E030-ta-global-freelist-pb-base.md)): the local FL (`0x0210`, `0x0224`,
+([E030](logRefs/36.29.52.182/E030-ta-global-freelist-pb-base.md)): the local FL (`0x0210`, `0x0224`,
 `0x0398/0x039C`), the global FL bank (`0x2078`, `0x2090/0x2094/0x20A0`), `CONTEXT_PB_BASE`
 `0x02B0 = 3`, MLIST `0x02D8`, VHeap, the TA state `0x0CB0` and the constants. Geometry still
 waits forever for its first page. `0x0D00` reads `0x0F` (units 0–3 idle, 4–5 busy), the
@@ -743,7 +743,7 @@ not write guessed values there: they are physical addresses used without the MMU
 
 #### Q16e — The PM still allocates nothing (resolved: the PM allocates since E037)
 
-With the Q16b/Q16c answers applied ([E029](logRefs/E029-ta-pm-registers-from-answers.md)),
+With the Q16b/Q16c answers applied ([E029](logRefs/36.29.52.182/E029-ta-pm-registers-from-answers.md)),
 the geometry runs (`PERF_TA_CYCLE` counts; `0x0420` counts the kick; `0x0D00` goes
 `0x3F` → `0x0F`). It still stops after the first 64 bytes of the control stream: local
 stack top stays `0x1F`, ALIST/MLIST stay 0. Programmed for PM context 0:
@@ -767,7 +767,7 @@ Questions:
 
 #### Q16b — PM free-list registers (answered in part; resolved with Q16e–Q16k)
 
-With the TA kick of [E028](logRefs/E028-ta-kick-bringup.md), geometry starts: the TA
+With the TA kick of [E028](logRefs/36.29.52.182/E028-ta-kick-bringup.md), geometry starts: the TA
 cycle counter runs and the VDM fetches its first 64 bytes. The PM then hands out no page:
 the stack top stays `0x1F`, and ALIST/MLIST stay 0. Programmed so far for PM context 0:
 - `0x0248` = VHeap;
@@ -802,7 +802,7 @@ command fields, `hwrtdata_common` fields)? E027 matched the others by value (`0x
 
 #### Q16d — context-state registers (resolved: VDM context-state base, E028)
 
-[E028](logRefs/E028-ta-kick-bringup.md) found by experiment that the hardware reads
+[E028](logRefs/36.29.52.182/E028-ta-kick-bringup.md) found by experiment that the hardware reads
 `[0x0CB0] + 0x200` when the geometry context is enabled, and that
 `0x0CB0 = geom_reg_ta_context_state_base_addr` removes the fault. Please confirm, and give:
 - the register for `geom_reg_vdm_context_state_base_addr` (`0x0428` is a candidate);
@@ -974,25 +974,25 @@ deallocation" for a partial render.
 
 | Q | Answer | Where |
 |---|---|---|
-| Q29 / Q29b second HWRTData | PM-MMU invalidation (SLC `0x10`, `BIF_CTRL_INVAL = 4`, `0x1348`) at every first kick, HWRTData switch and 3D finished; first-kick `0x0258` + PM reset pulses `0x0290`/`0x0198`; full HWR teardown. **Implemented: `pre-3d`, `pre-ta` pass.** | `docsClean/kick-geometry-ta.md`, `hardware-recovery.md`; [E043](logRefs/E043-pm-mmu-inval-first-kick-reset-hwr.md) |
-| Q19b TPC flush, geometry flush, cache zeroing | TA finished: `0x0260` VHEAP store, `0x0C50 = 0x40000000` + poll, RTC flush `0x0CB8 = 2`; full DM 2 flush column; zeroing via CPU + `0x0258`/`0x0250`. **Implemented**, CPU zeroing included ([E053](logRefs/E053-hwr-cache-zeroing.md)). | `docsClean/kick-geometry-ta.md`; [E042](logRefs/E042-spec-fab1fc9-tpc-oom-init.md) |
-| Q25 NPOT copies | GPU-init step 9 TPU/PBE/ISP defaults (`0x17B8` mode, `0x1780`, …). **Implemented: `copy_and_blit` 23/23.** | `docsClean/boot-gpu-init.md`; [E042](logRefs/E042-spec-fab1fc9-tpc-oom-init.md) |
-| Q28 OOM resume | `0x0328 = 1` after the paused update; stop with `0x0320`/`0x0CF0`, resume with `0x0328` + `0x0CF8`; PR restart sequence; always the global list. **Implemented: `bigpb` frame 0 completes.** | `docsClean/partial-render-spm.md`; [E042](logRefs/E042-spec-fab1fc9-tpc-oom-init.md) |
-| Q1 MTS init / event routing | `MTS_DMn_INTERRUPT_ENABLE` (DM0 `0x89200`, DM2 `0xA0`, DM3 `0x08`, DM4 `0x04`), `EVENT_ENABLE = 0`, `INTCTX = 0xFFFF`, `BGCTX = 1`. **Implemented**, but see Q9. | `docsClean/boot-gpu-init.md` B/C; [E011](logRefs/E011-event-enable-0x0128.md) |
-| Q2 device info | values of the open image (SLC 16 KiB, 6 ERNs, `LAYOUT_MARS`, `XE_MEMORY_HIERARCHY`, …). **Implemented** in `tools/mkfw.py`. | `docsClean/memory-model.md`; [E001](logRefs/E001-sys-bus-secure-reset.md) |
+| Q29 / Q29b second HWRTData | PM-MMU invalidation (SLC `0x10`, `BIF_CTRL_INVAL = 4`, `0x1348`) at every first kick, HWRTData switch and 3D finished; first-kick `0x0258` + PM reset pulses `0x0290`/`0x0198`; full HWR teardown. **Implemented: `pre-3d`, `pre-ta` pass.** | `docsClean/kick-geometry-ta.md`, `hardware-recovery.md`; [E043](logRefs/36.29.52.182/E043-pm-mmu-inval-first-kick-reset-hwr.md) |
+| Q19b TPC flush, geometry flush, cache zeroing | TA finished: `0x0260` VHEAP store, `0x0C50 = 0x40000000` + poll, RTC flush `0x0CB8 = 2`; full DM 2 flush column; zeroing via CPU + `0x0258`/`0x0250`. **Implemented**, CPU zeroing included ([E053](logRefs/36.29.52.182/E053-hwr-cache-zeroing.md)). | `docsClean/kick-geometry-ta.md`; [E042](logRefs/36.29.52.182/E042-spec-fab1fc9-tpc-oom-init.md) |
+| Q25 NPOT copies | GPU-init step 9 TPU/PBE/ISP defaults (`0x17B8` mode, `0x1780`, …). **Implemented: `copy_and_blit` 23/23.** | `docsClean/boot-gpu-init.md`; [E042](logRefs/36.29.52.182/E042-spec-fab1fc9-tpc-oom-init.md) |
+| Q28 OOM resume | `0x0328 = 1` after the paused update; stop with `0x0320`/`0x0CF0`, resume with `0x0328` + `0x0CF8`; PR restart sequence; always the global list. **Implemented: `bigpb` frame 0 completes.** | `docsClean/partial-render-spm.md`; [E042](logRefs/36.29.52.182/E042-spec-fab1fc9-tpc-oom-init.md) |
+| Q1 MTS init / event routing | `MTS_DMn_INTERRUPT_ENABLE` (DM0 `0x89200`, DM2 `0xA0`, DM3 `0x08`, DM4 `0x04`), `EVENT_ENABLE = 0`, `INTCTX = 0xFFFF`, `BGCTX = 1`. **Implemented**, but see Q9. | `docsClean/boot-gpu-init.md` B/C; [E011](logRefs/36.29.52.182/E011-event-enable-0x0128.md) |
+| Q2 device info | values of the open image (SLC 16 KiB, 6 ERNs, `LAYOUT_MARS`, `XE_MEMORY_HIERARCHY`, …). **Implemented** in `tools/mkfw.py`. | `docsClean/memory-model.md`; [E001](logRefs/36.29.52.182/E001-sys-bus-secure-reset.md) |
 | Q3 remap order | low word, high word, read back the high word. **Implemented.** | `docsClean/memory-model.md` |
 | Q4 geometry register set | `rogue_fwif_geom_regs` field → `CR[set+0xC..]` mapping | `docsClean/kick-geometry-ta.md` (not implemented yet) |
 | Q5 3D start | RMW `ISP_RENDER \| 0x10`, readiness `(ISP_RENDER & 3) == 3`. Tried for TQ, see Q8. | `docsClean/kick-compute-and-3d.md` |
 | Q6 dust power | firmware-controlled: `0x0050` mask, `0x0038` request plus `POWER_COMPLETE` poll. **Implemented** at boot; per job only with `POW_RASCALDUST`, which mainline does not set. | `docsClean/boot-gpu-init.md` D |
-| Q8 TQ_3D start | second launch write `BCAST[0x0F00] = 1`, mandatory BIF gate, `0x06B0` not written, completion on `PIXELBE_END_RENDER`. **Implemented: the pipe starts.** Output is still wrong, see Q12. | `docsClean/kick-compute-and-3d.md`; [E017](logRefs/E017-tq3d-launch-fault-at-zero.md) |
-| Q9 IRQ task | section-B routing is enough; end with `0x0B08 = 2` and a read-back; no "which DM" register. **Confirmed**: HW2 fires on every completion; E016 was a race. | `docsClean/boot-gpu-init.md` B′; [E018](logRefs/E018-irq-task-delivery.md) |
-| Q10 zero workgroups | no special case: one kick per command. **Confirmed**: `empty_workgroup_x/y/z` pass once no stuck job is left. | `docsClean/kick-compute-and-3d.md`; [E019](logRefs/E019-hwr-and-compute-basic-67.md) |
-| Q12 TQ address 0 | PBE two banks, `0x0FD8`, conditional `0x0F20`. **Implemented**, but the fault remains: see Q13. | `docsClean/kick-compute-and-3d.md`; [E020](logRefs/E020-tq3d-pbe-two-banks.md) |
-| Q13 TQ destination | the destination is in the end-of-tile program data; complete table with conditions. **Implemented**: no more address-0 fault, TQs complete. See Q14. | `docsClean/kick-compute-and-3d.md`; [E022](logRefs/E022-tq3d-completes-first-tile-lost.md) |
-| Q14 first tile lost | launch = `ISP_RENDER = isp_render` then `0x0F00`, with `\|= 0x10` only on resume; per-DM cache flush before retiring. **Implemented: no failures in five groups.** | `docsClean/kick-compute-and-3d.md`; [E023](logRefs/E023-tq-launch-order-and-dm-flush.md) |
+| Q8 TQ_3D start | second launch write `BCAST[0x0F00] = 1`, mandatory BIF gate, `0x06B0` not written, completion on `PIXELBE_END_RENDER`. **Implemented: the pipe starts.** Output is still wrong, see Q12. | `docsClean/kick-compute-and-3d.md`; [E017](logRefs/36.29.52.182/E017-tq3d-launch-fault-at-zero.md) |
+| Q9 IRQ task | section-B routing is enough; end with `0x0B08 = 2` and a read-back; no "which DM" register. **Confirmed**: HW2 fires on every completion; E016 was a race. | `docsClean/boot-gpu-init.md` B′; [E018](logRefs/36.29.52.182/E018-irq-task-delivery.md) |
+| Q10 zero workgroups | no special case: one kick per command. **Confirmed**: `empty_workgroup_x/y/z` pass once no stuck job is left. | `docsClean/kick-compute-and-3d.md`; [E019](logRefs/36.29.52.182/E019-hwr-and-compute-basic-67.md) |
+| Q12 TQ address 0 | PBE two banks, `0x0FD8`, conditional `0x0F20`. **Implemented**, but the fault remains: see Q13. | `docsClean/kick-compute-and-3d.md`; [E020](logRefs/36.29.52.182/E020-tq3d-pbe-two-banks.md) |
+| Q13 TQ destination | the destination is in the end-of-tile program data; complete table with conditions. **Implemented**: no more address-0 fault, TQs complete. See Q14. | `docsClean/kick-compute-and-3d.md`; [E022](logRefs/36.29.52.182/E022-tq3d-completes-first-tile-lost.md) |
+| Q14 first tile lost | launch = `ISP_RENDER = isp_render` then `0x0F00`, with `\|= 0x10` only on resume; per-DM cache flush before retiring. **Implemented: no failures in five groups.** | `docsClean/kick-compute-and-3d.md`; [E023](logRefs/36.29.52.182/E023-tq-launch-order-and-dm-flush.md) |
 | Q15 register set | no per-set addressing: fixed offsets in the geometry core's bank. Trace "register set N" = `CAT_BASE{N+1}`. **Used in E028.** | `docsClean/kick-geometry-ta.md` |
 | Q22 geometry → fragment | a `FENCE_PR` in the fragment cCCB on the geometry timeline UFO, both started by `COMBINED_GEOM_FRAG_KICK`. The extra HWRTData-state hold is still `TO CONFIRM`. | `docsClean/client-ccb.md` |
 | Q25 transfer fields | the Q13 table is the whole kick; the remaining failures are host-side | `docsClean/kick-compute-and-3d.md` |
 | Q26 KCCB no-ops | the mainline host never sends them; consuming them with `CMD_EXECUTED` is enough | `docsClean/kernel-ccb.md` |
-| Q11 HWR reset | SLC idle → partial renders off → SOFT_RESET pulse `0x13FFFC1D/0xFFEFFE00` → units re-init and BIF rebuild → discard → resume. **Implemented and working** (~0.28 ms). | `docsClean/hardware-recovery.md`; [E019](logRefs/E019-hwr-and-compute-basic-67.md) |
-| Q7 GPU units init, exec bases | PDS `0x0610` (found by experiment, [E009](logRefs/E009-pds-exec-base-0x0610.md)), USC `0x4008/0x4010/0x4028`; the full section-A sequence. `0x0FC8` (E012) is an ISP register. **Implemented: compute works.** | `docsClean/boot-gpu-init.md` A; [E013](logRefs/E013-gpu-units-init-compute-pass.md) |
+| Q11 HWR reset | SLC idle → partial renders off → SOFT_RESET pulse `0x13FFFC1D/0xFFEFFE00` → units re-init and BIF rebuild → discard → resume. **Implemented and working** (~0.28 ms). | `docsClean/hardware-recovery.md`; [E019](logRefs/36.29.52.182/E019-hwr-and-compute-basic-67.md) |
+| Q7 GPU units init, exec bases | PDS `0x0610` (found by experiment, [E009](logRefs/36.29.52.182/E009-pds-exec-base-0x0610.md)), USC `0x4008/0x4010/0x4028`; the full section-A sequence. `0x0FC8` (E012) is an ISP register. **Implemented: compute works.** | `docsClean/boot-gpu-init.md` A; [E013](logRefs/36.29.52.182/E013-gpu-units-init-compute-pass.md) |

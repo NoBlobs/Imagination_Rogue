@@ -95,7 +95,7 @@ uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
 		bif_pc[slot] = pc;
 		slc_flush_inval();      /* page tables may sit stale in the SLC (E015) */
 		cr_write64(CR_BIF_CAT_BASE0 + 8 * slot, pc);
-		cr_write32(CR_BIF_CTRL_INVAL, 0xF);
+		bif_inval(0xF);         /* and wait: the kick must not use stale entries (E063) */
 		newpc = true;
 	}
 	if (mc)
@@ -156,7 +156,7 @@ void bif_rebuild(void)
 	for (uint32_t s = 1; s < BIF_SLOTS; s++)
 		if (bif_pc[s] != ~0ull)
 			cr_write64(CR_BIF_CAT_BASE0 + 8 * s, bif_pc[s]);
-	cr_write32(CR_BIF_CTRL_INVAL, 0xF);
+	bif_inval(0xF);
 }
 
 /**
@@ -515,7 +515,7 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 #ifdef EXP_TIF
 		tif = EXP_TIF;          /* E022 experiment */
 #endif
-		bcast_write32(CR_ISP_TILES_IN_FLIGHT, tif > 2 ? 2 : tif);
+		bcast_write32(CR_ISP_TILES_IN_FLIGHT, tif > BVNC_FEAT_ISP_MAX_TILES_IN_FLIGHT ? BVNC_FEAT_ISP_MAX_TILES_IN_FLIGHT : tif);
 	}
 	bcast_write32(CR_ISP_CTL, r->isp_ctl);
 	bcast_write32(CR_ISP_AA, r->isp_aa);

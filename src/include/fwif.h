@@ -117,8 +117,12 @@ enum { POW_OFF_REQ = 1, POW_FORCED_IDLE_REQ = 2, POW_NUM_UNITS_CHANGE = 3, POW_A
 /** Arguments of a ``POW_FORCED_IDLE_REQ``. */
 enum { POWER_FORCE_IDLE = 1, POWER_CANCEL_FORCED_IDLE = 2, POWER_HOST_TIMEOUT = 3 };
 
-/** KCCB ``CLEANUP`` resource types. */
-enum { CLEANUP_FWCOMMONCONTEXT = 1, CLEANUP_HWRTDATA = 2, CLEANUP_FREELIST = 3, CLEANUP_ZSBUFFER = 4 };
+/**
+ * KCCB ``CLEANUP`` resource types (``rogue_fwif_cleanup_type``). The public
+ * enum has no explicit values, so it starts at 0 (FW 0002: it was numbered
+ * from 1, and every cleanup was taken for the next type).
+ */
+enum { CLEANUP_FWCOMMONCONTEXT = 0, CLEANUP_HWRTDATA = 1, CLEANUP_FREELIST = 2, CLEANUP_ZSBUFFER = 3 };
 
 /** ``sysdata.hwr_state_flags``: the hardware is healthy. */
 #define HWR_HARDWARE_OK         (1u << 0)

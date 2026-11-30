@@ -7,9 +7,10 @@ Linux Driver
 
 The mainline Linux ``drm/imagination`` driver (``powervr.ko``) and the Mesa
 ``pvr`` Vulkan driver form the host side of the firmware contract. The
-firmware in ``src/`` is a drop-in ``rogue_36.29.52.182_v1.fw`` image that
-runs under the unmodified mainline ``powervr`` driver; the only kernel
-changes on branch ``IMG-BXE-2-32`` add the SpacemiT K1 GPU power domain, the
+firmware in ``src/`` is a drop-in ``rogue_<b.v.n.c>_v1.fw`` image that
+runs under the unmodified mainline ``powervr`` driver. For the BXE-2-32
+(``rogue_36.29.52.182_v1.fw``), the only kernel changes on branch
+``IMG-BXE-2-32`` add the SpacemiT K1 GPU power domain, the
 K1 GPU device-tree node and the experimental BVNC table entry.
 
 These pages document the host-side role, the Linux kernel integration, the

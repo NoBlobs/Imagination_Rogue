@@ -32,6 +32,17 @@ SECTIONS
 		. = ALIGN(4);
 		__bss_end = .;
 	} :data
+	/*
+	 * Not cleared at boot: state that must survive a warm boot (the host
+	 * restarts the MIPS without reloading the image). Zero when the host
+	 * creates the data object, so a magic word tells a cold boot (E064).
+	 */
+	.persist (NOLOAD) : {
+		__persist_start = .;
+		*(.persist .persist.*)
+		. = ALIGN(4);
+		__persist_end = .;
+	} :data
 
 	/DISCARD/ : {
 		*(.MIPS.abiflags) *(.reginfo) *(.MIPS.options) *(.pdr)
@@ -42,4 +53,4 @@ SECTIONS
 ASSERT(SIZEOF(.boot) <= 0x1000, "boot code larger than one page")
 ASSERT(SIZEOF(.exc) <= 0x1000, "exception code larger than one page")
 ASSERT(__text_end <= 0xC0010000, "code larger than FWL_CODE_SIZE")
-ASSERT(__bss_end <= 0xC0EE0000, "data larger than FWL_DATA_SIZE")
+ASSERT(__persist_end <= 0xC0EE0000, "data larger than FWL_DATA_SIZE")

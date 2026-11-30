@@ -7,7 +7,7 @@ from pathlib import Path
 
 from docutils import nodes
 
-project = "Imagination Rogue BXE-2-32 free GPU firmware"
+project = "Imagination Rogue B-Series free firmware"
 author = "Thalles Campagnani"
 copyright = "2026, Thalles Campagnani"
 language = "en"
@@ -62,7 +62,10 @@ hawkmoth_clang = [
     "-ffreestanding",
     "-nostdinc",
     f"-isystem{Path(__file__).resolve().parent / 'clang-include'}",
+    f"-I{hawkmoth_root}",
     f"-I{hawkmoth_root}/include",
+    # the per-GPU header, as src/Makefile passes it (BVNC 36.29.52.182, BXE-2-32)
+    '-DBVNC_HEADER="bvnc/36.29.52.182/bvnc.h"',
 ]
 hawkmoth_transform_default = "napoleon"   # Google-style comments
 
@@ -71,7 +74,7 @@ hawkmoth_transform_default = "napoleon"   # Google-style comments
 # Assembly sources: libclang cannot parse boot.S and vectors.S, so their /** */
 # comments are extracted here, in the same Google style.
 #
-#   .. asm-autodoc:: boot.S
+#   .. asm-autodoc:: bvnc/36.29.52.182/boot.S   (path relative to src/)
 #
 # A comment followed by `.globl NAME` or `NAME:` documents that entry point
 # (shown as a C function); one followed by `.macro NAME args` documents the
@@ -140,7 +143,7 @@ def _asm_setup(app):
 
 # Read the Docs theme (same as SpacemiT_K1_DDR and SpacemiT_K3_DDR)
 html_theme = "sphinx_rtd_theme"
-html_title = "Imagination BXE-2-32 — free GPU firmware"
+html_title = "Imagination Rogue B-Series free firmware documentation"
 html_show_sourcelink = False
 html_theme_options = {
     "navigation_depth": 3,
@@ -157,27 +160,36 @@ html_css_files = ["tables.css"]
 html_js_files = ["theme_persist.js"]
 
 # ---------------------------------------------------------------------------
-# Links to the repository, experiment logs, and docsClean submodule on GitHub.
+# Links to the repository, experiment logs, and the docsClean submodules on GitHub.
 #
-#   :dc:`boot-gpu-init`             docsClean/boot-gpu-init.md
+#   :dc:`boot-gpu-init`             docsClean/BXE-2-32/boot-gpu-init.md (the K1 GPU)
 #   :dc:`docsClean/ <README>`       explicit title, links to submodule root
-#   :exp:`E013`                     "E013" -> docs/logRefs/E013-*.md
-#   :lr:`data/survey-0-2000.txt`    file or directory under docs/logRefs/
+#   :dcm:`boot-gpu-init`            docsClean/BXM-4-64/boot-gpu-init.md (the K3 GPU)
+#   :exp:`E013`                     "E013" -> docs/logRefs/36.29.52.182/E013-*.md
+#   :exp:`36.56.104.183/E001`       an experiment of another BVNC
+#   :lr:`36.29.52.182/data/x.txt`   file or directory under docs/logRefs/
 # ---------------------------------------------------------------------------
 REPO_URL = "https://github.com/NoBlobs/Imagination_BXE-2-32"
 REPO_BRANCH = "main"
-DOCSCLEAN_URL = "https://github.com/NoBlobs-docsClean/Imagination_BXE-2-32"
+# submodule path -> its GitHub repository
+DOCSCLEAN = {
+    "docsClean/BXE-2-32": "https://github.com/NoBlobs-docsClean/Imagination_BXE-2-32",
+    "docsClean/BXM-4-64": "https://github.com/NoBlobs-docsClean/Imagination_BXM-4-64",
+}
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGREFS_DIR = Path(__file__).resolve().parent / "logRefs"
+# Experiment ids are numbered per BVNC (docs/logRefs/<bvnc>/); a bare :exp:
+# id is one of the BXE-2-32.
+EXP_DEFAULT_BVNC = "36.29.52.182"
 
 
-def _docsclean_commit():
-    """Commit of docsClean pinned by this repository (gitlink), so links show
-    exactly the revision the documentation was written against."""
+def _docsclean_commit(path):
+    """Commit of a docsClean submodule pinned by this repository (gitlink), so
+    links show exactly the revision the documentation was written against."""
     try:
         out = subprocess.run(
-            ["git", "-C", str(ROOT), "ls-files", "-s", "docsClean"],
+            ["git", "-C", str(ROOT), "ls-files", "-s", path],
             capture_output=True,
             text=True,
             check=True,
@@ -190,7 +202,7 @@ def _docsclean_commit():
     return "main"
 
 
-DOCSCLEAN_REV = _docsclean_commit()
+DOCSCLEAN_REV = {path: _docsclean_commit(path) for path in DOCSCLEAN}
 _TITLED = re.compile(r"^(.*?)\s*<(.*)>$", re.S)
 
 
@@ -203,15 +215,24 @@ def _link(rawtext, title, url):
     return [nodes.reference(rawtext, title, refuri=url)], []
 
 
-def dc_role(name, rawtext, text, lineno, inliner, options=None, content=None):
+def _dc_link(path, rawtext, text):
+    url0, rev = DOCSCLEAN[path], DOCSCLEAN_REV[path]
     title, target = _split(text)
     target = target.strip()
     if target in ("", "/", "README"):
-        url = f"{DOCSCLEAN_URL}/tree/{DOCSCLEAN_REV}"
-        return _link(rawtext, title or "docsClean/", url)
+        return _link(rawtext, title or f"{path}/", f"{url0}/tree/{rev}")
     fname = target if target.endswith(".md") else target + ".md"
-    url = f"{DOCSCLEAN_URL}/blob/{DOCSCLEAN_REV}/{fname}"
-    return _link(rawtext, title or f"docsClean/{target}", url)
+    return _link(rawtext, title or f"{path}/{target}", f"{url0}/blob/{rev}/{fname}")
+
+
+def dc_role(name, rawtext, text, lineno, inliner, options=None, content=None):
+    """``:dc:``: the BXE-2-32 (K1) specification."""
+    return _dc_link("docsClean/BXE-2-32", rawtext, text)
+
+
+def dcm_role(name, rawtext, text, lineno, inliner, options=None, content=None):
+    """``:dcm:``: the BXM-4-64 (K3) specification."""
+    return _dc_link("docsClean/BXM-4-64", rawtext, text)
 
 
 def lr_role(name, rawtext, text, lineno, inliner, options=None, content=None):
@@ -226,20 +247,23 @@ def lr_role(name, rawtext, text, lineno, inliner, options=None, content=None):
 
 
 def exp_role(name, rawtext, text, lineno, inliner, options=None, content=None):
-    title, eid = _split(text)
-    eid = eid.strip()
-    matches = sorted(LOGREFS_DIR.glob(f"{eid}-*.md"))
+    title, ref = _split(text)
+    ref = ref.strip()
+    bvnc, _, eid = ref.rpartition("/")
+    bvnc = bvnc or EXP_DEFAULT_BVNC
+    matches = sorted((LOGREFS_DIR / bvnc).glob(f"{eid}-*.md"))
     if not matches:
         msg = inliner.reporter.warning(
-            f"no docs/logRefs/{eid}-*.md experiment", line=lineno
+            f"no docs/logRefs/{bvnc}/{eid}-*.md experiment", line=lineno
         )
-        return [nodes.literal(rawtext, eid)], [msg]
-    url = f"{REPO_URL}/blob/{REPO_BRANCH}/docs/logRefs/{matches[0].name}"
+        return [nodes.literal(rawtext, ref)], [msg]
+    url = f"{REPO_URL}/blob/{REPO_BRANCH}/docs/logRefs/{bvnc}/{matches[0].name}"
     return _link(rawtext, title or eid, url)
 
 
 def setup(app):
     app.add_role("dc", dc_role)
+    app.add_role("dcm", dcm_role)
     app.add_role("lr", lr_role)
     app.add_role("exp", exp_role)
     _asm_setup(app)

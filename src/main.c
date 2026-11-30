@@ -148,6 +148,8 @@ void fw_main(void)
 
 	/* Anything queued before we were ready. */
 	kccb_process();
+	/* contexts kept across a warm boot still have commands to run (E064) */
+	sched_run();
 
 	__asm__ volatile("ei\n\tehb" ::: "memory");
 	for (;;)

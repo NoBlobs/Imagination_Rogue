@@ -28,6 +28,29 @@
 #define CR_PM_TLB_INVAL    0x1348 /* no public name (spec) */
 
 /**
+ * Invalidate GPU MMU caches and wait until it is done.
+ *
+ * ``CR_BIF_CTRL_INVAL`` is asynchronous: the requested bits read back as 1
+ * until the invalidation completes (``kick-geometry-ta.md``,
+ * ``partial-render-spm.md``: write it broadcast, then poll the bits to 0).
+ * A kick that follows before then may still use stale translations: with
+ * several memory contexts mapping the same virtual addresses, a write then
+ * lands in another context's page (E063).
+ *
+ * Args:
+ *     bits: ``CR_BIF_CTRL_INVAL`` bits (PT 0x1, PD 0x2, PC 0x4, TLB 0x8).
+ */
+void bif_inval(uint32_t bits)
+{
+	bits &= 0xFu;
+	if (!bits)
+		return;
+	bcast_write32(CR_BIF_CTRL_INVAL, bits);
+	if (!cr_poll32(CR_BIF_CTRL_INVAL, bits, 0, 10000))
+		TRACE(SFID_DBG_2, 0xE0630001u);
+}
+
+/**
  * Handle a KCCB ``MMUCACHE`` command.
  *
  * The host has rewritten page tables in DRAM, so the SLC is flushed and
@@ -61,8 +84,7 @@ void mmu_cache_op(const struct kccb_cmd *cmd)
 	 */
 	if (inval || (f & MMUCACHE_PMTLB))
 		slc_flush_inval();
-	if (inval)
-		cr_write32(CR_BIF_CTRL_INVAL, inval);
+	bif_inval(inval);
 	if (f & MMUCACHE_PMTLB)
 		cr_write32(CR_PM_TLB_INVAL, 1);
 

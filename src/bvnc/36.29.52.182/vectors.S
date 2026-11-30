@@ -18,6 +18,7 @@
  */
 #include "layout.h"
 #include "regs.h"
+#include BVNC_HEADER
 
 	.set	micromips
 	.set	noreorder

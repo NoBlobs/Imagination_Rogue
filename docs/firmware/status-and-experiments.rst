@@ -95,8 +95,8 @@ the GPU hardware it drives through the public host driver and ``/dev/mem``:
 * Never modify :dc:`docsClean/ <README>`; send specification gaps back via
   ``docs/questions.md``.
 
-Experiment index (``docs/logRefs/``)
-====================================
+Experiment index (``docs/logRefs/36.29.52.182/``, BXE-2-32)
+============================================================
 
 .. list-table::
    :header-rows: 1
@@ -133,7 +133,7 @@ Experiment index (``docs/logRefs/``)
    * - :exp:`E007`
      - 2026-11-08
      - Register survey ``0x0000–0x2000``
-     - Boot/idle register values (:lr:`data/survey-0-2000.txt`)
+     - Boot/idle register values (:lr:`36.29.52.182/data/survey-0-2000.txt`)
    * - :exp:`E008`
      - 2026-11-08
      - Writable-bit probe

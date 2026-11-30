@@ -3,7 +3,7 @@
 
 # E026 — `SLCFLUSHINVAL`, `api.copy_and_blit`, and an interrupted stability run
 
-Build `0b51fd6f…` (default). This is step 1 of the plan in [status.md](../status.md):
+Build `0b51fd6f…` (default). This is step 1 of the plan in [status.md](../../status.md):
 the work that does not need the dirty team.
 
 ## 1. KCCB `SLCFLUSHINVAL`

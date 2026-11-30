@@ -78,6 +78,31 @@ static void gpu_teardown(void)
 	spm_reset();
 }
 
+#ifdef EXP_FORCED_IDLE_DRAIN
+/** How long a forced-idle request waits for running tasks, in microseconds. */
+#define FORCED_IDLE_WAIT_US     500000u
+
+/**
+ * Wait until no data master runs a task, handling their completion events
+ * (:c:func:`sched_poll`), for at most :c:macro:`FORCED_IDLE_WAIT_US`. New
+ * tasks are not started meanwhile (``g.forced_idle``).
+ */
+static void forced_idle_drain(void)
+{
+	for (uint32_t us = 0; us < FORCED_IDLE_WAIT_US; us += 50) {
+		bool busy = false;
+
+		for (uint32_t d = 0; d < DM_MAX; d++)
+			busy |= dms[d].busy;
+		if (!busy)
+			return;
+		sched_poll();
+		udelay(50);
+	}
+	TRACE(SFID_DBG_2, 0xE0640002u);         /* still busy: the power-off cuts it */
+}
+#endif
+
 /**
  * Handle a KCCB ``POW`` command.
  *
@@ -107,6 +132,15 @@ void pow_handle(const struct kccb_cmd *cmd)
 			g.forced_idle = true;
 			pow_flags |= PF_FORCED_IDLE;
 			sched_run();
+			/*
+			 * The mainline host suspends without checking idle again and
+			 * then powers off (power-management.md): let the tasks that
+			 * run finish first, so that none is cut in half (E064). At most
+			 * FORCED_IDLE_WAIT_US, well under the host's 1 s sync timeout.
+			 */
+#ifdef EXP_FORCED_IDLE_DRAIN
+			forced_idle_drain();
+#endif
 			pow_set_state(POW_STATE_FORCED_IDLE);
 		} else {
 			TRACE(SFID_POW_20, pow_flags);

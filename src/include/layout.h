@@ -3,8 +3,8 @@
 /**
  * Firmware memory layout: the MIPS virtual addresses fixed by the host and
  * hardware contract, the layout of the two host allocations (code and data
- * objects), the firmware's private words in the boot-data page and the wired
- * TLB entries.
+ * objects) and the firmware's private words in the boot-data page. The wired
+ * TLB layout is per BVNC (``src/bvnc/<bvnc>/bvnc.h``).
  *
  * Shared by C, assembly, the linker script and the packer
  * (``tools/mkfw.py`` parses the ``FW_*`` and ``FWL_*`` defines from this
@@ -97,16 +97,4 @@
 /** Register dump of a fatal exception (32 words). */
 #define BD_EXC_REGS         (BD_PRIV + 0x80) /* register dump on fatal exception (32 words) */
 
-/* Wired TLB entries */
-/** Wired TLB entry: page-table pages 0 and 1. */
-#define TLB_WIRED_PT0       0
-/** Wired TLB entry: page-table pages 2 and 3. */
-#define TLB_WIRED_PT1       1
-/** Wired TLB entry: register bank. */
-#define TLB_WIRED_REGS      2
-/** Wired TLB entry: stack. */
-#define TLB_WIRED_STACK     3
-/** Number of fixed wired entries; the broadcast bank takes the next one. */
-#define TLB_NUM_WIRED       4
-/** TLB size. */
-#define TLB_NUM_ENTRIES     16
+/* The wired TLB layout is per BVNC: TLB_* in src/bvnc/<bvnc>/bvnc.h. */

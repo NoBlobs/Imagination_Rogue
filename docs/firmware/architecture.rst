@@ -19,12 +19,13 @@ Source files (``src/``)
 
    * - File
      - Role
-   * - ``src/boot.S``
-     - Reset/NMI entry at ``0xBFC00000``. Configures CP0, wired TLB entries
+   * - ``src/bvnc/<bvnc>/boot.S``
+     - Per BVNC. Reset/NMI entry at ``0xBFC00000``. Configures CP0, wired TLB entries
        0–4 and wrapper remaps, then jumps to ``fw_entry`` via ``ERET``
-       (:doc:`boot-and-runtime`).
-   * - ``src/vectors.S``
-     - Exception page at ``0x9FC02000``: TLB refill, general exception
+       (:doc:`boot-and-runtime`; the BXM-4-64 one jumps with ``JR`` after
+       its own CP0/cache sequence, :doc:`/firmware-source/asm`).
+   * - ``src/bvnc/<bvnc>/vectors.S``
+     - Per BVNC. Exception page at ``0x9FC02000``: TLB refill, general exception
        handler, vectored interrupt entries (HW0–HW2), ``tlb_flush_dynamic``,
        and ``fw_entry`` (clears ``.bss``, calls ``fw_main``).
    * - ``src/main.c``
@@ -117,7 +118,7 @@ Execution model
   tick and a backstop poll racing HW1/HW2; whichever path runs first handles
   the event.
 
-All three interrupt vectors enter ``int_common`` in ``src/vectors.S``, which
+All three interrupt vectors enter ``int_common`` in ``vectors.S``, which
 saves caller-saved registers, ``EPC`` and ``Status`` on the wired stack and
 **clears** ``EXL`` / ``ERL`` / ``IE`` **before calling C**. Leaving ``EXL = 1``
 would send any TLB miss inside C code to the general exception vector instead

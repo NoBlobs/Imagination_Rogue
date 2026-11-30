@@ -15,6 +15,17 @@
 #include "fw.h"
 #include "mips.h"
 
+/*
+ * Unit-initialisation steps a BVNC header may need that this file does not
+ * implement yet (src/bvnc/<bvnc>/bvnc.h): fail the build rather than run the
+ * BXE-2-32 sequence on another GPU.
+ */
+#if defined(BVNC_NEEDS_INIT_MMU_INVAL) || defined(BVNC_NEEDS_SLC_SIZE_DETECT) || \
+    defined(BVNC_NEEDS_UNIT_SET_BITS) || defined(BVNC_NEEDS_MULTICORE_INDICES) || \
+    defined(BVNC_NEEDS_STARTED_BARRIER)
+#error "this BVNC needs unit-init steps gpu_init.c does not implement yet (BVNC_NEEDS_* in its src/bvnc header)"
+#endif
+
 /* Registers without a public name (boot-gpu-init.md). */
 #define CR_POWER_REQ            0x0038
 #define CR_ACTIVE_DUSTS         0x0050
@@ -23,8 +34,6 @@
 #define CR_USC_EXEC_BASE0       0x4008
 #define CR_USC_EXEC_BASE1       0x4010
 #define CR_USC_EXEC_BASE2       0x4028
-#define CR_USC_OVERALLOC_TEMPS  0x4050
-#define CR_USC_OVERALLOC_SHARED 0x06D8
 #define CR_INIT_DONE_A          0x4068
 #define CR_INIT_DONE_B          0x0660
 #define CR_INIT_DONE_C          0x0670
@@ -160,9 +169,9 @@ void gpu_units_init(void)
 	if (!dust_power(true))
 		ok = false;
 
-	/* 3. SLC bypass: 16 KiB SLC on this GPU (<= 32 KiB) */
-	bcast_write32(CR_SLC_CTRL_BYPASS, cr_read32(CR_SLC_CTRL_BYPASS) | 0x01000000);
-	bcast_write32(CR_SLC_CTRL_BYPASS + 4, cr_read32(CR_SLC_CTRL_BYPASS + 4) | 0x2000);
+	/* 3. SLC bypass (per BVNC: the SLC size) */
+	bcast_write32(CR_SLC_CTRL_BYPASS, cr_read32(CR_SLC_CTRL_BYPASS) | BVNC_SLC_BYPASS_LO_SET);
+	bcast_write32(CR_SLC_CTRL_BYPASS + 4, cr_read32(CR_SLC_CTRL_BYPASS + 4) | BVNC_SLC_BYPASS_HI_SET);
 
 	/* 4. reset pulse */
 	bcast_write32(CR_UNIT_RESET_PULSE, 1);
@@ -178,17 +187,8 @@ void gpu_units_init(void)
 	bcast_write64(CR_USC_EXEC_BASE1, si->usc_exec_base);
 	bcast_write64(CR_USC_EXEC_BASE2, si->usc_exec_base);
 
-	/* 6. unit defaults, part 1: before the init-done polls */
-	static const struct { uint16_t off; uint32_t val; } defaults1[] = {
-		{ 0x18C0, 0x007FC000 }, { 0x18C8, 0x007FC000 },
-		{ 0x18D0, 0x007FC000 }, { 0x18E0, 0x007FC000 },
-		{ 0x0600, 0x403F3F00 }, { 0x0604, 0x00800000 },
-		{ CR_USC_OVERALLOC_TEMPS, 0 | 0x2000 },   /* no breakpoint over-allocation */
-		{ CR_USC_OVERALLOC_SHARED, 0 },
-		{ 0x0720, 0x0000000F },
-		{ 0x0640, 0x9 }, { 0x0698, 0xB }, { 0x0630, 1 }, { 0x0658, 0xB },
-		{ 0x06C0, 0xD }, { 0x0648, 1 }, { 0x0608, 1 },
-	};
+	/* 6. unit defaults, part 1: before the init-done polls (per BVNC) */
+	static const struct { uint16_t off; uint32_t val; } defaults1[] = { BVNC_UNIT_DEFAULTS_1 };
 	for (uint32_t i = 0; i < sizeof(defaults1) / sizeof(defaults1[0]); i++)
 		bcast_write32(defaults1[i].off, defaults1[i].val);
 
@@ -202,14 +202,8 @@ void gpu_units_init(void)
 	if (!cr_poll32(CR_INIT_DONE_D, 1, 0, 10000))
 		ok = false;
 
-	/* 8. unit defaults, part 2: after the init-done polls */
-	static const struct { uint16_t off; uint32_t val; } defaults2[] = {
-		{ 0x18E8, 0xF }, { 0x18F0, 0xF }, { 0x18F8, 0xF }, { 0x1900, 0xF },
-		{ 0x1498, 1 }, { 0x0700, 1 },
-		{ 0x0358, 5 },
-		{ 0x20F8, 1 }, { 0x2010, 0 }, { 0x2100, 0 },
-		{ 0x13F8, 7 },
-	};
+	/* 8. unit defaults, part 2: after the init-done polls (per BVNC) */
+	static const struct { uint16_t off; uint32_t val; } defaults2[] = { BVNC_UNIT_DEFAULTS_2 };
 	for (uint32_t i = 0; i < sizeof(defaults2) / sizeof(defaults2[0]); i++)
 		bcast_write32(defaults2[i].off, defaults2[i].val);
 
@@ -225,22 +219,11 @@ void gpu_units_init(void)
 		bcast_write32(CR_TPU_FILTER_MODE, mode);
 		bcast_write32(CR_TPU_FILTER_MODE, cr_read32(CR_TPU_FILTER_MODE) | 2);
 	}
-	static const struct { uint16_t off; uint32_t val; } defaults3[] = {
-		{ 0x1780, 0x21 },
-		{ 0x0C90, 0x3089705F }, { 0x0C94, 0x3089705F },
-		{ 0x1500, 0x80 },
-		{ 0x1710, 0x90000000 }, { 0x1714, 0 },
-		{ 0x0C78, 0x88 },
-		{ 0x0708, 1 },
-		{ 0x0FA0, 0x88 },
-		{ 0x06B0, 0 }, { 0x0470, 0 }, { 0x0240, 0 },
-		{ 0x0244, 0x80 },
-		{ 0x1788, 0x20 }, { 0x178C, 0x20 },
-	};
+	static const struct { uint16_t off; uint32_t val; } defaults3[] = { BVNC_UNIT_DEFAULTS_3 };
 	for (uint32_t i = 0; i < sizeof(defaults3) / sizeof(defaults3[0]); i++)
 		bcast_write32(defaults3[i].off, defaults3[i].val);
-	for (uint32_t i = 0; i < 16; i++)
-		bcast_write32(0x15A0 + 4 * i, 0);
+	for (uint32_t i = 0; i < BVNC_UNIT_ZERO_COUNT; i++)
+		bcast_write32(BVNC_UNIT_ZERO_BASE + 4 * i, 0);
 
 	/* 10. per-core index registers: single core (core 0 -> 0), reset value */
 

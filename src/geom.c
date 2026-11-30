@@ -5,7 +5,7 @@
  *
  * Sources: ``docsClean`` ``kick-geometry-ta.md`` (phases A-G, the answers to
  * Q16b-Q16m), ``command-structs.md`` and ``data-structures.md`` (public
- * layouts), and the experiments E027-E040 (``docs/logRefs/``). The parameter
+ * layouts), and the experiments E027-E040 (``docs/logRefs/36.29.52.182/``). The parameter
  * manager side lives in ``pm.c``.
  */
 /**/

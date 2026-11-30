@@ -7,7 +7,8 @@ powervr driver (format: public pvr_fw_info.h / pvr_fw.c):
     [ firmware ELF ][ padding ][ device info ][ 4 KiB block: header + layout table ]
 
 The device info block (quirks, enhancements, features and feature values)
-describes the BXE-2-32 (BVNC 36.29.52.182) to the host driver.
+describes the GPU to the host driver; it comes from the per-BVNC header
+(--bvnc src/bvnc/<bvnc>/bvnc.h), as does the BVNC in the header block.
 """
 import argparse
 import re
@@ -17,8 +18,6 @@ FW_BLOCK = 4096
 INFO_VERSION = 3
 FLAGS_OPEN_SOURCE = 1 << 0
 FW_VERSION = (1, 1, 1)  # major, minor, build: 1.1 = render-target arrays (Q27)
-
-BVNC = (36, 29, 52, 182)
 
 # enum pvr_fw_section_id / pvr_fw_section_type (pvr_fw_info.h)
 SEC = {"MIPS_CODE": 4, "MIPS_EXCEPTIONS_CODE": 5, "MIPS_BOOT_CODE": 6,
@@ -57,61 +56,34 @@ SLC_CACHE_LINE_SIZE_BITS SLC_SIZE_IN_KILOBYTES TILE_SIZE_X TILE_SIZE_Y
 USC_MIN_OUTPUT_REGISTERS_PER_PIX VIRTUAL_ADDRESS_SPACE_BITS XE_ARCHITECTURE
 XPU_MAX_REGBANKS_ADDR_WIDTH XPU_MAX_SLAVES XPU_REGISTER_BROADCAST""".split())
 
-# BXE-2-32 description, from docsClean/memory-model.md ("Device information
-# block"): the values carried by the redistributable open firmware image for
-# this BVNC, as documented by the spec maintainer (answers question Q2).
-DEV_QUIRKS = [63553]
-DEV_ERNS = [35421, 38748, 42290, 42606, 47025, 57596]
-DEV_FEATURES = {
-    # value features
-    "CDM_CONTROL_STREAM_FORMAT": 1,
-    "COMMON_STORE_SIZE_IN_DWORDS": 13312,
-    "FBCDC": 50,
-    "FBCDC_ALGORITHM": 50,
-    "FBCDC_ARCHITECTURE": 7,
-    "ISP_MAX_TILES_IN_FLIGHT": 2,
-    "ISP_SAMPLES_PER_PIXEL": 1,
-    "LAYOUT_MARS": 1,
-    "MAX_PARTITIONS": 8,
-    "NUM_CLUSTERS": 1,
-    "NUM_ISP_IPP_PIPES": 2,
-    "NUM_OSIDS": 8,
-    "NUM_RASTER_PIPES": 1,
-    "PHYS_BUS_WIDTH": 36,
-    "SIMPLE_PARAMETER_FORMAT_VERSION": 2,
-    "SLC_BANKS": 1,
-    "SLC_CACHE_LINE_SIZE_BITS": 512,
-    "SLC_SIZE_IN_KILOBYTES": 16,
-    "TILE_SIZE_X": 16,
-    "TILE_SIZE_Y": 16,
-    "USC_MIN_OUTPUT_REGISTERS_PER_PIX": 2,
-    "VIRTUAL_ADDRESS_SPACE_BITS": 40,
-    "XE_ARCHITECTURE": 1,
-    "XPU_MAX_REGBANKS_ADDR_WIDTH": 19,
-    "XPU_MAX_SLAVES": 3,
-    "XPU_REGISTER_BROADCAST": 1,
-    # boolean features
-    "AXI_ACELITE": True,
-    "COMPUTE": True,
-    "COMPUTE_OVERLAP": True,
-    "COREID_PER_OS": True,
-    "GPU_MULTICORE_SUPPORT": True,
-    "GPU_VIRTUALISATION": True,
-    "GS_RTA_SUPPORT": True,
-    "IRQ_PER_OS": True,
-    "MIPS": True,
-    "PBE2_IN_XE": True,
-    "PBVNC_COREID_REG": True,
-    "PERFBUS": True,
-    "ROGUEXE": True,
-    "SIMPLE_INTERNAL_PARAMETER_FORMAT": True,
-    "SIMPLE_INTERNAL_PARAMETER_FORMAT_V2": True,
-    "SLC_SIZE_CONFIGURABLE": True,
-    "SOC_TIMER": True,
-    "SYS_BUS_SECURE_RESET": True,    # required: E001
-    "XE_MEMORY_HIERARCHY": True,
-    "XE_TPU2": True,
-}
+def parse_bvnc(path):
+    """Read a per-BVNC header (src/bvnc/<bvnc>/bvnc.h): the BVNC, the quirks and
+    enhancements, and the features (BVNC_FEAT_<NAME> <value>; 1 for a boolean
+    feature). Every value is required: there are no defaults."""
+    text = open(path, encoding="utf-8").read()
+
+    def num(name):
+        m = re.search(rf"^#define\s+{name}\s+(\d+)\b", text, re.M)
+        if not m:
+            raise SystemExit(f"{path}: {name} missing")
+        return int(m.group(1))
+
+    def words(name):
+        m = re.search(rf'^#define\s+{name}\s+"([0-9 ]*)"', text, re.M)
+        if not m:
+            raise SystemExit(f"{path}: {name} missing")
+        return [int(w) for w in m.group(1).split()]
+
+    bvnc = tuple(num(f"BVNC_{f}") for f in "BVNC")
+    feats = {}
+    for m in re.finditer(r"^#define\s+BVNC_FEAT_(\w+)\s+(\d+)\b", text, re.M):
+        name, v = m.group(1), int(m.group(2))
+        if name not in FEATURES:
+            raise SystemExit(f"{path}: unknown feature {name}")
+        if name not in VALUE_FEATURES and v != 1:
+            raise SystemExit(f"{path}: boolean feature {name} must be 1 (or absent)")
+        feats[name] = v if name in VALUE_FEATURES else True
+    return bvnc, words("BVNC_QUIRKS"), words("BVNC_ERNS"), feats
 
 
 def parse_layout(path):
@@ -123,22 +95,19 @@ def parse_layout(path):
     return vals
 
 
-def device_info():
+def device_info(quirks, erns, features):
     assert len(FEATURES) == 71
-    brn = sum(1 << BRNS.index(b) for b in DEV_QUIRKS)
-    ern = sum(1 << ERNS.index(e) for e in DEV_ERNS)
+    brn = sum(1 << BRNS.index(b) for b in quirks)
+    ern = sum(1 << ERNS.index(e) for e in erns)
     nwords = (len(FEATURES) + 63) // 64
     masks = [0] * nwords
     params = []
     for i, name in enumerate(FEATURES):
-        if name not in DEV_FEATURES:
+        if name not in features:
             continue
         masks[i // 64] |= 1 << (i % 64)
         if name in VALUE_FEATURES:
-            v = DEV_FEATURES[name]
-            params.append(int(v))
-    for name in DEV_FEATURES:
-        assert name in FEATURES, name
+            params.append(int(features[name]))
     hdr = struct.pack("<4Q", 1, 1, nwords, len(params))
     body = struct.pack("<Q", brn) + struct.pack("<Q", ern)
     body += b"".join(struct.pack("<Q", m) for m in masks)
@@ -181,6 +150,7 @@ def check_elf(elf, ents):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layout", required=True)
+    ap.add_argument("--bvnc", required=True, help="per-BVNC header, src/bvnc/<bvnc>/bvnc.h")
     ap.add_argument("elf")
     ap.add_argument("out")
     a = ap.parse_args()
@@ -190,12 +160,13 @@ def main():
     elf = open(a.elf, "rb").read()
     check_elf(elf, ents)
 
-    dinfo = device_info()
+    bvnc_t, quirks, erns, features = parse_bvnc(a.bvnc)
+    dinfo = device_info(quirks, erns, features)
     body = elf
     pad = (-(len(body) + len(dinfo))) % FW_BLOCK
     body += b"\0" * pad + dinfo
 
-    b, v, n, c = BVNC
+    b, v, n, c = bvnc_t
     bvnc = (b << 48) | (v << 32) | (n << 16) | c
     hdr = struct.pack("<4IQ2I2H3I", INFO_VERSION, 48, len(ents), 24, bvnc, 4096,
                       FLAGS_OPEN_SOURCE, FW_VERSION[0], FW_VERSION[1], FW_VERSION[2],

@@ -14,7 +14,7 @@ parses the sources with libclang using the firmware's own flags
 (freestanding GNU C23 for ``mipsel``). Hawkmoth only reads the code;
 the firmware itself is built with GCC.
 
-The two assembly files, ``boot.S`` and ``vectors.S``, cannot be parsed; their
+The assembly files, ``boot.S`` and ``vectors.S`` of each BVNC, cannot be parsed; their
 comments are extracted by a small directive in ``conf.py`` and shown on
 the page :doc:`asm`.
 
@@ -51,3 +51,5 @@ For how the pieces fit together, see :doc:`/firmware/index`.
    inc-regs
    inc-mips
    inc-sfid
+   bvnc-36.29.52.182
+   bvnc-36.56.104.183

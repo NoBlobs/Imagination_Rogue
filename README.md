@@ -1,15 +1,20 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Thalles Campagnani -->
 
-# Imagination BXE-2-32
+# Imagination Rogue B-Series free firmware
 
-This is free firmware (GPLv3, GNU C23) for the MIPS microcontroller of the PowerVR
-Rogue **BXE-2-32** GPU (BVNC `36.29.52.182`) in the **SpacemiT K1** SoC. It is a 
-clean-room implementation and runs under the unmodified mainline Linux `powervr` 
-driver and the Mesa `pvr` Vulkan driver. The only kernel change needed is to accept
-this BVNC as experimental.
+This is free firmware (GPLv3, GNU C23) for the MIPS microcontroller of
+Imagination PowerVR Rogue **B-Series** GPUs. It is a clean-room implementation
+and runs under the unmodified mainline Linux `powervr` driver and the Mesa
+`pvr` Vulkan driver. The only kernel change needed is to accept the BVNC as
+experimental.
 
-## Status
+| GPU | BVNC | SoC | State |
+|---|---|---|---|
+| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | runs on the board (status below) |
+| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | constants, boot and exception code written; GPU unit initialisation not implemented yet, so it does not build |
+
+## Status (BXE-2-32, K1)
 
 | Area | State |
 |---|---|
@@ -33,12 +38,16 @@ See [docs/firmware/status-and-experiments.rst](docs/firmware/status-and-experime
 The work is split between two teams:
 
 - The **dirty team** analysed the original firmware and wrote a functional
-  specification in [docsClean/](docsClean/README.md). It contains no code. It is
-  published as its own public repository,
-  [NoBlobs-docsClean/Imagination_BXE-2-32](https://github.com/NoBlobs-docsClean/Imagination_BXE-2-32),
-  included here as a git submodule.
+  specification for each GPU. They contain no code. Each is published as its own
+  public repository and included here as a git submodule:
+  - BXE-2-32 (SpacemiT K1, this firmware's target):
+    [docsClean/BXE-2-32/](docsClean/BXE-2-32/README.md), from
+    [NoBlobs-docsClean/Imagination_BXE-2-32](https://github.com/NoBlobs-docsClean/Imagination_BXE-2-32);
+  - BXM-4-64 (SpacemiT K3):
+    [docsClean/BXM-4-64/](docsClean/BXM-4-64/README.md), from
+    [NoBlobs-docsClean/Imagination_BXM-4-64](https://github.com/NoBlobs-docsClean/Imagination_BXM-4-64).
 - The **clean team** wrote everything else in this repository. Its only sources are:
-  - `docsClean/`;
+  - `docsClean/BXE-2-32/` and `docsClean/BXM-4-64/`, each for its own GPU;
   - the public upstream Linux `drm/imagination` headers and driver;
   - public Mesa;
   - public MIPS architecture documents;
@@ -52,11 +61,12 @@ driver sources. Gaps in the specification are sent back as questions in
 ## Repository layout
 
 ```
-docsClean/   functional specification from the dirty team (git submodule, read-only)
-src/         firmware: C23 + microMIPS assembly, Makefile, linker script
+docsClean/   functional specifications from the dirty team, one git submodule per GPU (read-only)
+src/         firmware: C23, Makefile, linker script
+src/bvnc/<b.v.n.c>/  per-GPU constants (bvnc.h) and microMIPS assembly (boot.S, vectors.S)
 tools/       .fw packer, trace-ID generator, deploy / test / register-probe scripts
 docs/        implementation documentation
-docs/logRefs/  experiment log (E001…) with raw data in docs/logRefs/data/
+docs/logRefs/  experiment log (E001…) with raw data in docs/logRefs/36.29.52.182/data/
 build/       build output (git-ignored)
 ```
 
@@ -77,10 +87,11 @@ commit the new pointer.
 Requirements: GCC and binutils for `mipsel-elf` (default: `/opt/rgxcross`), python3.
 
 ```bash
-make -C src
+make -C src                        # BXE-2-32 (default BVNC=36.29.52.182)
+make -C src BVNC=36.56.104.183     # BXM-4-64 (stops at gpu_init.c for now)
 ```
 
-The output is `build/rogue_36.29.52.182_v1.fw`, the container that the mainline
+The output is `build/rogue_<b.v.n.c>_v1.fw`, the container that the mainline
 driver loads. Build flags, the toolchain and the experiment knobs are
 described in [docs/firmware/build-and-toolchain.rst](docs/firmware/build-and-toolchain.rst).
 
@@ -115,10 +126,10 @@ The documentation in `docs/` is written in reStructuredText and built with Sphin
 | Section | License | Content |
 |---|---|---|
 | [docs/index.rst](docs/index.rst) | `GPL-3.0-or-later` | documentation index, status overview and provenance labels |
-| [docs/hardware/](docs/hardware/index.rst) | `CC-BY-SA-4.0` | BXE-2-32 architecture, MIPS memory/remap, RGX registers, GPU bring-up/PM/HWR, reference board and safety rules |
+| [docs/hardware/](docs/hardware/index.rst) | `CC-BY-SA-4.0` | GPU architecture (BXE-2-32 so far), MIPS memory/remap, RGX registers, GPU bring-up/PM/HWR, reference board and safety rules |
 | [docs/linux-driver/](docs/linux-driver/index.rst) | `GPL-2.0-only` | mainline `powervr` driver role, kernel branch `IMG-BXE-2-32`, `.fw` container/ABI, host↔firmware protocol, test workflow |
 | [docs/firmware/](docs/firmware/index.rst) | `GPL-3.0-or-later` | source architecture, GCC toolchain and knobs, boot/runtime/TLB, scheduler and kicks, power/HWR/stats, status and experiments |
-| [docs/logRefs/](docs/logRefs/README.md) | `GPL-3.0-or-later` | experiments (`E001`–`E040`) and raw findings |
+| [docs/logRefs/](docs/logRefs/README.md) | `GPL-3.0-or-later` | experiments and raw findings, one folder per BVNC (`36.29.52.182/`: `E001`…) |
 
 ## License
 

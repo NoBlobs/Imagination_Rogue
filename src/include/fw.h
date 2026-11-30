@@ -12,6 +12,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef BVNC_HEADER
+#error "BVNC_HEADER is not set: build with make (BVNC=<b.v.n.c>)"
+#endif
+#include BVNC_HEADER        /* per-GPU constants: src/bvnc/<bvnc>/bvnc.h */
 #include "fwif.h"
 #include "layout.h"
 #include "regs.h"
@@ -251,6 +255,8 @@ void stats_notify_context_reset(fwaddr_t ctxaddr, uint32_t dm, uint32_t reason,
 
 /* mmu */
 void mmu_cache_op(const struct kccb_cmd *cmd);
+/* Invalidate GPU MMU caches (CR_BIF_CTRL_INVAL) and wait for completion (E063). */
+void bif_inval(uint32_t bits);
 void slc_flush_inval(void);
 void tlb_flush_dynamic(void);
 bool gpu_read(fwaddr_t memctx, uint64_t va, void *buf, uint32_t len);

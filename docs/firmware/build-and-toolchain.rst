@@ -22,6 +22,7 @@ Build commands
 .. code-block:: sh
 
    make -C src                                      # -> build/rogue_36.29.52.182_v1.fw
+   make -C src BVNC=36.29.52.182                    # the same: the GPU core is selectable
    make -C src -B EXP="-DEXP_NO_RENDER"             # retire geometry/fragment commands unrun
    make -C src sfid SFH=<path>/pvr_rogue_fwif_sf.h  # regenerate src/include/sfid.h
    make -C src clean
@@ -47,6 +48,42 @@ Outputs in ``build/`` (git-ignored):
 
 The build is deterministic: identical sources produce a byte-identical
 ``.fw`` file.
+
+Per-GPU constants
+=================
+
+Everything that depends on the GPU core is in one directory,
+``src/bvnc/<b.v.n.c>/``, selected with ``make BVNC=<b.v.n.c>`` (default
+``36.29.52.182``, the BXE-2-32 of the K1; :doc:`/firmware-source/bvnc-36.29.52.182`).
+It holds the constants header ``bvnc.h`` and the GPU's own assembly,
+``boot.S`` and ``vectors.S`` (:doc:`/firmware-source/asm`): the boot and
+exception code is kept per GPU even where two GPUs are alike, so that a new
+architecture can change it freely. The header gives:
+
+* the BVNC and the ``.fw`` file name (``rogue_<b.v.n.c>_v1.fw``);
+* the device information of the container (``BVNC_FEAT_*``, ``BVNC_QUIRKS``,
+  ``BVNC_ERNS``), which ``tools/mkfw.py --bvnc`` reads from the header;
+* the hardware values of the code: the unit-default tables and the SLC bypass
+  of ``gpu_init.c``, and the tiles-in-flight cap of the 3D and transfer kicks.
+* the wired TLB layout (``TLB_WIRED_*``, ``TLB_NUM_WIRED``) that its
+  ``boot.S`` and ``vectors.S`` use.
+
+The BXM-4-64 (``36.56.104.183``) has its own ``boot.S`` and ``vectors.S``,
+written from its ``execution-environment.md``: ``Config.K0 = 3`` with the
+I-cache and D-cache initialised by index at boot, ``Status = 0x1C00``,
+``Compare = 0xFFFFFFFF``, every remap entry cleared, and one 4 MiB TLB entry
+for the register and broadcast banks (``Wired = 4``). Only KSEG0 (the
+exception code) is cached: the heap stays mapped uncached and the boot-data
+page is reached through KSEG1, so the C code needs no D-cache maintenance.
+Its build still stops at the ``#error`` of ``gpu_init.c`` (``BVNC_NEEDS_*``).
+
+There are no defaults. A BVNC without a directory does not build, and a header
+that lacks a value fails to compile: another GPU never inherits this one's
+constants. Each value cites the ``docsClean`` of its own GPU.
+
+Moving these constants out of the code left the firmware unchanged:
+``.boot``, ``.exc``, ``.text`` and ``.data`` are byte-identical, as are the
+container's device information and header block.
 
 .. note::
 

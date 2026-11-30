@@ -562,7 +562,7 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	/* not in the spec's 3D list: as the transfer kick does */
 	isp_ctl = rd32(r, FR_ISP_CTL);
 	tif = ((isp_ctl >> 12) & 0xF) + 1;
-	bcast_write32(CR_ISP_TILES_IN_FLIGHT, tif > 2 ? 2 : tif);
+	bcast_write32(CR_ISP_TILES_IN_FLIGHT, tif > BVNC_FEAT_ISP_MAX_TILES_IN_FLIGHT ? BVNC_FEAT_ISP_MAX_TILES_IN_FLIGHT : tif);
 
 	/* D. pipe reset and output */
 	bcast_write32(CR_ISP_RENDER, 0);

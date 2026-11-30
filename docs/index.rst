@@ -1,26 +1,44 @@
 .. SPDX-License-Identifier: GPL-3.0-or-later
 .. Copyright (C) 2026 Thalles Campagnani
 
-=========================================================
-Imagination BXE-2-32 — free GPU firmware: documentation
-=========================================================
+======================================================
+Imagination Rogue B-Series free firmware documentation
+======================================================
 
 This is the project documentation for the free (GPLv3, GNU C23) firmware that
-runs on the internal MIPS microcontroller of the **Imagination Rogue BXE-2-32** GPU
-(BVNC ``36.29.52.182``) in the **SpacemiT K1** SoC. It is a clean-room
-implementation running under the unmodified mainline Linux ``powervr`` driver
-(apart from the experimental BVNC entry and K1 SoC enablement) and the Mesa
-``pvr`` Vulkan driver.
+runs on the internal MIPS microcontroller of **Imagination Rogue B-Series**
+GPUs. It is a clean-room implementation running under the unmodified mainline
+Linux ``powervr`` driver (apart from the experimental BVNC entry and SoC
+enablement) and the Mesa ``pvr`` Vulkan driver. One source tree builds a
+firmware per GPU core (``make BVNC=<b.v.n.c>``, :doc:`firmware/build-and-toolchain`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 16 44
+
+   * - GPU
+     - BVNC
+     - SoC
+     - State
+   * - **BXE-2-32**
+     - ``36.29.52.182``
+     - SpacemiT K1
+     - Runs on the board (status below)
+   * - **BXM-4-64**
+     - ``36.56.104.183``
+     - SpacemiT K3
+     - Constants, boot and exception code written; GPU unit
+       initialisation not implemented yet, so it does not build
 
 The documentation is written directly from the implementation in ``src/``,
 the host integration on the ``IMG-BXE-2-32`` Linux branch, and black-box
 board experiments recorded in :lr:`docs/logRefs/ <>`. It complements — and
-never modifies — the read-only clean-room specification in
-:dc:`docsClean/ <README>`.
+never modifies — the read-only clean-room specifications, one per GPU:
+:dc:`docsClean/BXE-2-32/ <README>` and :dcm:`docsClean/BXM-4-64/ <README>`.
 
 Clean-room sources used by the clean team:
 
-* the clean specification in :dc:`docsClean/ <README>`;
+* the clean specification of each GPU in ``docsClean/<gpu>/``;
 * the public upstream Linux ``drm/imagination`` headers and driver;
 * public Mesa (``pvr`` Vulkan driver and ``rogue_cr.xml``);
 * public MIPS32r2 / microMIPS architecture documents;
@@ -38,11 +56,12 @@ or investigated through experiments on our own firmware.
    linux-driver/index
    firmware/index
    firmware-source/index
+   Git Repository <https://github.com/NoBlobs/Imagination_BXE-2-32>
 
 Current status
 ==============
 
-Board: Banana Pi BPI-F3 (SpacemiT K1), kernel ``7.4.0-rc1-img`` (branch
+BXE-2-32 on a Banana Pi BPI-F3 (SpacemiT K1), kernel ``7.4.0-rc1-img`` (branch
 ``IMG-BXE-2-32``), mainline ``powervr``, Mesa ``pvr``.
 
 .. list-table::
