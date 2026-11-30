@@ -21,6 +21,7 @@
 #include "fw.h"
 #include "kick.h"
 #include "pm.h"
+#include "bvnc_seq.h"
 
 /** Size of the context table. */
 #define MAX_CTX         64
@@ -479,7 +480,8 @@ static bool ctx_process(struct ctx_ent *e)
 						geom_csw_yield_done();
 				}
 			}
-			if (!g.forced_idle) {
+			/* per-BVNC admission test (overlap, priority, vetoes; seq.c) */
+			if (!g.forced_idle && bvnc_kick_admit(dm, ctx, id, payload)) {
 				TRACE(SFID_MTS_9, dm, ctx->ccb_fw_addr, type);
 				ctl->dep_offset = roff;
 				if (kick_task(dm, e->addr, ctx, hdr, payload, roff))

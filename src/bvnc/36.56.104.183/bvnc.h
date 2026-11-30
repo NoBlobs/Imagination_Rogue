@@ -155,6 +155,14 @@
 	{ 0x187C, INIT_SET, 0x20 }, { 0x18E8, INIT_SET, 0xF }, { 0x18F0, INIT_SET, 0xF }, \
 	{ 0x18F8, INIT_SET, 0xF }, { 0x1900, INIT_SET, 0xF }
 
+/**
+ * power-management.md section 2.1: unit bits [10 + i] of the power request
+ * (0x0038), ((1 << n_units) - 1) << 10. The specification does not give
+ * n_units (open point 6), so no unit bit is set: the request carries only
+ * DIR, ALL (0x200) and the dust bits. To be replaced by the real mask.
+ */
+#define BVNC_POWER_UNITS_MASK           0u
+
 /*
  * MIPS TLB layout, used by boot.S and vectors.S (this directory):
  * execution-environment.md section 2.3 and memory-model.md section 2.2 with
@@ -190,10 +198,9 @@
  *    (a value written from sysinit.filter_flags) not programmed on this GPU?
  * 5. Section 3.1: BCAST[0x6000] = 0 only: no 1 -> 0 unit reset pulse?
  * 6. power-management.md section 2.1/2.3: the power request (0x0038) is
- *    DIR | 0x200 | units << 10 | dusts << 24, wrapped in a soft-reset
- *    assert/release; the number of units (n_units) is not given. dust_power()
- *    in seq.c still sends the plain request (DIR only, no soft reset), which this
- *    GPU may reject.
+ *    DIR | 0x200 | units << 10 | dusts << 24; the number of units (n_units)
+ *    is not given. dust_power() in seq.c implements the whole section 2.3
+ *    sequence with BVNC_POWER_UNITS_MASK = 0 (no unit bit) until it is.
  * 7. HWR soft reset: hardware-recovery.md step 9 asserts the standard value
  *    and ORs the extra bits; power-management.md section 2.2 says the HWR
  *    path only ORs the extra bits into the current value. The first is

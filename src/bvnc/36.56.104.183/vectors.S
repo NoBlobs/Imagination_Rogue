@@ -25,7 +25,8 @@
  * and invalid PTEs go to the host fault page
  * instead of taking a TLB Invalid exception, so the general exception
  * handler only reports fatal exceptions (section 4.2 handles ``ExcCode``
- * 1-3 by remapping the page).
+ * 1-3 by remapping the page); it publishes the state dump
+ * (``mips_state_dump``, section 4.4) before stopping.
  */
 #include "layout.h"
 #include "regs.h"
@@ -245,6 +246,11 @@ general_main:
 	sw	$26, BD_IN_EXCEPTION($27)
 	sw	$29, (BD_EXC_REGS + 29 * 4)($27)
 	sw	$31, (BD_EXC_REGS + 31 * 4)($27)
+	/* section 4.2 step 3: publish the state dump for the host */
+	la	$25, mips_state_dump
+	ori	$25, $25, 1
+	jalr	$25
+	nop
 	li	$29, FW_STACK_VA + FWL_STACK_SIZE - 16
 	mfc0	$26, $12, 0
 	li	$27, ~0x7		/* EXL=0, IE=0, ERL=0: refills work in C */

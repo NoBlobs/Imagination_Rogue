@@ -33,7 +33,6 @@ static const uint16_t mlist_sp_load[2] = { 0x02B8, 0x02C8 };   /* live 0x02C0 / 
 #define CR_PM_CTX_SEL_B          0x03D4   /* ctx0: bit 0, ctx1: bit 8 */
 #define CR_PM_PAGE_MANAGEOP      0x02A0   /* 1 = pause TA allocation */
 #define CR_PM_PAGE_MANAGEOP_ACK  0x02A8
-#define CR_PM_TLB_INVAL          0x1348   /* PM TLB invalidate, self-clearing */
 #define FREELIST_BASE_ALIGN      16u      /* ROGUE_BIF_PM_FREELIST_BASE_ADDR_ALIGNSIZE */
 
 /** The registers of one free-list bank of a PM context. */

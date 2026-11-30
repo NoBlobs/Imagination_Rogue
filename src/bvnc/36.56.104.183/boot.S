@@ -15,8 +15,9 @@
  * - D-cache invalidated, stack pointer set, jump to :c:func:`fw_entry`.
  *
  * This is also the warm-boot path: every boot re-initialises everything.
- * The NMI / state-dump path of section 2.1 is not implemented: the reset
- * vector always takes the cold path.
+ * An NMI enters at the same vector with ``Status.NMI`` set: it writes the
+ * state dump for the host (:c:func:`mips_state_dump`) and returns to the
+ * interrupted code (section 2.1).
  *
  * Caches: only KSEG0 is cacheable (the exception code at ``0x9FC02000``).
  * The firmware reaches the boot-data page through its KSEG1 alias and maps
@@ -166,6 +167,13 @@
 	.globl	_reset
 	.ent	_reset
 _reset:
+	/* section 2.1: Status.NMI (bit 19) tells an NMI from a cold reset */
+	mtc0	$8, $31, 0		/* DESAVE: free one register */
+	mfc0	$8, $12, 0
+	srl	$8, $8, 19
+	andi	$8, $8, 1
+	bnez	$8, nmi_entry
+	nop
 	li	$25, FW_BOOT_DATA_VA
 	MARK	0xA001
 	/* 1. Status: IM2 | IM3 | IM4; IE, EXL, ERL, BEV clear */
@@ -393,9 +401,170 @@ _reset:
 	jr	$26
 	nop
 
+	/*
+	 * NMI (section 2.1): save the registers the dump uses, write the dump,
+	 * clear BEV (set by the NMI) and return with ERET. ERL stays set, so
+	 * ERET returns to ErrorEPC, the interrupted instruction, and clears it.
+	 */
+nmi_entry:
+	lui	$8, 0xBFC0
+	ori	$8, $8, 0x1000
+	sw	$1, (BD_NMI_SAVE + 0x00)($8)
+	sw	$9, (BD_NMI_SAVE + 0x04)($8)
+	sw	$10, (BD_NMI_SAVE + 0x08)($8)
+	sw	$11, (BD_NMI_SAVE + 0x0C)($8)
+	sw	$12, (BD_NMI_SAVE + 0x10)($8)
+	sw	$13, (BD_NMI_SAVE + 0x14)($8)
+	sw	$14, (BD_NMI_SAVE + 0x18)($8)
+	sw	$15, (BD_NMI_SAVE + 0x1C)($8)
+	sw	$24, (BD_NMI_SAVE + 0x20)($8)
+	sw	$31, (BD_NMI_SAVE + 0x24)($8)
+	bal	mips_state_dump
+	nop
+	lui	$8, 0xBFC0
+	ori	$8, $8, 0x1000
+	mfc0	$9, $12, 0
+	lui	$10, 0xFFBF		/* ~(1 << 22): BEV */
+	ori	$10, $10, 0xFFFF
+	and	$9, $9, $10
+	mtc0	$9, $12, 0
+	ehb
+	lw	$1, (BD_NMI_SAVE + 0x00)($8)
+	lw	$9, (BD_NMI_SAVE + 0x04)($8)
+	lw	$10, (BD_NMI_SAVE + 0x08)($8)
+	lw	$11, (BD_NMI_SAVE + 0x0C)($8)
+	lw	$12, (BD_NMI_SAVE + 0x10)($8)
+	lw	$13, (BD_NMI_SAVE + 0x14)($8)
+	lw	$14, (BD_NMI_SAVE + 0x18)($8)
+	lw	$15, (BD_NMI_SAVE + 0x1C)($8)
+	lw	$24, (BD_NMI_SAVE + 0x20)($8)
+	lw	$31, (BD_NMI_SAVE + 0x24)($8)
+	mfc0	$8, $31, 0		/* DESAVE */
+	ehb
+	eret
+	nop
+
 	/* Unsupported page-table geometry: stop with the marker set */
 9:	MARK	0xA0EE
 8:	wait
 	b	8b
 	nop
 	.end	_reset
+
+/**
+ * ``void mips_state_dump(void)``: write ``struct rogue_mips_state`` for the
+ * host (execution-environment.md section 4.4, pvr_rogue_mips.h).
+ *
+ * In the NMI shared area of the boot-data page (``BD_NMI_STATE``, through
+ * KSEG1): ``error_state = ROGUE_MIPSFW_NMI_ERROR_STATE_SET``, ``ErrorEPC``,
+ * ``Status``, ``Cause``, ``BadVAddr``, ``EPC``, ``$sp``; ``debug``,
+ * ``depc``, ``bad_instr`` and ``unmapped_address`` are written 0 (the EJTAG
+ * and ``BadInstr`` registers are not guaranteed outside debug mode). Then
+ * the 16 TLB entries (``tlbr``: ``PageMask``, ``EntryHi``, ``EntryLo0/1``)
+ * and the 32 remap entries (``REMAP_RANGE_READ`` / ``_DATA``: input page,
+ * output page (low 32 bits), region-size encoding). The TLB registers it
+ * uses are restored. Ends with the wrapper drain and a ``CR[0x0020]`` read.
+ *
+ * Clobbers ``$1``, ``$8``-``$15``, ``$24``; returns with ``jr $31``.
+ * Needs wired TLB entry 0 (the register bank).
+ */
+	.globl	mips_state_dump
+	.ent	mips_state_dump
+mips_state_dump:
+	lui	$8, 0xBFC0
+	ori	$8, $8, 0x1000
+	li	$9, NMI_ERROR_STATE_SET
+	sw	$9, (BD_NMI_STATE + 0x00)($8)
+	mfc0	$9, $30, 0
+	sw	$9, (BD_NMI_STATE + 0x04)($8)		/* error_epc */
+	mfc0	$9, $12, 0
+	sw	$9, (BD_NMI_STATE + 0x08)($8)		/* status_register */
+	mfc0	$9, $13, 0
+	sw	$9, (BD_NMI_STATE + 0x0C)($8)		/* cause_register */
+	mfc0	$9, $8, 0
+	sw	$9, (BD_NMI_STATE + 0x10)($8)		/* bad_register */
+	mfc0	$9, $14, 0
+	sw	$9, (BD_NMI_STATE + 0x14)($8)		/* epc */
+	sw	$29, (BD_NMI_STATE + 0x18)($8)		/* sp */
+	sw	$0, (BD_NMI_STATE + 0x1C)($8)		/* debug */
+	sw	$0, (BD_NMI_STATE + 0x20)($8)		/* depc */
+	sw	$0, (BD_NMI_STATE + 0x24)($8)		/* bad_instr */
+	sw	$0, (BD_NMI_STATE + 0x28)($8)		/* unmapped_address */
+
+	/* TLB: save Index, EntryHi, PageMask, EntryLo0/1, read the 16 entries */
+	mfc0	$9, $0, 0
+	sw	$9, (BD_NMI_SAVE + 0x28)($8)
+	mfc0	$9, $10, 0
+	sw	$9, (BD_NMI_SAVE + 0x2C)($8)
+	mfc0	$9, $5, 0
+	sw	$9, (BD_NMI_SAVE + 0x30)($8)
+	mfc0	$9, $2, 0
+	sw	$9, (BD_NMI_SAVE + 0x34)($8)
+	mfc0	$9, $3, 0
+	sw	$9, (BD_NMI_SAVE + 0x38)($8)
+	li	$10, 0
+	addiu	$11, $8, BD_NMI_TLB
+	li	$12, TLB_NUM_ENTRIES
+1:	mtc0	$10, $0, 0
+	ehb
+	tlbr
+	ehb
+	mfc0	$9, $5, 0
+	sw	$9, 0($11)
+	mfc0	$9, $10, 0
+	sw	$9, 4($11)
+	mfc0	$9, $2, 0
+	sw	$9, 8($11)
+	mfc0	$9, $3, 0
+	sw	$9, 12($11)
+	addiu	$10, $10, 1
+	addiu	$11, $11, 16
+	bne	$10, $12, 1b
+	nop
+	lw	$9, (BD_NMI_SAVE + 0x28)($8)
+	mtc0	$9, $0, 0
+	lw	$9, (BD_NMI_SAVE + 0x2C)($8)
+	mtc0	$9, $10, 0
+	lw	$9, (BD_NMI_SAVE + 0x30)($8)
+	mtc0	$9, $5, 0
+	lw	$9, (BD_NMI_SAVE + 0x34)($8)
+	mtc0	$9, $2, 0
+	lw	$9, (BD_NMI_SAVE + 0x38)($8)
+	mtc0	$9, $3, 0
+	ehb
+
+	/* remap entries: REQUEST | ENTRY to READ, then the 64-bit DATA */
+	li	$1, FW_REGS_VA
+	li	$10, 0
+	addiu	$11, $8, BD_NMI_REMAP
+	li	$15, 32
+2:	sll	$9, $10, REMAP_ENTRY_SHIFT
+	ori	$9, $9, 1
+	sw	$9, CR_MIPS_ADDR_REMAP_RANGE_READ($1)
+	lw	$9, CR_MIPS_ADDR_REMAP_RANGE_DATA($1)
+	lw	$12, (CR_MIPS_ADDR_REMAP_RANGE_DATA + 4)($1)
+	li	$13, 0xFFFFF000
+	and	$14, $9, $13
+	sw	$14, 0($11)			/* remap_addr_in: BASE_ADDR_IN */
+	li	$13, 0x0FFFFFF0
+	and	$14, $12, $13
+	sll	$14, $14, 8
+	sw	$14, 4($11)			/* remap_addr_out: ADDR_OUT, low 32 bits */
+	srl	$14, $9, 7
+	andi	$14, $14, 7
+	sw	$14, 8($11)			/* remap_region_size: REGION_SIZE encoding */
+	addiu	$10, $10, 1
+	addiu	$11, $11, 12
+	bne	$10, $15, 2b
+	nop
+
+	/* section 4.4: drain the wrapper, confirming CR read */
+	li	$9, 1
+	sw	$9, BD_BARRIER($8)
+	ehb
+	sync
+	lw	$9, BD_BARRIER($8)
+	lw	$9, CR_CORE_REVISION($1)
+	jr	$31
+	nop
+	.end	mips_state_dump

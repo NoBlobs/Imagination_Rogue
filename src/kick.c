@@ -750,6 +750,7 @@ void kick_events(uint32_t ev)
 	cr_write32(CR_DBG_EVENTS_SEEN, cr_read32(CR_DBG_EVENTS_SEEN) | ev);
 	if (ev & EV_MMU_PAGE_FAULT)
 		mmu_fault();
+	bvnc_gp_events(ev);     /* other DM0 events, per BVNC (seq.c) */
 #ifndef EXP_NO_RENDER
 	if ((ev & EV_PM_OUT_OF_MEMORY) && dms[DM_GEOM].busy) {
 		cr_write32(CR_EVENT_CLEAR, EV_PM_OUT_OF_MEMORY);
@@ -776,7 +777,7 @@ void kick_events(uint32_t ev)
 			continue;
 		}
 		if (d == DM_FRAG)
-			bvnc_frag_end_sync();
+			bvnc_frag_end_sync(ev);
 		/* render-target array: next layer, before the flush and the retire */
 		if (d == DM_FRAG && frag_rta_next(s))
 			continue;

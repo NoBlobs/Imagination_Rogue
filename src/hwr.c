@@ -24,12 +24,6 @@
 static uint64_t hcs_deadline[DM_MAX];
 /** The last ``hcs_deadline_ms`` seen, to trace a change (``MAIN_133``). */
 static uint32_t hcs_ms_seen;
-#define CR_BIF_STALL                0x1340
-#define CR_BIF_PENDING_A            0x1350
-#define CR_BIF_PENDING_B            0x1338
-#define CR_SLC_IDLE_A               0x03C8
-#define CR_SLC_IDLE_B               0x3898
-#define CR_TPU_FLUSH                0x1608
 #define CR_PM_PAGE_MANAGEOP         0x02A0
 
 /**
@@ -126,35 +120,15 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
 	}
 	TRACE(SFID_HWR_61, hwr_counter);
 
-	/*
-	 * 2. quiesce BIF/MMU/SLC (hardware-recovery.md "Detailed bus quiesce",
-	 * answer to Q29b item 4): stall requests, wait for the BIF and the SLC
-	 * to drain, invalidate the MMU caches.
-	 */
-	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) | 1);
-	if (!cr_poll32(CR_BIF_PENDING_A, 0xFF, 0, 10000) ||
-	    !cr_poll32(CR_BIF_PENDING_B, 0xFFFF, 0, 10000))
-		TRACE(SFID_DBG_2, 0xE0431340u);
-	cr_write32(CR_BIF_CTRL_INVAL, 0x1C);
-	write_barrier();
-	if (!cr_poll32(CR_SLC_IDLE_A, 0x20, 0x20, 10000) ||
-	    !cr_poll32(CR_SLC_IDLE_B, 0xFF, 0xFF, 10000))
-		TRACE(SFID_DBG_2, 0xE04303C8u);
+	/* 2-5. quiesce, soft reset and re-initialise the GPU (per BVNC, seq.c) */
+	if (!bvnc_hwr_reset()) {
+		struct fwccb_cmd c;
 
-	/* 3. disable partial renders */
-	cr_write32(CR_PM_PARTIAL_RENDER_ENABLE, 0);
-
-	/* 4. two-stage soft reset of the GPU units (not the MIPS / MTS wrapper) */
-	bvnc_hwr_soft_reset();
-	TRACE(SFID_MAIN_27);
-
-	/* 5. re-initialise the units, unstall the BIF, TPU and SLC clean-up, BIF catalogue */
-	gpu_power_on();
-	gpu_units_init();
-	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) & ~1u);
-	bcast_write32(CR_TPU_FLUSH, 0x78001);
-	cr_poll32(CR_TPU_FLUSH, 1, 0, 10000);
-	slc_flush_inval();
+		/* the reset failed: ask the host for a full GPU restart */
+		memset(&c, 0, sizeof(c));
+		c.cmd_type = ROGUE_CMD_MAGIC(FWCCB_REQUEST_GPU_RESTART);
+		fwccb_send(&c);
+	}
 	bif_rebuild();
 
 	/* PM allocation and deallocation unpaused */

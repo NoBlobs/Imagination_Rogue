@@ -11,6 +11,7 @@
 #include "mips.h"
 #include "kick.h"
 #include "pm.h"
+#include "bvnc_seq.h"
 
 /** Internal "pow flag": a power-off is in progress (only printed in the trace). */
 #define PF_OFF_PENDING   0x10000u
@@ -154,6 +155,7 @@ void pow_handle(const struct kccb_cmd *cmd)
 	case POW_OFF_REQ:
 		pow_flags |= PF_OFF_PENDING | (arg ? PF_FORCED_REQ : 0);
 		TRACE(SFID_POW_59, arg, pow_flags);
+		bvnc_pow_off();         /* per BVNC: units down, SLC drained (seq.c) */
 		gpu_teardown();
 		stats_set_state(GPU_UTIL_STATE_IDLE);
 		pow_set_state(POW_STATE_OFF);

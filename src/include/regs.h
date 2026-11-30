@@ -179,3 +179,5 @@
 #define CR_UNIT_RESET_PULSE             0x6000
 /** SLC bypass control (64-bit, pvr_rogue_cr_defs.h). */
 #define CR_SLC_CTRL_BYPASS              0x3828
+/** PM TLB / BIF-PM memory invalidate: write 1, clears itself (no public name). */
+#define CR_PM_TLB_INVAL                 0x1348

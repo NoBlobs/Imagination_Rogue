@@ -255,7 +255,7 @@ void stats_notify_context_reset(fwaddr_t ctxaddr, uint32_t dm, uint32_t reason,
 				uint64_t fault_addr);
 
 /* mmu */
-void mmu_cache_op(const struct kccb_cmd *cmd);
+uint32_t mmu_cache_op(const struct kccb_cmd *cmd);
 /* Invalidate GPU MMU caches (CR_BIF_CTRL_INVAL) and wait for completion (E063). */
 void bif_inval(uint32_t bits);
 void slc_flush_inval(void);

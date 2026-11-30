@@ -7,6 +7,7 @@
  */
 /**/
 #include "kick.h"
+#include "pm.h"
 #include "bvnc_seq.h"
 
 /** Per-core compute and fragment core-index registers (boot-gpu-init.md section 5.1). */
@@ -47,6 +48,48 @@
 /** High-word bits ORed in: PBE, TPU. */
 #define SOFT_RESET_HWR_HI2      0x00080004u
 
+/* Clock gating (boot-gpu-init.md section 2.1). */
+/** ``ROGUE_CR_CLK_CTRL`` (64-bit). */
+#define CR_CLK_CTRL             0x0000
+/** Auxiliary clock control (no public name). */
+#define CR_CLK_CTRL_AUX         0xD200
+/** ``ROGUE_FWIF_INICFG_DISABLE_CLKGATING_EN`` (pvr_rogue_fwif.h). */
+#define INICFG_DISABLE_CLKGATING_EN (1u << 8)
+
+/* Power request (power-management.md sections 2.1-2.3). */
+/** ``CR_POWER_REQ`` bit 0: power on. */
+#define POWER_REQ_ON            0x1u
+/** ``CR_POWER_REQ`` bit 1: trigger. */
+#define POWER_REQ_TRIGGER       0x2u
+/** ``CR_POWER_REQ`` bit 9: present in every observed request. */
+#define POWER_REQ_ALL           0x200u
+/** ``CR_POWER_REQ`` bits [24 + d]: dust mask. */
+#define POWER_REQ_DUST_SHIFT    24
+/** Completion bits of a power request in ``CR_EVENT_STATUS``. */
+#define EV_POWER_DONE           (EV_POWER_COMPLETE | EV_POWER_ABORT)
+/** Attempts of a power request that ends in ``POWER_ABORT`` (a finite limit; the value is ours). */
+#define POWER_REQ_TRIES         3
+/** Attempts of the reset of one core in a recovery (hardware-recovery.md section 2.2: "e.g., 3"). */
+#define HWR_RESET_TRIES         3
+
+/* Recovery quiesce (hardware-recovery.md section 2.2), per core bank. */
+#define CR_BIF_STALL            0x1340
+#define CR_BIFPM_STATUS_MMU     0x1350
+#define CR_BIFPM_READS_EXT      0x1338
+#define CR_SIDEKICK_IDLE        0x03C8
+#define CR_SLC_IDLE             0x3898
+#define CR_TPU_FLUSH            0x1608
+
+/* struct rogue_fwif_reg_cfg (pvr_rogue_fwif.h). */
+/** ``ROGUE_FWIF_REG_CFG_TYPE_PWR_ON``: index of its count in ``num_regs_type``. */
+#define REG_CFG_TYPE_PWR_ON     0
+/** Offset of ``reg_configs[]`` (``num_regs_type[8]``, 8-byte aligned). */
+#define REG_CFG_RECORDS         8
+/** Size of a ``rogue_fwif_reg_cfg_rec`` (``sddr``, ``mask``, ``value``). */
+#define REG_CFG_RECORD_SIZE     24
+/** ``ROGUE_FWIF_REG_CFG_MAX_SIZE``. */
+#define REG_CFG_MAX_SIZE        512
+
 /** Operation of a ``BVNC_INIT_POST_POLL`` entry: write the value. */
 #define INIT_SET 0
 /** Operation of a ``BVNC_INIT_POST_POLL`` entry: OR the value into the register. */
@@ -70,15 +113,91 @@
 #define CR_FLUSH_1728   0x1728
 
 /**
- * Request a dust power-island transition.
+ * Number of cores (``ROGUE_CR_MULTICORE_SYSTEM``), as the per-core loops of
+ * the specification use it.
  *
- * Powering up first marks the dusts active. The request is written, then
- * the firmware waits (10 ms at most) for ``POWER_COMPLETE``.
+ * Returns:
+ *     The core count, or 1 when it reads 0 or more than the register window
+ *     holds.
+ */
+static uint32_t num_cores(void)
+{
+	uint32_t n = cr_read32(CR_MULTICORE_SYSTEM);
+
+	return (!n || n > CR_MAX_CORE_BANKS) ? 1 : n;
+}
+
+/** Wait for ``ROGUE_CR_TIMER`` to advance by one tick (at most 1 ms). */
+static void timer_tick(void)
+{
+	uint32_t t = cr_read32(CR_TIMER);
+
+	for (uint32_t us = 0; cr_read32(CR_TIMER) == t && us < 1000; us++)
+		udelay(1);
+}
+
+/**
+ * Force the clocks on when the host asks for it (``boot-gpu-init.md``
+ * section 2.1, ``DISABLE_CLKGATING_EN``).
+ */
+static void clock_gating(void)
+{
+	if (!(g.config_flags & INICFG_DISABLE_CLKGATING_EN))
+		return;
+	bcast_write32(CR_CLK_CTRL, 0x15155555);
+	bcast_write32(CR_CLK_CTRL + 4, 0x55555500);
+	bcast_write32(CR_CLK_CTRL_AUX, 0x00000511);
+}
+
+/**
+ * One power request (``power-management.md`` section 2.3, steps 1-10).
  *
- * Not yet the sequence of ``power-management.md`` section 2.3 (soft reset
- * around the request, ``req = DIR | 0x200 | units << 10 | dusts << 24``):
- * the number of units is not given (open point 6 of ``bvnc.h``), so this is
- * the plain request, which this GPU may reject.
+ * Holds the GPU blocks in reset except those the request needs, writes the
+ * mask, then the trigger one timer tick later, waits for ``POWER_COMPLETE``
+ * or ``POWER_ABORT``, releases the reset, clears the request and the events.
+ *
+ * Args:
+ *     req: The request without the trigger bit.
+ *
+ * Returns:
+ *     The ``EV_POWER_COMPLETE`` / ``EV_POWER_ABORT`` bits seen (0: timeout).
+ */
+static uint32_t power_request(uint32_t req)
+{
+	uint32_t ev = 0;
+
+	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
+	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
+	(void)cr_read32(CR_SOFT_RESET);
+	cr_write32(CR_XPU_BROADCAST, 1);
+	cr_write32(CR_POWER_REQ, req);
+	timer_tick();
+	cr_write32(CR_POWER_REQ, req | POWER_REQ_TRIGGER);
+	for (uint32_t us = 0; us < 10000; us += 10) {
+		if ((ev = cr_read32(CR_EVENT_STATUS) & EV_POWER_DONE))
+			break;
+		udelay(10);
+	}
+	cr_write32(CR_XPU_BROADCAST, 1);
+	bcast_write32(CR_SOFT_RESET, 0);
+	bcast_write32(CR_SOFT_RESET + 4, 0);
+	(void)cr_read32(CR_SOFT_RESET);
+	cr_write32(CR_POWER_REQ, 0);
+	if (!cr_poll32(CR_EVENT_STATUS, EV_POWER_DONE, 0, 10000))
+		TRACE(SFID_DBG_2, 0xE0650038u);
+	bcast_write32(CR_EVENT_CLEAR, EV_POWER_DONE);
+	return ev;
+}
+
+/**
+ * Request a dust power-island transition (``power-management.md`` section
+ * 2.3).
+ *
+ * Powering up first forces the clocks on when asked (section 2.1) and marks
+ * the dusts active. The request is ``DIR | ALL | units | dusts << 24``; a
+ * ``POWER_ABORT`` is retried. The unit mask is ``BVNC_POWER_UNITS_MASK``:
+ * the specification does not give the number of units (open point 6 of
+ * ``bvnc.h``).
  *
  * Args:
  *     on: Power the dusts up (``true``) or down.
@@ -88,22 +207,24 @@
  */
 bool dust_power(bool on)
 {
-	uint32_t req = on ? 1u : 0u;
-	uint32_t n = gpu_num_dusts();
-	bool ok;
+	uint32_t dusts = (1u << num_cores()) - 1;
+	uint32_t req = (on ? POWER_REQ_ON : 0) | POWER_REQ_ALL | BVNC_POWER_UNITS_MASK |
+		       (dusts << POWER_REQ_DUST_SHIFT);
+	uint32_t ev = 0;
+	bool ok = false;
 
-	if (on)
-		bcast_write32(CR_ACTIVE_DUSTS, (1u << n) - 1);
-	cr_write32(CR_XPU_BROADCAST, 1);
-	cr_write32(CR_EVENT_CLEAR, EV_POWER_COMPLETE | EV_POWER_ABORT);
-	cr_write32(CR_POWER_REQ, req);
-	cr_write32(CR_POWER_REQ, req | 2);
-	ok = cr_poll32(CR_EVENT_STATUS, EV_POWER_COMPLETE, EV_POWER_COMPLETE, 10000);
-	if (cr_read32(CR_EVENT_STATUS) & EV_POWER_ABORT)
-		ok = false;
-	cr_write32(CR_EVENT_CLEAR, EV_POWER_COMPLETE | EV_POWER_ABORT);
-	cr_write32(CR_XPU_BROADCAST, 1);
-	TRACE(SFID_POW_7, req, ok ? (1u << n) - 1 : 0);
+	if (on) {
+		clock_gating();
+		bcast_write32(CR_ACTIVE_DUSTS, dusts & 0xFF);
+	}
+	for (uint32_t i = 0; i < POWER_REQ_TRIES; i++) {
+		ev = power_request(req);
+		if (!(ev & EV_POWER_ABORT))
+			break;                  /* completed, or timed out: no retry */
+	}
+	ok = (ev & EV_POWER_COMPLETE) && !(ev & EV_POWER_ABORT);
+	cr_write32(CR_XPU_BROADCAST, (1u << num_cores()) - 1);
+	TRACE(SFID_POW_7, req, ok ? dusts : 0);
 	return ok;
 }
 
@@ -222,21 +343,234 @@ bool bvnc_units_init(struct sysinit *si)
 	return ok;
 }
 /**
- * Soft reset of the GPU units for a recovery (``hardware-recovery.md``
- * steps 9-11): assert the standard value, OR in the extra bits, release.
+ * Reset part of a recovery (``hardware-recovery.md`` section 2.2, then
+ * section 2.3 step 1 and the ``0x0338`` part of step 3).
+ *
+ * For each core, up to :c:macro:`HWR_RESET_TRIES` times while a poll fails:
+ * select the core, stall the BIF and wait for the PM MMU and external reads
+ * to drain, invalidate the MMU caches, drain the wrapper, wait for the
+ * sidekick and the SLC to go idle, soft reset (standard value, then the
+ * extra bits ORed in), release, run the whole unit initialisation, unstall
+ * the BIF, post-HWR TPU/USC block reset, SLC flush. Then the broadcast mask
+ * is restored and partial renders are disabled.
+ *
+ * Returns:
+ *     ``false`` on a fatal failure (MMU invalidation or SLC idle) or when
+ *     the polls still fail after the last attempt.
  */
-void bvnc_hwr_soft_reset(void)
+bool bvnc_hwr_reset(void)
 {
-	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
-	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
+	uint32_t n = num_cores();
+	bool ok = true;
+
+	for (uint32_t c = 0; c < n; c++) {
+		uint32_t base = c * CR_CORE_BANK_STRIDE;
+		bool core_ok = false;
+
+		for (uint32_t t = 0; t < HWR_RESET_TRIES && !core_ok; t++) {
+			core_ok = true;
+			cr_write32(CR_XPU_BROADCAST, 1u << c);
+			cr_write32(base + CR_BIF_STALL, cr_read32(base + CR_BIF_STALL) | 1);
+			core_ok &= cr_poll32(base + CR_BIFPM_STATUS_MMU, 0xFF, 0, 10000);
+			core_ok &= cr_poll32(base + CR_BIFPM_READS_EXT, 0xFFFF, 0, 10000);
+			bcast_write32(CR_BIF_CTRL_INVAL, 0x1C);
+			if (!cr_poll32(CR_BIF_CTRL_INVAL, ~0u, 0, 10000))
+				return false;                   /* fatal (step 5) */
+			if (c == 0)
+				write_barrier();                /* step 6: no D-cache to flush */
+			core_ok &= cr_poll32(base + CR_SIDEKICK_IDLE, 0x20, 0x20, 10000);
+			if (!cr_poll32(base + CR_SLC_IDLE, 0xFF, 0xFF, 10000))
+				return false;                   /* fatal (step 8) */
+			bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
+			bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
+			bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO | SOFT_RESET_HWR_LO2);
+			bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI | SOFT_RESET_HWR_HI2);
+			(void)cr_read32(CR_SOFT_RESET);
+			write_barrier();                        /* step 10 */
+			bcast_write32(CR_SOFT_RESET, 0);
+			bcast_write32(CR_SOFT_RESET + 4, 0);
+			(void)cr_read32(CR_SOFT_RESET);
+			TRACE(SFID_MAIN_27);
+			gpu_power_on();                         /* step 12 */
+			gpu_units_init();
+			cr_write32(base + CR_BIF_STALL, cr_read32(base + CR_BIF_STALL) & ~1u);
+			bcast_write32(CR_TPU_FLUSH, 0x00078001);
+			core_ok &= cr_poll32(CR_TPU_FLUSH, 1, 0, 10000);
+			bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, SLC_FLUSH_INVAL_ALL);
+			if (!cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000))
+				return false;                   /* fatal (step 15) */
+			if (!core_ok)
+				TRACE(SFID_DBG_2, 0xE0651340u);
+		}
+		ok &= core_ok;
+	}
+	cr_write32(CR_XPU_BROADCAST, (1u << n) - 1);
+	cr_write32(CR_PM_PARTIAL_RENDER_ENABLE, 0);
+	return ok;
+}
+
+/**
+ * Apply the PWR_ON group of the host's register overrides
+ * (``boot-gpu-init.md`` section 6 step 1, ``sysinit.reg_cfg_fw_addr``).
+ *
+ * The list is ``struct rogue_fwif_reg_cfg`` (pvr_rogue_fwif.h): a count per
+ * type, then the records grouped by type, ``PWR_ON`` first. Each record
+ * writes ``value`` under ``mask`` (read-modify-write, a 32-bit word at a
+ * time, skipping a word whose mask is 0) to the register at offset
+ * ``sddr``. The mainline host never sets the address.
+ */
+void bvnc_reg_cfg_apply(void)
+{
+	const uint8_t *rc = g.sysinit ? fwptr(g.sysinit->reg_cfg_fw_addr) : NULL;
+	uint32_t n;
+
+	if (!rc)
+		return;
+	n = rc[REG_CFG_TYPE_PWR_ON];
+	for (uint32_t i = 0; i < n && i < REG_CFG_MAX_SIZE; i++) {
+		const uint8_t *r = rc + REG_CFG_RECORDS + i * REG_CFG_RECORD_SIZE;
+		uint64_t addr = hw_rd64(r, 0), mask = hw_rd64(r, 8), value = hw_rd64(r, 16);
+
+		if (addr >= CR_CORE_BANK_STRIDE)
+			continue;
+		for (uint32_t w = 0; w < 2; w++) {
+			uint32_t m = (uint32_t)(mask >> (32 * w));
+			uint32_t off = (uint32_t)addr + 4 * w;
+
+			if (m)
+				cr_write32(off, (cr_read32(off) & ~m) | ((uint32_t)(value >> (32 * w)) & m));
+		}
+	}
+}
+
+/**
+ * ``MMUCACHE`` (``kernel-ccb.md`` section 3): SLC flush and invalidate
+ * (``0x10``), the MMU caches, the PM/BIF memory when asked (``0x1348``), each
+ * polled, then the wrapper drain.
+ *
+ * Args:
+ *     bif_bits: ``CR_BIF_CTRL_INVAL`` bits (``flags & 0xF``).
+ *     pm_tlb: ``flags & 0x10``: also invalidate the PM/BIF memory.
+ *
+ * Returns:
+ *     ``false`` when a poll timed out (the host then sees ``POLL_FAILURE``).
+ */
+bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
+{
+	bool ok = true;
+
+	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, 0x10);
+	ok &= cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
+	if (bif_bits) {
+		bcast_write32(CR_BIF_CTRL_INVAL, bif_bits & 0xF);
+		ok &= cr_poll32(CR_BIF_CTRL_INVAL, ~0u, 0, 10000);
+	}
+	if (pm_tlb) {
+		bcast_write32(CR_PM_TLB_INVAL, 1);
+		ok &= cr_poll32(CR_PM_TLB_INVAL, 1, 0, 10000);
+	}
 	write_barrier();
-	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO | SOFT_RESET_HWR_LO2);
-	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI | SOFT_RESET_HWR_HI2);
-	(void)cr_read32(CR_SOFT_RESET);
-	udelay(10);
-	bcast_write32(CR_SOFT_RESET, 0);
-	bcast_write32(CR_SOFT_RESET + 4, 0);
-	(void)cr_read32(CR_SOFT_RESET);
+	return ok;
+}
+
+/** ``ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP`` (sysdata.config_flags bit 19). */
+#define INICFG_DISABLE_DM_OVERLAP_BIT (1u << 19)
+/** ``ROGUE_FRAG_FLAGS_PREVENT_CDM_OVERLAP`` (pvr_rogue_fwif_client.h). */
+#define FRAG_FLAG_PREVENT_CDM_OVERLAP (1u << 26)
+/**
+ * ``ROGUE_COMPUTE_FLAG_PREVENT_ALL_OVERLAP`` (pvr_rogue_fwif_client.h): the
+ * public flag mapped to the compute exclusivity bits of scheduler.md 5.3.
+ */
+#define COMPUTE_FLAG_PREVENT_ALL_OVERLAP (1u << 2)
+/** Offset of ``flags`` in ``rogue_fwif_cmd_frag``. */
+#define CMD_FRAG_FLAGS          0x1D0
+
+/** The running 3D task asked to keep compute out (``PREVENT_CDM_OVERLAP``). */
+static bool frag_prevents_cdm;
+
+/**
+ * Kick admission test (``scheduler.md`` section 5).
+ *
+ * - Serialised mode (``DISABLE_DM_OVERLAP``): no other data master may run,
+ *   except a geometry held by an out-of-memory (SPM).
+ * - Overlapped mode: on one core every data master shares the core, so a
+ *   task waits while another data master runs a context of strictly higher
+ *   priority; a 3D task with ``PREVENT_CDM_OVERLAP`` keeps compute out, and
+ *   a compute task with ``PREVENT_ALL_OVERLAP`` runs alone.
+ *
+ * Not implemented: the core partitioning of several cores and the global
+ * parameter-buffer check of geometry (one core, one buffer on the K3).
+ *
+ * Args:
+ *     dm: The data master the task needs (its own is idle).
+ *     ctx: The task's context.
+ *     cmd_id: The command type.
+ *     payload: The command.
+ *
+ * Returns:
+ *     ``false`` to keep the task queued for now.
+ */
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
+		     const void *payload)
+{
+	bool others = false;
+
+	for (uint32_t d = 0; d < DM_MAX; d++) {
+		const struct fwcommoncontext *run;
+
+		if (d == dm || !dms[d].busy)
+			continue;
+		if (d == DM_GEOM && spm_active())
+			continue;               /* held by an out-of-memory: does not block */
+		others = true;
+		if (g.config_flags & INICFG_DISABLE_DM_OVERLAP_BIT)
+			return false;
+		run = fwptr(dms[d].ctx);
+		if (run && (int32_t)ctx->priority < (int32_t)run->priority)
+			return false;
+	}
+	if (dm == DM_CDM) {
+		const struct cmd_compute *c = payload;
+
+		if (frag_prevents_cdm && dms[DM_FRAG].busy)
+			return false;
+		if ((c->flags & COMPUTE_FLAG_PREVENT_ALL_OVERLAP) && others)
+			return false;
+	}
+	if (dm == DM_FRAG)
+		frag_prevents_cdm = (cmd_id == CCB_CMD_FRAG || cmd_id == CCB_CMD_FRAG_PR) &&
+				    (hw_rd32(payload, CMD_FRAG_FLAGS) & FRAG_FLAG_PREVENT_CDM_OVERLAP);
+	return true;
+}
+
+/**
+ * ``USC_TRIGGER`` (event bit 15, ``observed-sequences.md`` section 4): clear
+ * it and interrupt the host (:c:func:`notify_host` increments the
+ * interrupt counter and writes ``CR[0x08A8] = 1``). ``GPIO_REQ`` (bit 12)
+ * is left alone: its handler is not specified.
+ *
+ * Args:
+ *     ev: The ``CR_EVENT_STATUS`` bits that were set.
+ */
+void bvnc_gp_events(uint32_t ev)
+{
+	if (!(ev & EV_USC_TRIGGER))
+		return;
+	bcast_write32(CR_EVENT_CLEAR, EV_USC_TRIGGER);
+	notify_host();
+}
+
+/**
+ * ``POW_OFF`` hardware steps (``power-management.md`` section 3, steps 2-3):
+ * power the dusts down, flush the SLC and wait for it to go idle.
+ */
+void bvnc_pow_off(void)
+{
+	(void)dust_power(false);
+	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, SLC_FLUSH_INVAL_ALL);
+	cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
+	if (!cr_poll32(CR_SLC_IDLE, 0xFF, 0xFF, 10000))
+		TRACE(SFID_DBG_2, 0xE0653898u);
 }
 
 /**
@@ -269,8 +603,10 @@ void bvnc_dm_cache_flush(uint32_t dm)
 	uint32_t i = dm == DM_GEOM ? 0 : frag ? 1 : 2;
 
 	bcast_write32(CR_FLUSH_FE, 1);
-	bcast_write32(CR_FLUSH_USC, v[i].usc);
-	cr_poll32(CR_FLUSH_USC, v[i].usc, 0, 10000);
+	for (uint32_t c = 0; c < num_cores(); c++) {         /* step 2: per core */
+		cr_write32(c * CR_CORE_BANK_STRIDE + CR_FLUSH_USC, v[i].usc);
+		cr_poll32(c * CR_CORE_BANK_STRIDE + CR_FLUSH_USC, v[i].usc, 0, 10000);
+	}
 	bcast_write32(CR_FLUSH_PDS, v[i].pds);
 	cr_poll32(CR_FLUSH_PDS, 1, 0, 10000);
 	bcast_write32(CR_FLUSH_TPU, v[i].tpu);
@@ -288,7 +624,8 @@ void bvnc_dm_cache_flush(uint32_t dm)
 	cr_poll32(CR_FLUSH_1728, 1, 0, 10000);
 	write_barrier();          /* every data master (data-masters.md 4.1 step 14) */
 	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, v[i].slc);
-	cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
+	for (uint32_t c = 0; c < num_cores(); c++)           /* step 16: per core */
+		cr_poll32(c * CR_CORE_BANK_STRIDE + CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
 }
 
 /**
@@ -324,11 +661,16 @@ void bvnc_cdm_multicore_ctrl(const struct cmd_compute *cmd)
 
 /**
  * With a Z/S store enabled (``ISP_ZLSCTL`` bit 2), wait for ``ISP_ZLS_END``
- * and clear it (``kick-compute-and-3d.md`` section 2.2 step 3).
+ * and clear it (``kick-compute-and-3d.md`` section 2.2 step 3). The
+ * interrupt task clears every event it sees, so an ``ISP_ZLS_END`` that
+ * came with the end of render is taken from ``ev``.
+ *
+ * Args:
+ *     ev: The ``CR_EVENT_STATUS`` bits the interrupt task saw.
  */
-void bvnc_frag_end_sync(void)
+void bvnc_frag_end_sync(uint32_t ev)
 {
-	if (!(cr_read32(CR_ISP_ZLSCTL) & ZLSCTL_STORE_EN))
+	if ((ev & EV_ISP_ZLS_END) || !(cr_read32(CR_ISP_ZLSCTL) & ZLSCTL_STORE_EN))
 		return;
 	if (!cr_poll32(CR_EVENT_STATUS, EV_ISP_ZLS_END, EV_ISP_ZLS_END, 10000))
 		TRACE(SFID_DBG_2, 0xE0644000u);

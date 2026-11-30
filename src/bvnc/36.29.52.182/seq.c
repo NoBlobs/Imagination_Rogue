@@ -7,7 +7,16 @@
  */
 /**/
 #include "kick.h"
+#include "pm.h"
 #include "bvnc_seq.h"
+
+/* Recovery quiesce (hardware-recovery.md). */
+#define CR_BIF_STALL            0x1340
+#define CR_BIF_PENDING_A        0x1350
+#define CR_BIF_PENDING_B        0x1338
+#define CR_SLC_IDLE_A           0x03C8
+#define CR_SLC_IDLE_B           0x3898
+#define CR_TPU_FLUSH            0x1608
 
 /** TPU filter/truncation mode (boot-gpu-init.md step 9). */
 #define CR_TPU_FILTER_MODE      0x17B8
@@ -157,12 +166,36 @@ bool bvnc_units_init(struct sysinit *si)
 }
 
 /**
- * Two-stage soft reset of the GPU units for a recovery
- * (``hardware-recovery.md``): assert every unit except the MIPS and MTS
- * wrapper, add the second-stage bits, hold 10 us, release.
+ * Reset part of a recovery (``hardware-recovery.md``, answer to Q29b item
+ * 4): stall the BIF and wait for it and the SLC to drain, invalidate the MMU
+ * caches, disable partial renders, two-stage soft reset (every unit except
+ * the MIPS and MTS wrapper, then the second-stage bits, 10 us, release),
+ * re-initialise the units, unstall the BIF, TPU clean-up, SLC flush.
+ *
+ * Returns:
+ *     ``true``: a failed poll is traced and the recovery goes on.
  */
-void bvnc_hwr_soft_reset(void)
+bool bvnc_hwr_reset(void)
 {
+	/*
+	 * 2. quiesce BIF/MMU/SLC (hardware-recovery.md "Detailed bus quiesce",
+	 * answer to Q29b item 4): stall requests, wait for the BIF and the SLC
+	 * to drain, invalidate the MMU caches.
+	 */
+	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) | 1);
+	if (!cr_poll32(CR_BIF_PENDING_A, 0xFF, 0, 10000) ||
+	    !cr_poll32(CR_BIF_PENDING_B, 0xFFFF, 0, 10000))
+		TRACE(SFID_DBG_2, 0xE0431340u);
+	cr_write32(CR_BIF_CTRL_INVAL, 0x1C);
+	write_barrier();
+	if (!cr_poll32(CR_SLC_IDLE_A, 0x20, 0x20, 10000) ||
+	    !cr_poll32(CR_SLC_IDLE_B, 0xFF, 0xFF, 10000))
+		TRACE(SFID_DBG_2, 0xE04303C8u);
+
+	/* 3. disable partial renders */
+	cr_write32(CR_PM_PARTIAL_RENDER_ENABLE, 0);
+
+	/* 4. two-stage soft reset of the GPU units (not the MIPS / MTS wrapper) */
 	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
 	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
 	write_barrier();
@@ -173,6 +206,72 @@ void bvnc_hwr_soft_reset(void)
 	bcast_write32(CR_SOFT_RESET, 0);
 	bcast_write32(CR_SOFT_RESET + 4, 0);
 	(void)cr_read32(CR_SOFT_RESET);
+	TRACE(SFID_MAIN_27);
+
+	/* 5. re-initialise the units, unstall the BIF, TPU and SLC clean-up, BIF catalogue */
+	gpu_power_on();
+	gpu_units_init();
+	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) & ~1u);
+	bcast_write32(CR_TPU_FLUSH, 0x78001);
+	cr_poll32(CR_TPU_FLUSH, 1, 0, 10000);
+	slc_flush_inval();
+	return true;
+}
+
+/** No register-override list in the BXE-2-32 specification (``REGCONFIG`` is "not sent by mainline"). */
+void bvnc_reg_cfg_apply(void)
+{
+}
+
+/**
+ * ``MMUCACHE`` (E015): flush and invalidate the SLC first, so that the MMU
+ * does not walk stale lines, then the MMU caches, then the PM TLB.
+ *
+ * Args:
+ *     bif_bits: ``CR_BIF_CTRL_INVAL`` bits.
+ *     pm_tlb: Also invalidate the PM TLB.
+ *
+ * Returns:
+ *     ``true``: failed polls are only traced.
+ */
+bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
+{
+	if (bif_bits || pm_tlb)
+		slc_flush_inval();
+	bif_inval(bif_bits);
+	if (pm_tlb)
+		cr_write32(CR_PM_TLB_INVAL, 1);
+	return true;
+}
+
+/**
+ * Every task is admitted when its data master is idle: the overlap rules of
+ * ``scheduler.md`` are not implemented for this GPU yet (the mainline host
+ * on the K1 sets no ``DISABLE_DM_OVERLAP``; Mesa sends equal priorities).
+ *
+ * Returns:
+ *     ``true``.
+ */
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
+		     const void *payload)
+{
+	return true;
+}
+
+/**
+ * Nothing: the BXE-2-32 specification gives no handling for ``GPIO_REQ`` or
+ * ``USC_TRIGGER`` (routed to DM0, never seen on the K1).
+ *
+ * Args:
+ *     ev: The ``CR_EVENT_STATUS`` bits that were set.
+ */
+void bvnc_gp_events(uint32_t ev)
+{
+}
+
+/** Nothing beyond the shared state teardown (``power-management.md``). */
+void bvnc_pow_off(void)
+{
 }
 
 /**
@@ -248,8 +347,13 @@ void bvnc_cdm_multicore_ctrl(const struct cmd_compute *cmd)
 	bcast_write32(CR_MULTICORE_COMPUTE_CTRL, (cmd->execute_count << 8) | 1);
 }
 
-/** Nothing to wait for: the BXE-2-32 specification has no end-of-render sync. */
-void bvnc_frag_end_sync(void)
+/**
+ * Nothing to wait for: the BXE-2-32 specification has no end-of-render sync.
+ *
+ * Args:
+ *     ev: The events seen (unused).
+ */
+void bvnc_frag_end_sync(uint32_t ev)
 {
 }
 

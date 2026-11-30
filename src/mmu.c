@@ -9,6 +9,7 @@
  */
 /**/
 #include "fw.h"
+#include "bvnc_seq.h"
 #include "mips.h"
 
 /** ``MMUCACHE`` flag: invalidate the page-table cache. */
@@ -25,7 +26,6 @@
 #define MMUCACHE_INTERRUPT 0x4000000u
 
 /** PM TLB invalidate register (no public name; from the specification). */
-#define CR_PM_TLB_INVAL    0x1348 /* no public name (spec) */
 
 /**
  * Invalidate GPU MMU caches and wait until it is done.
@@ -64,11 +64,12 @@ void bif_inval(uint32_t bits)
  *     cmd: The command; ``cmd->data.mmucache`` holds the flags and the sync
  *         word.
  */
-void mmu_cache_op(const struct kccb_cmd *cmd)
+uint32_t mmu_cache_op(const struct kccb_cmd *cmd)
 {
 	uint32_t f = cmd->data.mmucache.cache_flags;
 	uint32_t inval = 0;
 	volatile uint32_t *sync;
+	bool ok;
 
 	if (f & MMUCACHE_PT)
 		inval |= 0x1;
@@ -82,11 +83,7 @@ void mmu_cache_op(const struct kccb_cmd *cmd)
 	 * The host rewrote page tables in DRAM: flush/invalidate the SLC first so
 	 * that the MMU does not walk stale lines (E015), then the MMU caches.
 	 */
-	if (inval || (f & MMUCACHE_PMTLB))
-		slc_flush_inval();
-	bif_inval(inval);
-	if (f & MMUCACHE_PMTLB)
-		cr_write32(CR_PM_TLB_INVAL, 1);
+	ok = bvnc_mmu_cache_inval(inval, f & MMUCACHE_PMTLB);   /* per BVNC (seq.c) */
 
 	/* The host may have changed firmware mappings too. */
 	tlb_flush_dynamic();
@@ -96,6 +93,7 @@ void mmu_cache_op(const struct kccb_cmd *cmd)
 		write_barrier();
 		*sync = cmd->data.mmucache.sync_value;
 	}
+	return ok ? 0 : KCCB_RTN_POLL_FAILURE;
 }
 
 /*

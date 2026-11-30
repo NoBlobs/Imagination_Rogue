@@ -97,4 +97,25 @@
 /** Register dump of a fatal exception (32 words). */
 #define BD_EXC_REGS         (BD_PRIV + 0x80) /* register dump on fatal exception (32 words) */
 
+/*
+ * NMI shared area of the boot-data page (pvr_rogue_mips.h
+ * ROGUE_MIPSFW_NMI_SHARED_DATA_BASE / _SIZE): a sync word, then
+ * struct rogue_mips_state (11 words, 16 TLB entries of 4 words, 32 remap
+ * entries of 3 words).
+ */
+/** Start of the NMI shared area. */
+#define BD_NMI_SHARED       0x100
+/** ``ROGUE_MIPSFW_NMI_SYNC_FLAG_OFFSET`` (word 0). */
+#define BD_NMI_SYNC         (BD_NMI_SHARED + 0x0)
+/** ``struct rogue_mips_state`` (``ROGUE_MIPSFW_NMI_STATE_OFFSET``, word 1). */
+#define BD_NMI_STATE        (BD_NMI_SHARED + 0x4)
+/** ``rogue_mips_state.tlb[]``. */
+#define BD_NMI_TLB          (BD_NMI_STATE + 0x2C)
+/** ``rogue_mips_state.remap[]``. */
+#define BD_NMI_REMAP        (BD_NMI_STATE + 0x12C)
+/** ``ROGUE_MIPSFW_NMI_ERROR_STATE_SET``: written to ``error_state``. */
+#define NMI_ERROR_STATE_SET 0x1
+/** Register save area of the NMI handler and the state dump (16 words, firmware-private). */
+#define BD_NMI_SAVE         (BD_PRIV + 0x100)
+
 /* The wired TLB layout is per BVNC: TLB_* in src/bvnc/<bvnc>/bvnc.h. */

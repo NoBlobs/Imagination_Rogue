@@ -118,6 +118,9 @@ void gpu_units_init(void)
 		ok = false;
 
 
+	/* the host's register overrides, when the GPU's specification has them */
+	bvnc_reg_cfg_apply();
+
 	/* read-backs for the host-side sampler */
 	cr_write32(CR_DBG_UNITS_PDS, cr_read32(CR_PDS_EXEC_BASE + 4));
 	cr_write32(CR_DBG_UNITS_USC, cr_read32(CR_USC_EXEC_BASE0 + 4));

@@ -95,19 +95,45 @@ The BXM-4-64 (``36.56.104.183``): its ``boot.S`` and ``vectors.S`` follow its
 ``execution-environment.md`` (``Config.K0 = 3`` with the I-cache and D-cache
 initialised by index, ``Status = 0x1C00``, ``Compare = 0xFFFFFFFF``, every
 remap entry cleared, one 4 MiB TLB entry for the register and broadcast banks,
-``Wired = 4``). Only KSEG0 (the exception code) is cached: the heap stays
-mapped uncached and the boot-data page is reached through KSEG1, so the C code
-needs no D-cache maintenance. Its ``seq.c`` differs from the BXE-2-32 one in:
-the unit initialisation (MMU cache invalidation, SLC bypass from the size in
-``0x3970``, ORed writes, core indices), the HWR soft-reset value
-(``0xFFEFFFF8F3FFFC1D``), the 3D flush (``0x1470``/``0x1478``) and the wrapper
-barrier for compute, the TQ_3D launch order (``0x0F00`` before
-``ISP_RENDER``), the ``ISP_ZLS_END`` wait, and no ``0x0258`` at the first
-geometry kick. It builds; nothing of it has run on a K3 yet. Not resolved
-(open points at the end of its ``bvnc.h``): the power request to ``0x0038``
-(the specification does not give the number of units, so its ``dust_power``
-still sends the plain request), the overalloc controls, and two places where
-its specification contradicts itself.
+``Wired = 4``). The reset vector tells an NMI from a cold reset
+(``Status.NMI``): an NMI writes ``struct rogue_mips_state`` to the NMI shared
+area of the boot-data page (``pvr_rogue_mips.h``: offset ``0x100``) and
+returns; the general exception handler writes the same dump before stopping.
+Only KSEG0 (the exception code) is cached: the heap stays mapped uncached and
+the boot-data page is reached through KSEG1, so the C code needs no D-cache
+maintenance.
+
+Its ``seq.c`` follows its own specification in:
+
+* the dust power request (``power-management.md`` 2.3): soft-reset assert,
+  mask, one timer tick, trigger, ``POWER_COMPLETE``/``POWER_ABORT`` poll,
+  release, retry on abort; clock gating forced on when the host sets
+  ``DISABLE_CLKGATING_EN``;
+* the unit initialisation (MMU cache invalidation, SLC bypass from the size in
+  ``0x3970``, ORed writes, core indices) and the host's register overrides
+  (``reg_cfg``, ``PWR_ON`` group);
+* the HWR reset: per core, up to 3 attempts, bus quiesce, soft reset
+  (``0xFFEFFFF8F3FFFC1D`` plus the extra bits), unit initialisation, post-HWR
+  TPU reset and SLC flush; a failure asks the host for a GPU restart
+  (``FWCCB REQUEST_GPU_RESTART``);
+* the per-job flush (per-core ``0x0688`` and SLC polls, the 3D-only
+  ``0x1470``/``0x1478``, the wrapper barrier for every data master), the
+  ``MMUCACHE`` order (SLC ``0x10``, MMU caches, ``0x1348``, each polled; a
+  timeout returns ``POLL_FAILURE``), ``POW_OFF`` (dusts down, SLC drained);
+* the kick admission test (``scheduler.md`` 5: ``DISABLE_DM_OVERLAP``,
+  strict priority, ``PREVENT_CDM_OVERLAP``, ``PREVENT_ALL_OVERLAP``);
+* the TQ_3D launch order (``0x0F00`` before ``ISP_RENDER``), the
+  ``ISP_ZLS_END`` wait, ``USC_TRIGGER`` forwarded to the host, the multicore
+  compute control, and no ``0x0258`` at the first geometry kick.
+
+It builds; nothing of it has run on a K3 yet. Not resolved (open points at the
+end of its ``bvnc.h``): the unit bits of the power request (the
+specification does not give the number of units: ``BVNC_POWER_UNITS_MASK``
+is 0), the overalloc controls (``0x4050``, ``0x06D8``: no source for their
+values), and two places where its specification contradicts itself. Still
+single-core in the shared code (one core on the K3): the BIF catalogue
+index, the occlusion-query base and the compute resume are written for core
+0 only.
 
 For the BXE-2-32, moving the constants to ``bvnc.h`` left the firmware
 byte-identical. Moving the sequences to ``seq.c`` changes the image only by

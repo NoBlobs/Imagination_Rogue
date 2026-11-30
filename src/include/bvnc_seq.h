@@ -28,10 +28,60 @@
 bool bvnc_units_init(struct sysinit *si);
 
 /**
- * Soft-reset the GPU units during a hardware recovery (assert, then
- * release), keeping the MIPS core and its wrapper alive.
+ * The reset part of a hardware recovery: quiesce the bus, soft-reset the GPU
+ * units (keeping the MIPS core and its wrapper alive), re-initialise them,
+ * and flush the SLC.
+ *
+ * Returns:
+ *     ``false`` when the GPU could not be reset; the caller then asks the
+ *     host for a full GPU restart.
  */
-void bvnc_hwr_soft_reset(void);
+bool bvnc_hwr_reset(void);
+
+/**
+ * Apply the host's register-override list (``sysinit.reg_cfg_fw_addr``)
+ * after the unit initialisation, when the GPU's specification has one.
+ */
+void bvnc_reg_cfg_apply(void);
+
+/**
+ * The cache operations of a KCCB ``MMUCACHE`` command.
+ *
+ * Args:
+ *     bif_bits: ``CR_BIF_CTRL_INVAL`` bits to invalidate (PT, PD, PC, TLB).
+ *     pm_tlb: Also invalidate the PM TLB.
+ *
+ * Returns:
+ *     ``false`` when a poll timed out.
+ */
+bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb);
+
+/**
+ * Kick admission test: may this task start now, beside the tasks the other
+ * data masters run?
+ *
+ * Args:
+ *     dm: The data master the task needs (its own is idle).
+ *     ctx: The task's context.
+ *     cmd_id: The command type (``CCB_CMD_*``, without the task bit).
+ *     payload: The command.
+ *
+ * Returns:
+ *     ``false`` to keep the task queued for now.
+ */
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
+		     const void *payload);
+
+/**
+ * Handle the DM0 (general-purpose) events other than the MMU page fault.
+ *
+ * Args:
+ *     ev: The ``CR_EVENT_STATUS`` bits that were set.
+ */
+void bvnc_gp_events(uint32_t ev);
+
+/** The hardware steps of a ``POW_OFF`` request, before the state is published. */
+void bvnc_pow_off(void);
 
 /**
  * Per-job cache flush on completion, before the command is retired.
@@ -61,8 +111,11 @@ void bvnc_cdm_multicore_ctrl(const struct cmd_compute *cmd);
  * Synchronise with the end of a render before it finishes (after
  * ``PIXELBE_END_RENDER``, before the render-target-array step and the
  * flush).
+ *
+ * Args:
+ *     ev: The ``CR_EVENT_STATUS`` bits the interrupt task saw (and cleared).
  */
-void bvnc_frag_end_sync(void);
+void bvnc_frag_end_sync(uint32_t ev);
 
 /** PM steps of the first geometry kick of an HWRTData. */
 void bvnc_geom_first_kick_pm(void);

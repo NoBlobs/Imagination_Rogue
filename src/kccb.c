@@ -65,7 +65,7 @@ static uint32_t kccb_handle(const struct kccb_cmd *cmd)
 		rtn |= sched_kick(&cmd->data.combined.frag);
 		break;
 	case KCCB_MMUCACHE:
-		mmu_cache_op(cmd);
+		rtn |= mmu_cache_op(cmd);
 		break;
 	case KCCB_CLEANUP:
 		rtn |= sched_cleanup(cmd->data.cleanup.cleanup_type, cmd->data.cleanup.fw_addr);
