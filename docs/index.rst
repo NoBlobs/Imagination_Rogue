@@ -71,7 +71,7 @@ BXE-2-32 on a Banana Pi BPI-F3 (SpacemiT K1), kernel ``7.4.0-rc1-img`` (branch
    * - Area
      - State
    * - Boot, MIPS TLB/remap, ``firmware_started`` handshake
-     - Works (``FW version v1.0 (build 1 OS)``,
+     - Works (``FW version v1.1 (build 1 OS)``,
        ``[drm] Initialized powervr 1.0.0 for cac00000.gpu``)
    * - GPU bring-up (``gpu_init.c``)
      - Works: dust power, SLC bypass, PDS/USC exec bases, unit defaults,

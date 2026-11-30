@@ -8,7 +8,7 @@ Firmware (Overview)
 Implementation of the free Imagination Rogue B-Series GPU firmware in
 ``src/``. It is written in freestanding GNU C23 (GCC 16, ``-std=gnu23``) and
 microMIPS32r2 assembly, linked into a four-segment ELF32 image and packed
-into ``build/rogue_<b.v.n.c>_v1.fw`` by ``tools/mkfw.py``; the per-GPU code
+into ``build/free_rogue_<b.v.n.c>_v<FWIF>.fw`` (FWIF 1.1) by ``tools/mkfw.py``; the per-GPU code
 and constants live in ``src/bvnc/<b.v.n.c>/`` (:doc:`build-and-toolchain`).
 Unless a page says otherwise, the runtime behaviour described here is the
 one measured on the BXE-2-32 (``36.29.52.182``, SpacemiT K1).

@@ -20,15 +20,18 @@ KH=${KH:-$HOME/.ssh/known_hosts}
 SSH="ssh -o UserKnownHostsFile=$KH $BOARD"
 SCP="scp -q -o UserKnownHostsFile=$KH"
 KMAKE="make -C $LINUX ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- LOCALVERSION="
-FW=$HERE/build/rogue_36.29.52.182_v1.fw
+BVNC=${BVNC:-36.29.52.182}
+FWIF=${FWIF:-1.1}
+FW=$HERE/build/free_rogue_${BVNC}_v${FWIF}.fw   # build output (src/Makefile)
+KFW=rogue_${BVNC}_v${FWIF%%.*}.fw               # the name the powervr driver loads
 VKFWTEST_SRC=${VKFWTEST_SRC:-$HERE/../vkfwtest}   # the vkfwtest repository
 
 deploy_fw() {
-	make -C "$HERE/src"
+	make -C "$HERE/src" BVNC="$BVNC" FWIF="$FWIF"
 	python3 "$HERE/tools/fw-preflight.py" "$FW" >/dev/null || {
 		python3 "$HERE/tools/fw-preflight.py" "$FW"; echo "pre-flight failed: not deployed"; exit 1; }
 	$SCP "$FW" "$BOARD:/tmp/"
-	$SSH "sudo install -D -m 0644 /tmp/$(basename "$FW") /lib/firmware/updates/powervr/$(basename "$FW") && sync && sha256sum /lib/firmware/updates/powervr/$(basename "$FW")"
+	$SSH "sudo install -D -m 0644 /tmp/$(basename "$FW") /lib/firmware/updates/powervr/$KFW && sync && sha256sum /lib/firmware/updates/powervr/$KFW"
 }
 
 deploy_kernel() {

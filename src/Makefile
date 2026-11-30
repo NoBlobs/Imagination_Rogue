@@ -3,7 +3,8 @@
 #
 # Build the firmware for one GPU core: microMIPS32r2, o32, soft-float.
 # GNU toolchain: GCC and binutils for mipsel-elf.
-#   make            -> ../build/rogue_36.29.52.182_v1.fw (BXE-2-32, the default)
+#   make            -> ../build/free_rogue_36.29.52.182_v1.1.fw (BXE-2-32, FWIF 1.1, the defaults)
+#                      install it as powervr/rogue_<bvnc>_v<FWIF major>.fw, the name the driver loads
 #   make BVNC=<b.v.n.c>               (another GPU: needs bvnc/<b.v.n.c>/ with bvnc.h, boot.S, vectors.S)
 #   make EXP="-DNAME=value"           (extra defines for experiments; rebuild with -B)
 #   make SFH=<path to pvr_rogue_fwif_sf.h> sfid   (regenerate include/sfid.h)
@@ -15,6 +16,8 @@ CROSS   ?= /opt/rgxcross/bin/mipsel-elf-
 GCC     ?= $(CROSS)gcc-16.2.0
 STD     ?= gnu23
 BVNC    ?= 36.29.52.182
+# FWIF ABI version (major.minor) the firmware implements; written in the .fw header
+FWIF    ?= 1.1
 BVNC_DIR := bvnc/$(BVNC)
 BVNC_H  := $(BVNC_DIR)/bvnc.h
 CC      := $(GCC)
@@ -35,7 +38,7 @@ SRCS_S  := boot.S vectors.S
 OBJS    := $(addprefix $(BUILD)/obj/,$(SRCS_S:.S=.o) $(SRCS_C:.c=.o) $(SRCS_BVNC:.c=.o))
 
 ELF     := $(BUILD)/fw.elf
-FW      := $(BUILD)/rogue_$(BVNC)_v1.fw
+FW      := $(BUILD)/free_rogue_$(BVNC)_v$(FWIF).fw
 
 all: $(FW)
 
@@ -56,7 +59,7 @@ $(ELF): $(OBJS) fw.ld
 	$(OBJDUMP) -d $@ > $(BUILD)/fw.dis
 
 $(FW): $(ELF) $(TOOLS)/mkfw.py include/layout.h $(BVNC_H)
-	python3 $(TOOLS)/mkfw.py --layout include/layout.h --bvnc $(BVNC_H) $(ELF) $@
+	python3 $(TOOLS)/mkfw.py --layout include/layout.h --bvnc $(BVNC_H) --fwif $(FWIF) $(ELF) $@
 
 $(BUILD)/obj:
 	mkdir -p $@

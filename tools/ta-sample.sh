@@ -1,10 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Thalles Campagnani
-# Run ON THE BOARD: install /tmp/rogue_36.29.52.182_v1.fw, reload powervr, run one draw
+# Run ON THE BOARD: install /tmp/free_rogue_36.29.52.182_v1.1.fw as the driver's
+# powervr/rogue_36.29.52.182_v1.fw, reload powervr, run one draw
 # case while sampling registers, then print the samples and the key trace lines.
 # env: REGS (hex offsets), SAMPLE (seconds), ROWS, CASE
-sudo install -m644 /tmp/rogue_36.29.52.182_v1.fw /lib/firmware/updates/powervr/ && sync
+sudo install -m644 /tmp/free_rogue_36.29.52.182_v1.1.fw /lib/firmware/updates/powervr/rogue_36.29.52.182_v1.fw && sync
 sudo modprobe -r powervr; bash /tmp/gpu-test.sh 2>&1 | grep Initialized; sudo dmesg -C
 D=/sys/kernel/debug/dri/cac00000.gpu/pvr_fw; echo 0x80007ffe | sudo tee $D/trace_mask >/dev/null
 (sudo env ONLY_EXTRA=1 EXTRA_REGS="${REGS:-6020 0410 0224 0270 02c0 0d00 2078 2080 2090 02b0 0130 12b8}" \

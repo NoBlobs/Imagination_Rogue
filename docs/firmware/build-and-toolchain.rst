@@ -21,7 +21,8 @@ Build commands
 
 .. code-block:: sh
 
-   make -C src                                      # -> build/rogue_36.29.52.182_v1.fw
+   make -C src                                      # -> build/free_rogue_36.29.52.182_v1.1.fw
+   make -C src FWIF=1.1                             # FWIF ABI version (default 1.1): name and .fw header
    make -C src BVNC=36.29.52.182                    # the same: the GPU core is selectable
    make -C src -B EXP="-DEXP_NO_RENDER"             # retire geometry/fragment commands unrun
    make -C src sfid SFH=<path>/pvr_rogue_fwif_sf.h  # regenerate src/include/sfid.h
@@ -43,8 +44,10 @@ Outputs in ``build/`` (git-ignored):
      - Linked firmware ELF32 (four ``PT_LOAD`` segments)
    * - ``build/fw.dis``
      - microMIPS disassembly (``mipsel-elf-objdump -d``)
-   * - ``build/rogue_36.29.52.182_v1.fw``
-     - Packed firmware container loaded by ``powervr.ko``
+   * - ``build/free_rogue_36.29.52.182_v1.1.fw``
+     - Packed firmware container (``free_rogue_<b.v.n.c>_v<FWIF>.fw``). The
+       driver loads ``powervr/rogue_<b.v.n.c>_v<FWIF major>.fw``, so it is
+       installed under that name (``tools/deploy.sh fw``)
 
 The build is deterministic: identical sources produce a byte-identical
 ``.fw`` file.
@@ -59,7 +62,7 @@ Each GPU has the same three kinds of file there, and each cites only the
 ``docsClean`` of its own GPU:
 
 * ``bvnc.h``, the values (:doc:`/firmware-source/bvnc-36.29.52.182`): the
-  BVNC and the ``.fw`` name (``rogue_<b.v.n.c>_v1.fw``), the container's
+  BVNC that names the ``.fw`` (``free_rogue_<b.v.n.c>_v<FWIF>.fw``), the container's
   device information (``BVNC_FEAT_*``, ``BVNC_QUIRKS``, ``BVNC_ERNS``, read by
   ``tools/mkfw.py --bvnc``), the register tables of the unit initialisation,
   the tiles-in-flight cap, and the wired TLB layout of the assembly;

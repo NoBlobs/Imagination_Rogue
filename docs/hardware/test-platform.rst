@@ -54,7 +54,7 @@ every script and manual test:
   truncated file in ``/lib/firmware/updates/powervr/`` causes the kernel to
   silently fall back to ``/lib/firmware/powervr/``, which contains the vendor
   firmware that the clean team must never run (:exp:`E010`). Always verify
-  the SHA-256 hash and check for ``FW version v1.0 (build 1 OS)`` in
+  the SHA-256 hash and check for ``FW version v1.1 (build 1 OS)`` in
   ``dmesg``.
 * **Run risky address-fetch experiments only when a power cycle is available.**
   Experiments that make GPU units fetch from new or unknown addresses can

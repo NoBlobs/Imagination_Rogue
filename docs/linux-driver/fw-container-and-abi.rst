@@ -29,10 +29,11 @@ Header (``pvr_fw_info.h``)
 * ``layout_entry_num = 6``, ``layout_entry_size = 24``
 * ``bvnc = 36.29.52.182``
 * ``fw_info_size = 4096``
-* ``flags = OPEN_SOURCE``, version ``1.0``, build ``1``
+* ``flags = OPEN_SOURCE``, version ``1.1`` (``FWIF`` of ``src/Makefile``,
+  passed as ``mkfw.py --fwif``; also in the file name), build ``1``
 * ``device_info_size``
 
-Mainline ``powervr`` logs this header as ``FW version v1.0 (build 1 OS)``,
+Mainline ``powervr`` logs this header as ``FW version v1.1 (build 1 OS)``,
 which the test scripts use to confirm that our clean-room build (and never a
 fallback image) was loaded.
 

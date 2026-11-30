@@ -91,8 +91,9 @@ make -C src                        # BXE-2-32 (default BVNC=36.29.52.182)
 make -C src BVNC=36.56.104.183     # BXM-4-64 (not tested on hardware yet)
 ```
 
-The output is `build/rogue_<b.v.n.c>_v1.fw`, the container that the mainline
-driver loads. Build flags, the toolchain and the experiment knobs are
+The output is `build/free_rogue_<b.v.n.c>_v<FWIF>.fw` (`FWIF ?= 1.1`, the FWIF ABI
+version it implements), the container that the mainline driver loads. The driver
+asks for `powervr/rogue_<b.v.n.c>_v<FWIF major>.fw`, so install it under that name. Build flags, the toolchain and the experiment knobs are
 described in [docs/firmware/build-and-toolchain.rst](docs/firmware/build-and-toolchain.rst).
 
 ## Running on the K1
@@ -103,7 +104,7 @@ described in [docs/firmware/build-and-toolchain.rst](docs/firmware/build-and-too
 2. Install the firmware where the kernel finds it before the stock location:
 
    ```bash
-   sudo install -D -m 0644 build/rogue_36.29.52.182_v1.fw \
+   sudo install -D -m 0644 build/free_rogue_36.29.52.182_v1.1.fw \
        /lib/firmware/updates/powervr/rogue_36.29.52.182_v1.fw
    ```
 

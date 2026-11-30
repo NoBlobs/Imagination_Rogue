@@ -21,8 +21,9 @@ Scripts in ``tools/``
      - Purpose
    * - ``deploy.sh fw``
      - Host
-     - Build ``rogue_36.29.52.182_v1.fw``, copy to
-       ``/lib/firmware/updates/powervr/``, ``sync``, print SHA-256
+     - Build ``free_rogue_36.29.52.182_v1.1.fw``, install it as
+       ``/lib/firmware/updates/powervr/rogue_36.29.52.182_v1.fw`` (the name
+       the driver loads), ``sync``, print SHA-256
    * - ``deploy.sh kernel``
      - Host
      - Build and install the kernel, modules, DTB and initramfs, append the

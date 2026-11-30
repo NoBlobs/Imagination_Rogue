@@ -18,7 +18,7 @@ What works
    * - Feature
      - Verification
    * - ``.fw`` container & device info
-     - ``FW version v1.0 (build 1 OS)``; SLC 16 KiB, 6 ERNs, ``LAYOUT_MARS``,
+     - ``FW version v1.1 (build 1 OS)``; SLC 16 KiB, 6 ERNs, ``LAYOUT_MARS``,
        ``SYS_BUS_SECURE_RESET`` (:exp:`E001`)
    * - MIPS boot, wired/dynamic TLB, wrapper remap
      - Boot markers in ``0x1A00``, refill count in ``0x1A08``
