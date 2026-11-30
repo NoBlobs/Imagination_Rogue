@@ -5,7 +5,7 @@
 
 **Question.** `docsClean` `1524931` answers Q39 (layered `FRAG_PR`) and Q38 (`stress`
 lockups). Once both are implemented, does our firmware match the new baseline
-`mainline-mesa-pvr-bxe-2-32-manufacturer-fw-1.1.txt` (vkfwtest `f2285b5`)? That baseline is
+`mainline-mesa-pvr-bxe-2-32-manufacturer-fw-1.1.txt` (testGpuFwVulkan `f2285b5`)? That baseline is
 the manufacturer firmware with our Mesa and kernel fixes (E048), and it reports 48 pass and 2
 skip.
 
@@ -70,13 +70,13 @@ The build has no warnings; `fw-preflight` and `check-trace-args` pass.
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** (`local-read`, `sparse`: not in the driver) |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** (`local-read`, `sparse`: not in the driver) |
 | `bigpb`, `bigpb-layers` ×2, `rta`, `zs-load`, `input-attach`, `multiframe`, `pre-ta`, `msaa` | 9/9 pass, before the PM sync |
 | `stress` | **8/8 pass**, no context reset in dmesg (it failed about half the runs before) |
 | vs the new manufacturer baseline | **50 same, 0 better, 0 worse, 0 not in it**, exit code 0 |
 
 There is no kernel or firmware fault in any run.
 
-**Conclusion.** On the current vkfwtest battery, with the fixed Mesa and kernel, our firmware
+**Conclusion.** On the current testGpuFwVulkan battery, with the fixed Mesa and kernel, our firmware
 gives exactly the manufacturer firmware's results: every test passes except the two the driver
 does not support.

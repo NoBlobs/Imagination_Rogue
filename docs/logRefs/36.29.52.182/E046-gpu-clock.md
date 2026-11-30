@@ -10,7 +10,7 @@ go?
 **Board.**
 - BPI-F3 16 GB, Arch Linux RISC-V, kernel `7.4.0-rc1-img`.
 - Firmware `f45474ed…` (E045).
-- Mesa `5d2dc45` with RTA off (`~/mesa-rta-off`), vkfwtest after E045.
+- Mesa `5d2dc45` with RTA off (`~/mesa-rta-off`), testGpuFwVulkan after E045.
 
 ## How the clock is set
 

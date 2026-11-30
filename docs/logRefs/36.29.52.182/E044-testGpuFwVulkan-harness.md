@@ -1,22 +1,22 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Thalles Campagnani -->
 
-# E044 — `vkfwtest`: a pixel-checking Vulkan harness, and what it finds
+# E044 — `testGpuFwVulkan`: a pixel-checking Vulkan harness, and what it finds
 
 **Question.** `docsClean` `040b65e` (`board-testing-oracle.md` section 4) asks for a
 standalone Vulkan harness that checks its output on the CPU. What does the firmware do when
 the pixels are actually checked?
 
 **Harness.**
-- **New repository `NoBlobs/vkfwtest`:**
+- **New repository `NoBlobs/testGpuFwVulkan`:**
   - GNU C23 for GCC, independent of the CPU architecture;
   - shaders embedded as SPIR-V arrays;
   - written only from the public Vulkan API and `docsClean`;
   - documented in `docs/firmware/test-harness.rst`.
 - **Tests:** `multiframe` (`pre-3d`), `pre-ta`, `pre-cdm`, `xfer`, `bigpb`.
-- **Its own checks:** on the development PC's NVIDIA GTX 1060, `vkfwtest -k all` passes
+- **Its own checks:** on the development PC's NVIDIA GTX 1060, `testGpuFwVulkan -k all` passes
   every test. That includes `--iters 200`, NPOT sizes and `bigpb` at 8 M triangles.
-- **Board build:** with `tools/deploy.sh vkfwtest` (GCC 14, `-std=gnu23 -Werror`).
+- **Board build:** with `tools/deploy.sh testGpuFwVulkan` (GCC 14, `-std=gnu23 -Werror`).
 
 **Board.** BPI-F3 16 GB, kernel `7.4.0-rc1-img`, firmware build `1b5eae38…`.
 
@@ -25,7 +25,7 @@ the pixels are actually checked?
 | Check | Result |
 |---|---|
 | A | pass |
-| D: suspend, then `vkfwtest xfer` after the warm boot | **pass** |
+| D: suspend, then `testGpuFwVulkan xfer` after the warm boot | **pass** |
 | B `pre-cdm` (4 × 4096 words) | **pass** |
 | B `xfer` (upload, offset copy, mirrored blit, 4× MSAA resolve; 137×91 and 256×256) | **pass** |
 | B `multiframe` | **FAIL**: frame 0 right; frame 1 (the second HWRTData) is still frame 0's image, all 65 536 pixels |
@@ -33,7 +33,7 @@ the pixels are actually checked?
 | B `bigpb` (4 M triangles) | **FAIL**: frame 0 all zeros, 1.8 s, no lockup |
 
 None of the three failures shows a fault, a discard or an HWR in the trace. They were
-invisible to the earlier `vkfwtest` (no checks) and to the oracle's trace proofs: `pre-3d`
+invisible to the earlier `testGpuFwVulkan` (no checks) and to the oracle's trace proofs: `pre-3d`
 "passed" in E043.
 
 ## Narrowing the two render failures
@@ -124,11 +124,11 @@ New firmware leads from this run:
 - a render right after a transfer (`texture`);
 - occlusion query results (`queries`).
 
-## Full battery on the board (vkfwtest 0.2, 46 tests)
+## Full battery on the board (testGpuFwVulkan 0.2, 46 tests)
 
-vkfwtest now needs only Vulkan 1.0, and newer features are used only when present. On the
+testGpuFwVulkan now needs only Vulkan 1.0, and newer features are used only when present. On the
 board it negotiated **Vulkan 1.2** (instance 1.4, device 1.2). Firmware build `1b5eae38…`,
-run with `vkfwtest -k -L 300 -T 40 all`:
+run with `testGpuFwVulkan -k -L 300 -T 40 all`:
 
 **16 pass, 20 fail, 3 skip; no timeout, no device lost, no board hang.**
 
@@ -162,7 +162,7 @@ remains is on the 3D side of renders after the first.
 
 ## Comparison with the manufacturer firmware (`docsClean` `50055ae`)
 
-`docsClean/vkfwtest-results.md` records `vkfwtest -k all` (commit `db6f34d`) on the same
+`docsClean/testGpuFwVulkan-results.md` records `testGpuFwVulkan -k all` (commit `db6f34d`) on the same
 board with the manufacturer's firmware, on two stacks:
 
 | Stack | Pass | Fail | Skip |
@@ -226,4 +226,4 @@ The second condition already holds.
 - Our run used the working tree after `db6f34d` with `-L 300 -T 40`.
 
 **Clean-room note.** Own firmware, own harness, measurements on the board; `docsClean` section 4
-for the test design; `docsClean/vkfwtest-results.md` for the reference results.
+for the test design; `docsClean/testGpuFwVulkan-results.md` for the reference results.

@@ -6,8 +6,9 @@
 #
 #   tools/deploy.sh fw       install only the firmware (/lib/firmware/updates/powervr)
 #   tools/deploy.sh kernel   build + install kernel, modules, dtb, initrd, GRUB entry
-#   tools/deploy.sh vkfwtest copy the vkfwtest sources (VKFWTEST_SRC) to the board
-#                            and build them there (~/vkfwtest-clean/build/vkfwtest)
+#   tools/deploy.sh testGpuFwVulkan   copy the testGpuFwVulkan sources (TESTGPUFWVULKAN_SRC) to
+#                                     the board and build them there
+#                                     (~/testGpuFwVulkan-clean/build/testGpuFwVulkan)
 #
 # The GRUB entry passes modprobe.blacklist=powervr: the driver is never loaded
 # automatically and is loaded by hand (tools/gpu-test.sh) after boot.
@@ -24,7 +25,7 @@ BVNC=${BVNC:-36.29.52.182}
 FWIF=${FWIF:-1.1}
 FW=$HERE/build/free_rogue_${BVNC}_v${FWIF}.fw   # build output (src/Makefile)
 KFW=rogue_${BVNC}_v${FWIF%%.*}.fw               # the name the powervr driver loads
-VKFWTEST_SRC=${VKFWTEST_SRC:-$HERE/../vkfwtest}   # the vkfwtest repository
+TESTGPUFWVULKAN_SRC=${TESTGPUFWVULKAN_SRC:-$HERE/../testGpuFwVulkan}   # the testGpuFwVulkan repository
 
 deploy_fw() {
 	make -C "$HERE/src" BVNC="$BVNC" FWIF="$FWIF"
@@ -81,16 +82,16 @@ EOF
 
 # The board has no rsync: send a tarball and build natively (GCC, libvulkan,
 # glslangValidator are installed there).
-deploy_vkfwtest() {
-	[ -f "$VKFWTEST_SRC/Makefile" ] || { echo "no vkfwtest sources in $VKFWTEST_SRC"; exit 1; }
-	tar -C "$VKFWTEST_SRC" --exclude=build --exclude=.git -czf - . |
-		$SSH "rm -rf ~/vkfwtest-clean && mkdir -p ~/vkfwtest-clean && tar -C ~/vkfwtest-clean -xzf - &&
-		      make -s -C ~/vkfwtest-clean && ~/vkfwtest-clean/build/vkfwtest --version"
+deploy_testGpuFwVulkan() {
+	[ -f "$TESTGPUFWVULKAN_SRC/Makefile" ] || { echo "no testGpuFwVulkan sources in $TESTGPUFWVULKAN_SRC"; exit 1; }
+	tar -C "$TESTGPUFWVULKAN_SRC" --exclude=build --exclude=.git -czf - . |
+		$SSH "rm -rf ~/testGpuFwVulkan-clean && mkdir -p ~/testGpuFwVulkan-clean && tar -C ~/testGpuFwVulkan-clean -xzf - &&
+		      make -s -C ~/testGpuFwVulkan-clean && ~/testGpuFwVulkan-clean/build/testGpuFwVulkan --version"
 }
 
 case "${1:-}" in
 fw) deploy_fw ;;
 kernel) deploy_kernel ;;
-vkfwtest) deploy_vkfwtest ;;
-*) echo "usage: $0 fw|kernel|vkfwtest" >&2; exit 1 ;;
+testGpuFwVulkan) deploy_testGpuFwVulkan ;;
+*) echo "usage: $0 fw|kernel|testGpuFwVulkan" >&2; exit 1 ;;
 esac

@@ -75,7 +75,7 @@ are checked with `static_assert` against the public `pvr_rogue_fwif_check.h`.
 - "GPU idle" and "Cancel idle timer" appear around every job.
 - No reset notification during normal runs.
 
-**Overrun path** (`-DEXP_WATCHDOG_MS=1`, `vkfwtest pre-cdm`, long compute jobs):
+**Overrun path** (`-DEXP_WATCHDOG_MS=1`, `testGpuFwVulkan pre-cdm`, long compute jobs):
 
 ```
 powervr cac00000.gpu: [drm] Received context reset notification on context 2

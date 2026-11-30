@@ -1,19 +1,19 @@
 .. SPDX-License-Identifier: GPL-3.0-or-later
 .. Copyright (C) 2026 Thalles Campagnani
 
-========================
-Test harness: vkfwtest
-========================
+=============================
+Test harness: testGpuFwVulkan
+=============================
 
-``vkfwtest`` is the firmware's main Vulkan test battery. It is a headless
+``testGpuFwVulkan`` is the firmware's main Vulkan test battery. It is a headless
 program that drives the firmware through the mainline ``powervr`` kernel
 driver and Mesa, and **checks every result on the CPU**, pixel by pixel or
 word by word. A test passes only if every fence signals within the timeout
 **and** every value read back matches. A firmware that skips work or renders
 garbage fails even when nothing faults.
 
-It lives in its own repository, ``NoBlobs/vkfwtest``, next to this one
-(``../vkfwtest``), because the BXM-4-64 firmware uses the same harness. It is
+It lives in its own repository, ``NoBlobs/testGpuFwVulkan``, next to this one
+(``../testGpuFwVulkan``), because the BXM-4-64 firmware uses the same harness. It is
 written in GNU C23 for GCC, does not depend on the CPU architecture, and
 comes only from the public Vulkan API and ``docsClean``
 (``board-testing-oracle.md`` section 4).
@@ -21,18 +21,18 @@ comes only from the public Vulkan API and ``docsClean``
 Build and run
 =============
 
-``tools/deploy.sh vkfwtest`` sends the sources to the board and builds them
+``tools/deploy.sh testGpuFwVulkan`` sends the sources to the board and builds them
 there; the board has GCC 14, ``libvulkan`` and ``glslangValidator``, but no
-``rsync``. The binary is ``~/vkfwtest-clean/build/vkfwtest``. The earlier
-``~/vkfwtest`` is left untouched. Run it like this:
+``rsync``. The binary is ``~/testGpuFwVulkan-clean/build/testGpuFwVulkan``. The earlier
+``~/testGpuFwVulkan`` is left untouched. Run it like this:
 
 .. code-block:: sh
 
    export VK_ICD_FILENAMES=/opt/mesa-pvr/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
    export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
-   ~/vkfwtest-clean/build/vkfwtest -v all            # every test
-   ~/vkfwtest-clean/build/vkfwtest -j bigpb -t 2M    # one test, JSON line
-   ~/vkfwtest-clean/build/vkfwtest list
+   ~/testGpuFwVulkan-clean/build/testGpuFwVulkan -v all            # every test
+   ~/testGpuFwVulkan-clean/build/testGpuFwVulkan -j bigpb -t 2M    # one test, JSON line
+   ~/testGpuFwVulkan-clean/build/testGpuFwVulkan list
 
 Options: ``--frames``, ``--size WxH``, ``--tris N[K|M]``, ``--iters``,
 ``--groups``, ``--seed``, ``--timeout``, ``--repeat``, ``--priority``,
@@ -119,7 +119,7 @@ On the host GPU of the development PC (an NVIDIA GTX 1060), every test of
 ``all`` passes, and so do the ``prio-*`` tests. So the expected values are right
 (:exp:`E044`). ``hwr-lockup`` is not run there, because it would freeze the display.
 
-On the board, ``docsClean/vkfwtest-results.md`` gives the reference: with the
+On the board, ``docsClean/testGpuFwVulkan-results.md`` gives the reference: with the
 manufacturer firmware, the vendor stack passes every test it can run (38/38),
 and the mainline + Mesa ``pvr`` stack gets 18 pass / 18 fail / 3 skip. Those 18
 tests must pass with our firmware too; :exp:`E044` compares the two
@@ -128,7 +128,7 @@ test by test.
 Acceptance oracle
 =================
 
-``tools/oracle.sh`` uses ``vkfwtest`` for:
+``tools/oracle.sh`` uses ``testGpuFwVulkan`` for:
 
 * **stage B:** ``multiframe``, ``pre-ta``, ``pre-cdm``, ``xfer``,
   ``bigpb``. Each needs ``rc == 0`` (the harness's own checks) plus the
@@ -140,4 +140,4 @@ Acceptance oracle
   ``hwr-fault``;
 * **stage F** (optional, ``oracle.sh F``): the other tests and ``prio-*``.
 
-``VKFWTEST`` and ``VKFWTEST_ARGS`` override the binary and add options.
+``TESTGPUFWVULKAN`` and ``TESTGPUFWVULKAN_ARGS`` override the binary and add options.

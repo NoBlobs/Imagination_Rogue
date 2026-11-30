@@ -55,6 +55,7 @@ or investigated through experiments on our own firmware.
    hardware/index
    linux-driver/index
    firmware/index
+   acceptance-tests/index
    firmware-source/index
    Git Repository <https://github.com/NoBlobs/Imagination_BXE-2-32>
 

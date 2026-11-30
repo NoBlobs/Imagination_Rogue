@@ -13,7 +13,7 @@ answered, the implementation uses the stated assumption.
 (`05cfa90`) are implemented in E056 and tested in E057; Q43 (`769e2ba`) in E058.**
 - Every question below has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
-- With the Mesa and kernel fixes of E048, the firmware passes the whole vkfwtest battery
+- With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
 - **Still to implement:**
   - preemption (Q24, `steps.md` phase 8, optional): the 3D store and resume work (E056,
@@ -26,7 +26,7 @@ answered, the implementation uses the stated assumption.
 Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-core bank and
 `BCAST[x]` the broadcast bank, as in the spec.
 
-### After 2026-11-09: the PM, partial renders, render-target arrays and the vkfwtest battery
+### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 
 #### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (open, 2026-11-28)
 
@@ -162,7 +162,7 @@ The mainline kernel never fills `pr_buffer_fw_addr[]` (it only sets `frame_num` 
 
 Implementing preemption (`steps.md` phase 8, Q24). [E051](logRefs/36.29.52.182/E051-3d-store-probe.md)
 requested a 3D store on our firmware (`BCAST[0x1000] = 1` while `(ISP_RENDER & 3) != 3`,
-when a higher-priority 3D waited, `vkfwtest prio-3d`):
+when a higher-priority 3D waited, `testGpuFwVulkan prio-3d`):
 - the low-priority render ended about 40 k timer ticks after the request (instead of
   ~1.7 s), with the normal `PIXELBE_END_RENDER` and no fault;
 - **`PM_3D_MEM_FREE` did not follow**, and the free list stored from PM context 1 still had
@@ -219,7 +219,7 @@ With render-target arrays:
     case by deferring the clears of the other layers to transfers;
   - a partial render of a layered render cannot work either: the final render of layer *k*
     must reload layer *k*'s partial result through the background object (Mesa's SPM), and it
-    gets layer 0's. `vkfwtest bigpb-layers` page-faults at the partial render with both
+    gets layer 0's. `testGpuFwVulkan bigpb-layers` page-faults at the partial render with both
     firmwares.
 1. Is there a register, or a field of one the firmware already writes, that gives
    `RENDER_TGT_ID` to the PDS/USC background task (normal and partial-render background)? If
@@ -228,9 +228,9 @@ With render-target arrays:
    manufacturer firmware avoid layered partial renders some other way (for example by
    rendering only layer 0 in a `FRAG_PR`, or by refusing the partial render)?
 
-#### Q38 — `vkfwtest stress`: intermittent lockups with four contexts (both firmwares) (answered in `1524931`: cross-context PM free-list sync; implemented in E049, `stress` 8/8; the remaining ~4 % failures were a bug in our sync, fixed in E050: 400/400)
+#### Q38 — `testGpuFwVulkan stress`: intermittent lockups with four contexts (both firmwares) (answered in `1524931`: cross-context PM free-list sync; implemented in E049, `stress` 8/8; the remaining ~4 % failures were a bug in our sync, fixed in E050: 400/400)
 
-[E047](logRefs/36.29.52.182/E047-vkfwtest-investigation-tests.md). `stress` runs `multiframe`, `pre-ta`,
+[E047](logRefs/36.29.52.182/E047-testGpuFwVulkan-investigation-tests.md). `stress` runs `multiframe`, `pre-ta`,
 `pre-cdm` and `xfer` on four devices at once.
 - **With our firmware** it fails about half the time: 3 of 6 runs, with Mesa RTA off and on.
 - **The failing runs** show `Guilty overrunning` and `Guilty lockup` resets. The firmware
@@ -239,7 +239,7 @@ With render-target arrays:
 - **Our rerun of the manufacturer firmware** failed `stress` too, with RTA off and on. The
   `9d74761` baselines record a passing run.
 1. How often does `stress` fail on the manufacturer firmware (for example 10 runs of
-   `vkfwtest -k stress`)?
+   `testGpuFwVulkan -k stress`)?
 2. In a failing run, which job locks up, and what does the manufacturer firmware's trace show
    around the first `Guilty overrunning`: which DM, which context, what was running on the
    other DMs?
@@ -247,12 +247,12 @@ With render-target arrays:
    that our scheduler does not: preemption, context-switch requests, or ordering between DM 2
    and DM 3 of different contexts?
 
-#### Q37 — Render-target array with load op LOAD: the background load reads layer 0 (answered by data, vkfwtest baselines `9d74761`: the manufacturer firmware fails step 3 the same way; E047)
+#### Q37 — Render-target array with load op LOAD: the background load reads layer 0 (answered by data, testGpuFwVulkan baselines `9d74761`: the manufacturer firmware fails step 3 the same way; E047)
 
-[E047](logRefs/36.29.52.182/E047-vkfwtest-investigation-tests.md). Most vkfwtest failures, including the
+[E047](logRefs/36.29.52.182/E047-testGpuFwVulkan-investigation-tests.md). Most testGpuFwVulkan failures, including the
 step-3 failure of Q36 and the `msaa` failure of Q34, were a Mesa synchronisation bug. Mesa
 ignores render-pass dependencies to `VK_SUBPASS_EXTERNAL`, so the read-back copy raced the
-render. vkfwtest now puts an explicit barrier before every read-back.
+render. testGpuFwVulkan now puts an explicit barrier before every read-back.
 - **With that barrier, `msaa` with RTA on passes.** Q34 was the race, not the PBE resolve.
 - **`rta` step 3 changes.** The setup:
   - Mesa `5d2dc45` with RTA on;
@@ -267,19 +267,19 @@ render. vkfwtest now puts an explicit barrier before every read-back.
   `layer_count > 1`) adds `layer_id × layer_size` to the texture address. `layer_id` is
   `RENDER_TGT_ID`. The end-of-tile program sees the right `RENDER_TGT_ID`; the background
   program behaves as if it saw 0.
-1. With the manufacturer firmware v1.1, the RTA-enabled Mesa and **the current vkfwtest** (with
-   the read-back barrier), does `vkfwtest rta` step 3 pass? The Q36 run was made before the
+1. With the manufacturer firmware v1.1, the RTA-enabled Mesa and **the current testGpuFwVulkan** (with
+   the read-back barrier), does `testGpuFwVulkan rta` step 3 pass? The Q36 run was made before the
    barrier, so the race hid this case.
 2. Does the background object (`pds_bgnd`) get `RENDER_TGT_ID` from `BCAST[0x03D8]`, or from
    another register or state that must be set per layer? If another, which one, and when is it
    written (before each layer's `0x0F00` kick)?
-3. With the current vkfwtest, which of the other tests fail on the manufacturer firmware? We
+3. With the current testGpuFwVulkan, which of the other tests fail on the manufacturer firmware? We
    pass 42 of 50, and the 6 failures left are the Mesa-bug detectors (`second-*`). Running
-   `vkfwtest -k -B <baseline> all` from the current vkfwtest gives both answers.
+   `testGpuFwVulkan -k -B <baseline> all` from the current testGpuFwVulkan gives both answers.
 
 #### Q36 — Render-target array with load op LOAD: the clears of the touched layers are lost (answered in `88e48e7`: the manufacturer firmware fails the same way, Mesa side; bit 0 comes from the hardware/VDM stream)
 
-[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md), `vkfwtest rta` step 3 (vkfwtest after this change):
+[E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md), `testGpuFwVulkan rta` step 3 (testGpuFwVulkan after this change):
 - the 6-layer colour image is filled by earlier render passes;
 - a render pass with load op `LOAD` and **no draw** runs `vkCmdClearAttachments` on layer 1
   (whole area) and layer 5 (an inner rect).
@@ -294,7 +294,7 @@ With the RTA-enabled Mesa (`5d2dc45`, `gs_rta_support` on):
 The other layered renders of the same test pass with RTA on: 6 layers with load op `CLEAR`
 (colour + D32), 6 stencil layers (D24S8), and a 3D image viewed as a 2D array. With RTA off in
 Mesa, step 3 passes too.
-1. With the manufacturer firmware v1.1 and the same RTA-enabled Mesa, does `vkfwtest rta`
+1. With the manufacturer firmware v1.1 and the same RTA-enabled Mesa, does `testGpuFwVulkan rta`
    step 3 pass?
 2. Does the fragment kick do anything per layer for the background object of a `LOAD` render
    (`pds_bgnd`, `isp_bgobjvals`, `0x0F10`) that the spec does not list?
@@ -305,7 +305,7 @@ Mesa, step 3 passes too.
 [E045](logRefs/36.29.52.182/E045-rta-fw-1.1.md). When Mesa sees firmware 1.1 it turns `gs_rta_support` on, and
 with it it resolves MSAA attachments in the PBE at the end of the render
 (`attachment->is_pbe_downscalable`, PBE `REG_WORD0.downscale`, bit 56), instead of a separate
-transfer. With the old Mesa (no RTA) `vkfwtest msaa` passes. With RTA on, the render runs
+transfer. With the old Mesa (no RTA) `testGpuFwVulkan msaa` passes. With RTA on, the render runs
 (one layer, no RTA loop, no fault, `HWRTData0State=5`) but every resolved pixel is 0.
 1. Does the fragment kick do anything different when a PBE word has `downscale` set: another
    register, a sample-count field, a different `0x0F30` (`ISP_AA`) or `0x0FA0` (`ISP_MSCTL`)
@@ -353,7 +353,7 @@ again after the last layer; `make EXP=-DEXP_RTA_ACTIVE_ONLY` turns this off.
 
 #### Q32 — Occlusion queries: which register takes `isp_oclqry_base`? (answered in `dd37220`: `CR[0x0FC0/0x0FC4]`; `queries` passes, E045)
 
-With the manufacturer firmware, `vkfwtest queries` reads an occlusion count of `960`; with
+With the manufacturer firmware, `testGpuFwVulkan queries` reads an occlusion count of `960`; with
 ours it reads `0` (E044). Our fragment kick does not write `rogue_fwif_frag_regs`
 `isp_oclqry_base` (`+112`, 64-bit) nor `isp_oclqry_stride` (`+80`); the register table of
 `kick-compute-and-3d.md` does not list them, and no public header gives their address.
@@ -386,7 +386,7 @@ is written to layer 0: a 6-layer colour image shows the layer-5 clear colour in 
 
 #### Q30 — Restart after the second partial render on the same HWRTData (answered in `50055ae` and `partial-render-spm.md`; implemented in E049, `bigpb` passes; item 4, on-demand ZS backing, not implemented)
 
-[E043](logRefs/36.29.52.182/E043-pm-mmu-inval-first-kick-reset-hwr.md), `vkfwtest bigpb` frame 3 (4 M
+[E043](logRefs/36.29.52.182/E043-pm-mmu-inval-first-kick-reset-hwr.md), `testGpuFwVulkan bigpb` frame 3 (4 M
 triangles). The partial render now runs:
 - `FENCE_PR` is passed through the SPM failing-UFO check without being consumed;
 - the `FRAG_PR` is kicked with PM context 1 = the geometry's current catalogues and SPs,
@@ -426,10 +426,10 @@ With the full PM-MMU invalidation in the restart (SLC `0x10`, `BIF_CTRL_INVAL = 
 
 None of the new polls times out. Repeated renders on **one** HWRTData work (many per
 device in `basic_draw`). Every render on the **second** HWRTData of a dataset fails:
-- `vkfwtest pre-3d` render 2 (`RTD 0xc0138000`): the TA takes 21 local pages and stalls:
+- `testGpuFwVulkan pre-3d` render 2 (`RTD 0xc0138000`): the TA takes 21 local pages and stalls:
   - `0x0D00 = 0x0F`;
   - no `PM_OUT_OF_MEMORY`;
-- `vkfwtest bigpb` frame 1 (`RTD 0xc00bc000`): BIF0 page fault in the TA at once:
+- `testGpuFwVulkan bigpb` frame 1 (`RTD 0xc00bc000`): BIF0 page fault in the TA at once:
   - MMU status `0x8001`;
   - request status `0x00006e0002b3a000`;
 - `renderpass1…d32_sfloat.input.clear.dont_care.draw`: the TA of the second HWRTData
@@ -464,7 +464,7 @@ Per HWRTData we write:
 
 #### Q29 — Why does the second render on a device stall the TA? (answered in `fab1fc9` and `d244503`; fixed in E042/E043, see Q29b; the later "frame 1" failures were a Mesa bug, E047)
 
-[E041](logRefs/36.29.52.182/E041-render-default-and-spm.md), `vkfwtest pre-3d`. One device draws the same
+[E041](logRefs/36.29.52.182/E041-render-default-and-spm.md), `testGpuFwVulkan pre-3d`. One device draws the same
 quad several times, and Mesa alternates the two HWRTData of the render-target dataset.
 
 Render 1 (HWRTData 0) works:

@@ -53,7 +53,7 @@ A second gap: only a waiting `FRAG`/`FRAG_PR` requested a store. The probe's rea
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **30/30** |
 | `prio-3d`, `prio-ta`, `prio-cdm` (`-p low`) | pass, no preemption (flags 0), no reset |
 | E053 HWR scenario (`multiframe` beside `hwr-frag`) | **1 wrong frame** (the one lost in the HWR), **2 resets**, **no page fault, no second HWR** |

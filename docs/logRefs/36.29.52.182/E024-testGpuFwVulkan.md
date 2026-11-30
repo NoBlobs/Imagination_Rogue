@@ -1,16 +1,16 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Thalles Campagnani -->
 
-# E024 — `vkfwtest` workloads on the clean firmware (build `2840e82c…`)
+# E024 — `testGpuFwVulkan` workloads on the clean firmware (build `2840e82c…`)
 
 **Question.** Does the board run real Vulkan workloads with the clean firmware, beyond
 dEQP?
 
 **Set-up.**
-- `~/vkfwtest/vkfwtest <scenario> .` on the board: a headless workload generator with
+- `~/testGpuFwVulkan/testGpuFwVulkan <scenario> .` on the board: a headless workload generator with
   regular Vulkan API use and no result checking.
 - Mesa pvr, kernel `7.4.0-rc1-img`, driver loaded by hand. Raw output:
-  [data/vkfwtest-e024.txt](data/vkfwtest-e024.txt).
+  [data/testGpuFwVulkan-e024.txt](data/testGpuFwVulkan-e024.txt).
 
 | Scenario | Work | Result |
 |---|---|---|

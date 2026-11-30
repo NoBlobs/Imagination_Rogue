@@ -10,7 +10,7 @@
 
 These were `buffer_to_buffer_with_offset`, the NPOT copies and the mirrored blits. dEQP is
 not installed on the Arch board: it was on the Debian SD system with the old
-`/opt/mesa-pvr`. The `vkfwtest` transfer group covers the same cases, all pixel-checked:
+`/opt/mesa-pvr`. The `testGpuFwVulkan` transfer group covers the same cases, all pixel-checked:
 
 | Test | Covers | Result |
 |---|---|---|

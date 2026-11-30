@@ -19,6 +19,7 @@ docs/
 ├── hardware/            GPU and SoC hardware as seen by the firmware (BXE-2-32 / K1 so far)
 ├── linux-driver/        mainline Linux powervr driver integration and host contract
 ├── firmware/            clean-room GPLv3 firmware implementation
+├── acceptance-tests/    the suites a firmware build must pass, with their results
 ├── firmware-source/     reference generated from the /** */ comments in src/ (Hawkmoth)
 ├── logRefs/<b.v.n.c>/   experiment log per GPU (E001…), raw dumps in logRefs/<b.v.n.c>/data/
 ├── questions.md         questions for the clean-room spec maintainer (dirty team)

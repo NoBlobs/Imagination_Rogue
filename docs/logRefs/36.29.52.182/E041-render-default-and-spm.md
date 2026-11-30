@@ -80,7 +80,7 @@ bring-up knobs are gone (list in `docs/firmware/build-and-toolchain.rst`). New:
 | `compute.pipeline.basic.*` | **73/82** (9 not supported), 0 fail |
 | `draw.renderpass.basic_draw.*` | **203/331**, 0 fail (128 not supported), no fault |
 | `renderpass1…d32_sfloat.input.clear.dont_care.draw` | still fails: IPF read at `0x2000` (Q19b) |
-| `vkfwtest bigpb` | first OOM handled exactly as in the reference (below); the TA never resumes → lockup and HWR each frame (Q28) |
+| `testGpuFwVulkan bigpb` | first OOM handled exactly as in the reference (below); the TA never resumes → lockup and HWR each frame (Q28) |
 | Oracle stages C, D, B in one run | **the board hung** (no network, no serial) during stage C; needs a power cycle |
 
 **Out-of-memory trace** (first frame of `bigpb`):

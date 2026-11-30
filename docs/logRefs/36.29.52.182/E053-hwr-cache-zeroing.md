@@ -40,7 +40,7 @@ The build has no warnings; `check-trace-args` and `fw-preflight` pass. Firmware
 The `hwr-*` tests don't reach this path, because each recovers on new devices with new
 HWRTData. On the mainline stack the kernel reports no device lost, so an application
 keeps using the same HWRTData after an HWR. The test reproduces that:
-- a throwaway copy of `vkfwtest` (scratchpad only, the repository is unchanged) in which
+- a throwaway copy of `testGpuFwVulkan` (scratchpad only, the repository is unchanged) in which
   `multiframe` logs a wrong frame and goes on;
 - run with `-f 900` and `-f 1500` in the background, while `hwr-frag` locks up the 3D.
 
@@ -59,7 +59,7 @@ Regression with the final build:
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **50/50**, no reset |
 
 **Conclusion.** The zeroing runs after the HWR and the renders that follow on the same

@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Thalles Campagnani -->
 
-# E047 — New vkfwtest investigation tests on the board
+# E047 — New testGpuFwVulkan investigation tests on the board
 
-**Question.** vkfwtest got tests aimed at the open firmware problems. What do they show on the
+**Question.** testGpuFwVulkan got tests aimed at the open firmware problems. What do they show on the
 board?
 - `second-*`: the second render on a device, one change at a time;
 - `--baseline`: compare a run with the reference;
@@ -37,14 +37,14 @@ and changes one thing before the second:
   buffer again fails the same way, and transfers and compute in between still work.
 - **The cause is state left by the first render** on the device, in the driver, kernel or
   firmware.
-- **The manufacturer firmware fails the same way**: `docsClean` `vkfwtest-results.md`,
+- **The manufacturer firmware fails the same way**: `docsClean` `testGpuFwVulkan-results.md`,
   `multiframe` frame 1 reads frame 0's colour, `7e0116ff`.
 - To be confirmed: the `second-*` tests with the manufacturer firmware.
 
 ## Comparison with the reference (`--baseline`)
 
 ```
-vkfwtest -k -L 300 -T 40 -B mainline-mesa-f7c93a1-manufacturer-fw-1.1.txt all
+testGpuFwVulkan -k -L 300 -T 40 -B mainline-mesa-f7c93a1-manufacturer-fw-1.1.txt all
 ```
 
 | Count | Tests |
@@ -107,15 +107,15 @@ So a transfer after a render pass is not ordered after it, although the Vulkan s
 it. The first render of a test passes by timing.
 
 - **Not a firmware bug.** The manufacturer firmware shows the same symptom (`docsClean`
-  `vkfwtest-results.md`: `multiframe` frame 1 reads frame 0's colour).
-- **vkfwtest is correct by the spec** and now works around the bug: its read-back helpers
+  `testGpuFwVulkan-results.md`: `multiframe` frame 1 reads frame 0's colour).
+- **testGpuFwVulkan is correct by the spec** and now works around the bug: its read-back helpers
   issue an explicit pipeline barrier before the copy. The `second-*` tests, except
   `second-barrier` and `second-split`, still rely on the subpass dependency alone, so they keep
   showing the Mesa bug.
 
 ## The battery with the work-around
 
-Firmware `f45474ed…`, Mesa `5d2dc45` with RTA off, vkfwtest with the read-back barrier:
+Firmware `f45474ed…`, Mesa `5d2dc45` with RTA off, testGpuFwVulkan with the read-back barrier:
 
 ```
 == 42 pass, 6 fail, 0 timeout, 0 lost, 0 error, 2 skip
@@ -134,15 +134,15 @@ Firmware `f45474ed…`, Mesa `5d2dc45` with RTA off, vkfwtest with the read-back
     `second-barrier`.
 - Skipped: `local-read` and `sparse`, which the driver does not support.
 - No kernel or firmware fault.
-- **The "better" column comes from the vkfwtest work-around, not from the firmware.** The
+- **The "better" column comes from the testGpuFwVulkan work-around, not from the firmware.** The
   baseline was taken without it. Comparing firmwares again needs the manufacturer firmware run
-  with this vkfwtest.
+  with this testGpuFwVulkan.
 - **What E044 called firmware leads were the Mesa bug**: the second-HWRTData family, renders
   after an OOM, renders after a transfer, and `indirect`.
 
 ## Render-target arrays without the race (Mesa with RTA on)
 
-The same vkfwtest, with the RTA-enabled Mesa (`~/mesa-rta`), each run 3 times:
+The same testGpuFwVulkan, with the RTA-enabled Mesa (`~/mesa-rta`), each run 3 times:
 - **`msaa` passes 3/3.** The Q34 failure (all resolved pixels 0) was the read-back race, not
   the PBE resolve.
 - **`rta` step 3 still fails**, but differently:
@@ -153,13 +153,13 @@ The same vkfwtest, with the RTA-enabled Mesa (`~/mesa-rta`), each run 3 times:
     so the layer list is `{0, 1, 5}` as before.
   - Mesa's load-op program reads `RENDER_TGT_ID` to pick the layer (`rta_load_clear`), the same
     value the end-of-tile program uses correctly. Opened as **Q37**, which also asks for the
-    manufacturer firmware run with the current vkfwtest.
+    manufacturer firmware run with the current testGpuFwVulkan.
 
-## Against the manufacturer firmware with the same vkfwtest (baselines `9d74761`)
+## Against the manufacturer firmware with the same testGpuFwVulkan (baselines `9d74761`)
 
-vkfwtest `9d74761` adds two baselines:
+testGpuFwVulkan `9d74761` adds two baselines:
 - **The setup:** the manufacturer open firmware v1.1 (build `6976702 OS`), the same modified
-  Mesa `5d2dc45` with RTA off and on, and vkfwtest `8932a2f`, which has the read-back barrier.
+  Mesa `5d2dc45` with RTA off and on, and testGpuFwVulkan `8932a2f`, which has the read-back barrier.
 - **RTA off:** 41 pass, 7 fail (the six `second-*` and `suspend-after`), 2 skip.
 - **RTA on:** 40 pass, 8 fail (adds `rta`, subset layer 5), 2 skip.
 
@@ -182,7 +182,7 @@ vkfwtest `9d74761` adds two baselines:
 outside the rect holds layer 0's contents, 3072 of 4096 pixels. Both firmwares behave alike, so
 the background load is most likely on the Mesa side.
 
-**Conclusion.** On the whole current vkfwtest battery, our firmware gives the manufacturer
+**Conclusion.** On the whole current testGpuFwVulkan battery, our firmware gives the manufacturer
 firmware's results with RTA off and with RTA on. The differences seen are run-to-run variation
 that both firmwares show, plus `suspend-after`, where ours was better in these runs.
 

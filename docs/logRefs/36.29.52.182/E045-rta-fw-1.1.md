@@ -31,7 +31,7 @@ the manufacturer firmware, be made to pass?
 ## Result: the layer loop is never reached with this Mesa
 
 - The kernel loads the firmware and reports `FW version v1.1 (build 1 OS)`.
-- `vkfwtest rta` passes (64×64 × 6 layers, colour + D32). But the trace has one `Kick 3D` per
+- `testGpuFwVulkan rta` passes (64×64 × 6 layers, colour + D32). But the trace has one `Kick 3D` per
   frame and no `MAIN_39`/`MAIN_40`.
 - A temporary trace at `rta_setup()` shows why: `max_rts = 1`, `valid_render_targets_fw_addr = 0`.
   Mesa created the dataset with one layer.
@@ -45,12 +45,12 @@ the manufacturer firmware, be made to pass?
 - So the board's Mesa clears each layer as a separate render. The `rta` test exercises our
   per-layer path only with Mesa `eccb5c88d` or later.
 - The same holds for the manufacturer-firmware results in `docsClean` `50055ae`: same Mesa, so
-  the reference never ran its RTA path in `vkfwtest` either.
+  the reference never ran its RTA path in `testGpuFwVulkan` either.
 - **To exercise the path:** a newer public Mesa is needed. See "Newer Mesa" below.
 
 ## Full battery with firmware 1.1 (old Mesa)
 
-`vkfwtest -k -L 300 -T 40 all`: **16 pass / 20 fail / 0 timeout / 0 lost / 3 skip**.
+`testGpuFwVulkan -k -L 300 -T 40 all`: **16 pass / 20 fail / 0 timeout / 0 lost / 3 skip**.
 
 The failures are the same tests with the same pixel counts as E044. Firmware 1.1 regresses
 nothing.
@@ -78,7 +78,7 @@ and `/opt/mesa-pvr` are on the SD card and were not used).
     `-Dprecomp-compiler=system`;
   - `mesa_clc`, `pco_clc` and `pdsc_precomp` built natively on the PC first;
   - `libdrm`, `expat`, `zlib` and the Vulkan loader taken from the board (`pacman`);
-  - installed in `~/mesa-rta` on the board. `vkfwtest` was cross-built the same way.
+  - installed in `~/mesa-rta` on the board. `testGpuFwVulkan` was cross-built the same way.
 - **The kernel hides the firmware version.** Mesa asks the firmware version with
   `DRM_PVR_DEV_QUERY_FW_INFO_GET`, but only if the DRM API version is at least 1.1.0. Our
   kernel reports `powervr 1.0.0` and has no such query, so Mesa assumes firmware 1.0 and
@@ -159,7 +159,7 @@ The submodule pointer is still at `50055ae`; the answers were read from the `dd3
   bases work too. There is no fault and no HWR.
 - **`queries` passes** with both Mesa builds: occlusion counts are exact (960 / 0 / 0, on the
   host and in the GPU copy).
-  - Before that, it was a vkfwtest bug: the test wrote timestamps although the queue family
+  - Before that, it was a testGpuFwVulkan bug: the test wrote timestamps although the queue family
     reports `timestampValidBits = 0`. The old Mesa ignored this; `5d2dc45` traps
     (`UNREACHABLE` in `CmdWriteTimestamp2`).
   - The test now uses timestamps only when the queue has valid bits.
@@ -175,7 +175,7 @@ The submodule pointer is still at `50055ae`; the answers were read from the `dd3
     `input-attach`, `zs-load`, `mrt`, `sizes`, `vertex`, `indirect`, `formats`, `secondary`,
     `multiview`, `raster`, `vertex-ext`, `texture`, `idle-resume`, `stress`, `soak`, `churn`,
     `prio-3d`, `prio-ta`), plus `msaa` and `load-store-none`.
-  - `queries` was run again after the vkfwtest fix; the other tests were not.
+  - `queries` was run again after the testGpuFwVulkan fix; the other tests were not.
 
 ## Answers in `docsClean` `b50fabe` (Q34, Q35), implemented
 
@@ -206,7 +206,7 @@ Mesa fails `msaa` the same way. The failure is on the Mesa side.
 - **Not done:** zeroing `rtc_dev_addr + 0x000..0x1FF` on OOM, and the layer loop for `FRAG_PR`.
   Both sit on the partial-render path, which already fails (Q30).
 
-### vkfwtest `rta`, extended
+### testGpuFwVulkan `rta`, extended
 
 New steps, all checked pixel by pixel:
 - **Step 3, some layers only:** load op `LOAD`, then a clear of layer 1 (whole area) and
@@ -236,7 +236,7 @@ On the PC (GTX 1060) it passes, with gl_Layer, D24S8 and the 3D image.
 
 ## Answer in `docsClean` `88e48e7` (Q36): the step-3 failure is in Mesa
 
-- **Observed with the manufacturer firmware v1.1** and the same RTA-enabled Mesa: `vkfwtest
+- **Observed with the manufacturer firmware v1.1** and the same RTA-enabled Mesa: `testGpuFwVulkan
   rta` step 3 fails the same way (layers 1 and 5 keep their old contents, no fault). The lost
   clears are on the Mesa `pvr` side.
 - **Background-object registers:** the firmware does nothing per layer to `pds_bgnd0..3`
@@ -248,7 +248,7 @@ On the PC (GTX 1060) it passes, with gl_Layer, D24S8 and the 3D image.
 ### State of render-target arrays on the firmware side
 
 With the RTA-enabled Mesa, our firmware gives the same result as the manufacturer firmware on
-every step of `vkfwtest rta`:
+every step of `testGpuFwVulkan rta`:
 - pass: 6 layers colour + D32, per-layer stencil, 3D image;
 - fail: step 3, a Mesa bug.
 

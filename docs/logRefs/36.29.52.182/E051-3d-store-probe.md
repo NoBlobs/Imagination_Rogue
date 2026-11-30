@@ -10,7 +10,7 @@ requested by our firmware happen, and which registers show it?
 - BPI-F3, kernel `7.4.0-rc1-img`, `powervr` 1.1.0 (no `ctx_switch` parameter: the OS config
   flags stay 0).
 - Mesa `pvr-bxe-2-32` (`~/mesa-dev`). Mesa refuses `VK_QUEUE_GLOBAL_PRIORITY_HIGH`
-  (`VK_ERROR_NOT_PERMITTED`), so `vkfwtest prio-3d` runs its long job at LOW (firmware
+  (`VK_ERROR_NOT_PERMITTED`), so `testGpuFwVulkan prio-3d` runs its long job at LOW (firmware
   priority 0) and its probes at MEDIUM (priority 1).
 - Firmware built with `EXP=-DEXP_CSW_PROBE` (`1a8f5b1a…` and a rebuild).
 
@@ -49,7 +49,7 @@ accepts both.
   cases, and `EVENT_STATUS` is `0x400` in both. `0x1020` is 0 after the store, so the value
   the resume writes into it (`scheduler.md`: `0x25003`, `0x2E007`, …) comes from a register
   the spec does not name.
-- `vkfwtest prio-3d` reports the long job's image as wrong. That is expected, since the probe
+- `testGpuFwVulkan prio-3d` reports the long job's image as wrong. That is expected, since the probe
   retired the stored render.
 
 ## Conclusion

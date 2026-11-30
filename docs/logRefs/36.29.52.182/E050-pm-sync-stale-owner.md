@@ -61,7 +61,7 @@ Firmware `f2da21a8…`:
 |---|---|
 | `stress`, trace on | **300/300**, no reset; the checker finds 0 stale loads in 479 s of traces |
 | `stress`, trace off | **100/100**, no reset |
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 
 Before the fix, the same build gave 39/40 untraced, and 100/100 then 16/17 traced.
 

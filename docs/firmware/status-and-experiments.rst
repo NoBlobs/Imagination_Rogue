@@ -57,8 +57,8 @@ What works
 Open items and next steps
 =========================
 
-* **vkfwtest against the manufacturer firmware** (:exp:`E044`,
-  ``docsClean/vkfwtest-results.md``): on the same mainline + Mesa ``pvr``
+* **testGpuFwVulkan against the manufacturer firmware** (:exp:`E044`,
+  ``docsClean/testGpuFwVulkan-results.md``): on the same mainline + Mesa ``pvr``
   stack the manufacturer open firmware gets 18 pass / 18 fail / 3 skip, ours
   16 / 20 / 3. Both agree on 36 of 39 tests. The renders that write nothing
   (second render on a device, after a parameter-buffer OOM, after a transfer)
@@ -200,7 +200,7 @@ Experiment index (``docs/logRefs/36.29.52.182/``, BXE-2-32)
      - ``ISP_RENDER`` right before ``0x0F00``; **0 failures** across 5 groups
    * - :exp:`E024`
      - 2026-11-09
-     - ``vkfwtest`` workloads
+     - ``testGpuFwVulkan`` workloads
      - Compute/transfer clean; graphics waiting on TA/3D kicks
    * - :exp:`E025`
      - 2026-11-09
@@ -283,7 +283,7 @@ Experiment index (``docs/logRefs/36.29.52.182/``, BXE-2-32)
        first partial render runs; one variant hung the board (Q30)
    * - :exp:`E044`
      - 2026-11-27
-     - ``vkfwtest`` pixel-checking harness
+     - ``testGpuFwVulkan`` pixel-checking harness
      - ``pre-cdm``, ``xfer``, stage D pass; full battery 16/20/3 vs the
        manufacturer firmware's 18/18/3; only ``queries``, ``indirect`` and
        ``vertex-ext`` differ

@@ -78,7 +78,7 @@ Regression with the final build:
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **50/50** |
 | `hwr-lockup` ×3 | recovers after 30 s, as before (no device lost: kernel/Mesa, E044) |
 

@@ -61,7 +61,7 @@ registers back to 0 would be a guess → Q44.
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **30/30** |
 | `prio-3d`, `prio-ta`, `prio-cdm` | pass, no reset |
 

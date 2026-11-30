@@ -17,20 +17,20 @@ unchanged: sources are `docsClean/` and our own experiments only.
 
 ## Next, by priority (E047, 2026-11-27)
 
-E047 found that almost every failure of the vkfwtest battery was a Mesa `pvr` bug: Mesa ignores
+E047 found that almost every failure of the testGpuFwVulkan battery was a Mesa `pvr` bug: Mesa ignores
 render-pass dependencies to `VK_SUBPASS_EXTERNAL`, so the read-back copy raced the render.
-With vkfwtest's read-back barrier, our firmware passes the battery: **42 pass / 6 fail / 2
+With testGpuFwVulkan's read-back barrier, our firmware passes the battery: **42 pass / 6 fail / 2
 skip**. The 6 failures are the `second-*` tests that keep showing that Mesa bug on purpose. The
 manufacturer firmware failed the same 19 tests for the same reason.
 
-1. **`queries`: done (E045).** `CR[0x0FC0]` from Q32 (`dd37220`), plus a vkfwtest fix:
+1. **`queries`: done (E045).** `CR[0x0FC0]` from Q32 (`dd37220`), plus a testGpuFwVulkan fix:
    no timestamps without `timestampValidBits`. The test passes with exact counts.
 2. **`indirect`, `vertex-ext` and the "frame 1" family: done.** They were the Mesa bug (E047),
    not firmware. All pass now. The clock does not matter either (E046).
 3. **Mesa and kernel fixes (E048), layered partial renders and PM sync (E049): done.** The
    whole battery passes (48 pass / 2 skip) and matches the manufacturer firmware on every test
    (baseline `f2285b5`: 50 same, 0 worse).
-4. **Compare firmwares again: done (E047, baselines `9d74761`).** With the current vkfwtest
+4. **Compare firmwares again: done (E047, baselines `9d74761`).** With the current testGpuFwVulkan
    our firmware gives the manufacturer's results: RTA off 49 same / 1 better / 0 worse. With
    RTA on, `bigpb-layers` fails on every run with both firmwares: Mesa's partial render
    supports layer 0 only. `stress` was intermittent (Q38); the last failures with our
@@ -38,7 +38,7 @@ manufacturer firmware failed the same 19 tests for the same reason.
 5. **Stage E without `VK_ERROR_DEVICE_LOST`**: the reference and the vendor stack do not
    return it either, so phase 5 needs only a clean recovery (which holds) until Mesa changes.
 6. **Render-target arrays (E045): done on the firmware side for normal renders.** Same result as
-   the manufacturer firmware on every `vkfwtest rta` step. The `LOAD` subset step and `msaa`
+   the manufacturer firmware on every `testGpuFwVulkan rta` step. The `LOAD` subset step and `msaa`
    with RTA on fail on both firmwares, in Mesa (Q34, Q36). Open:
    - the kernel must report UAPI 1.1.0 and answer `DRM_PVR_DEV_QUERY_FW_INFO_GET`, or Mesa never
      turns RTA on;
@@ -52,15 +52,15 @@ The phases below keep their content; their acceptance checks are read against th
 | Phase | State |
 |---|---|
 | 1 | Done (E041–E043): PM slots, TA-finished TPC/RTC flush, full geometry flush, RTC programming, PM-MMU invalidation, first-kick PM reset pulses. **The second HWRTData works** (`pre-3d`, `pre-ta` pass). CPU zeroing of TPC/RTC after HWR done (E053). |
-| 2 | Stages A and C pass. Stage B runs the pixel-checking `vkfwtest` (E044): `pre-cdm`, `xfer` pass; `multiframe`, `pre-ta`, `bigpb` fail on wrong pixels, **the same way as with the manufacturer firmware** (`docsClean` `50055ae`). Full battery 16/20/3 vs the reference's 18/18/3: only `queries`, `indirect`, `vertex-ext` differ. Stage D (`vkfwtest xfer` after suspend) passes after stage A; it fails after compute/sync suites (E043). |
+| 2 | Stages A and C pass. Stage B runs the pixel-checking `testGpuFwVulkan` (E044): `pre-cdm`, `xfer` pass; `multiframe`, `pre-ta`, `bigpb` fail on wrong pixels, **the same way as with the manufacturer firmware** (`docsClean` `50055ae`). Full battery 16/20/3 vs the reference's 18/18/3: only `queries`, `indirect`, `vertex-ext` differ. Stage D (`testGpuFwVulkan xfer` after suspend) passes after stage A; it fails after compute/sync suites (E043). |
 | 3 | Non-first kicks, `owner_geom`, HWRTData states done; no workload exercising them yet. |
 | 4 | Ready pages, grow, TA stop/resume, `FRAG_PR` via the SPM failing-UFO check: **the first partial render of a frame runs and the TA restarts**; the second restart faults (Q30). On-demand ZS backing implemented in E052, revised with the Q41 answer in E056 (untested: the mainline host never asks for it). |
-| 5 | Full HWR teardown done (E043); TPC/RTC zeroing after HWR (E053); geometry and 3D held until the free-list reconstruction update (E054). 3D and non-first TA on an HWRTData in state `HWR` are discarded (E056, Q42): after a 3D lockup only 1 frame is lost, no second HWR (E057). `vkfwtest hwr-lockup` (E044): recovery after 30 s and compute works afterwards, but **the guilty fence signals normally: no `VK_ERROR_DEVICE_LOST`**. The manufacturer firmware on Mesa and the vendor stack behave the same, so this is not a firmware gap. |
+| 5 | Full HWR teardown done (E043); TPC/RTC zeroing after HWR (E053); geometry and 3D held until the free-list reconstruction update (E054). 3D and non-first TA on an HWRTData in state `HWR` are discarded (E056, Q42): after a 3D lockup only 1 frame is lost, no second HWR (E057). `testGpuFwVulkan hwr-lockup` (E044): recovery after 30 s and compute works afterwards, but **the guilty fence signals normally: no `VK_ERROR_DEVICE_LOST`**. The manufacturer firmware on Mesa and the vendor stack behave the same, so this is not a firmware gap. |
 | 6 | BIF/PM state reset at `POW_OFF`, `kick_init()` at boot; barriers already in place. Stage D passes. |
-| 7 | Firmware reports 1.1. RTA implemented (E045): RTC count and bitmap scan (client memory read through a GPU-MMU walk), `valid_render_targets[]`, per-layer region headers, `RENDER_TGT_ID` (`0x03D8`), ZLS/SLS, `zslice`, `CR[0x03E0]`, layer loop at `PIXELBE_END_RENDER`. With RTA on, every `vkfwtest rta` step gives the manufacturer firmware's result (the `LOAD` subset step fails on both, Mesa side, Q36). Open: kernel FW_INFO query, `FRAG_PR` loop (after Q30). |
+| 7 | Firmware reports 1.1. RTA implemented (E045): RTC count and bitmap scan (client memory read through a GPU-MMU walk), `valid_render_targets[]`, per-layer region headers, `RENDER_TGT_ID` (`0x03D8`), ZLS/SLS, `zslice`, `CR[0x03E0]`, layer loop at `PIXELBE_END_RENDER`. With RTA on, every `testGpuFwVulkan rta` step gives the manufacturer firmware's result (the `LOAD` subset step fails on both, Mesa side, Q36). Open: kernel FW_INFO query, `FRAG_PR` loop (after Q30). |
 | 8 | **3D preemption works** (E056, E057): 35 stores and resumes in `prio-3d`, probe latency 64–70 ms vs 152 ms without. Behind `OS_CTXSWITCH_FRAG_EN` (or `EXP_CSW_FORCE`): the mainline kernel leaves it off. CDM store (E057) faults at `0xd0` and TA store (E058) always finishes first, both like the original firmware on this host. HCS watchdog (E059) works for the 3D; after an HCS during a TA store the next TA hangs on `0x0C68` (Q44, E060). Profiles and modes ignored (Q44). Kernel module parameters `ctx_switch` / `hcs_deadline_ms` enable it from the host (E060): with `ctx_switch=0x6` the default firmware preempts the 3D, `-k all` 48/2. |
 | 9 | Done: trace argument check; Q25 transfers, the `0x0C68` wait and the clock (E055). |
-| 10 | `fw-preflight.py`, `oracle.sh` (stage B/D on `vkfwtest`, `new_trace`), `check-trace-args.py`, **`vkfwtest`** (own repository, `tools/deploy.sh vkfwtest`) done. |
+| 10 | `fw-preflight.py`, `oracle.sh` (stage B/D on `testGpuFwVulkan`, `new_trace`), `check-trace-args.py`, **`testGpuFwVulkan`** (own repository, `tools/deploy.sh testGpuFwVulkan`) done. |
 
 ---
 
@@ -316,7 +316,7 @@ and resumes without faults.
 
 ## 9. Remaining items
 
-- **Q25:** done (E055). The offset copy, NPOT and mirror cases pass in the `vkfwtest`
+- **Q25:** done (E055). The offset copy, NPOT and mirror cases pass in the `testGpuFwVulkan`
   transfer group (`xfer`, `buffers`, `image-copy`, …).
 - **`0x0C68`:** done (E055). The wait is kept as the spec says, bounded at 10 ms; 0
   timeouts in `-k all` plus 20 × `stress`.

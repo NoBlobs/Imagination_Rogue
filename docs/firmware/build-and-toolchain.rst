@@ -266,8 +266,8 @@ became the code. The experiment pages describe what each one did.
 Test harness
 ============
 
-``tools/deploy.sh vkfwtest`` builds the ``vkfwtest`` Vulkan harness (repository
-``../vkfwtest``) on the board; see :doc:`test-harness`.
+``tools/deploy.sh testGpuFwVulkan`` builds the ``testGpuFwVulkan`` Vulkan harness (repository
+``../testGpuFwVulkan``) on the board; see :doc:`test-harness`.
 
 Build-time checks
 =================

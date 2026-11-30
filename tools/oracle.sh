@@ -7,26 +7,26 @@
 #   oracle.sh [A] [B] [C] [D] [E] [F]  (default: A B C D; E hangs the GPU on purpose)
 #
 #   A  cold boot: reload powervr, check dmesg
-#   B  functional sanity: vkfwtest multiframe (pre-3d), pre-ta, pre-cdm, xfer,
+#   B  functional sanity: testGpuFwVulkan multiframe (pre-3d), pre-ta, pre-cdm, xfer,
 #      bigpb; each checks its output on the CPU (rc 0) and needs trace proof
 #      (kicks seen, no discard, no fault, no HWR)
 #   C  pixel-checked dEQP-VK suites with the reference pass counts
-#   D  runtime-PM suspend, then vkfwtest xfer from the suspended state
-#   E  vkfwtest hwr-lockup, hwr-fault: lockup / page fault -> device lost -> clean renders
-#   F  extended (optional): the other vkfwtest tests (texture, zs-load, msaa, mrt,
+#   D  runtime-PM suspend, then testGpuFwVulkan xfer from the suspended state
+#   E  testGpuFwVulkan hwr-lockup, hwr-fault: lockup / page fault -> device lost -> clean renders
+#   F  extended (optional): the other testGpuFwVulkan tests (texture, zs-load, msaa, mrt,
 #      sizes, vertex, indirect, queries, formats, stress, soak, churn) and prio-*
 #
 # Every stage also fails on the hard-failure patterns of the oracle. Output:
 # one PASS/FAIL line per check, a summary in ~/oracle/summary.txt (on disk, synced
 # after every line, so it survives a board hang).
-# Environment: VKFWTEST (default ~/vkfwtest-clean/build/vkfwtest, built by
-# tools/deploy.sh vkfwtest), VKFWTEST_ARGS (extra options), CTS (deqp-vk directory).
+# Environment: TESTGPUFWVULKAN (default ~/testGpuFwVulkan-clean/build/testGpuFwVulkan, built by
+# tools/deploy.sh testGpuFwVulkan), TESTGPUFWVULKAN_ARGS (extra options), CTS (deqp-vk directory).
 set -u
 OUT=${OUT:-$HOME/oracle}; mkdir -p $OUT; : > $OUT/summary.txt
 D=/sys/kernel/debug/dri/cac00000.gpu/pvr_fw
 DEV=/sys/bus/platform/devices/cac00000.gpu
-VKFWTEST=${VKFWTEST:-$HOME/vkfwtest-clean/build/vkfwtest}
-VKFWTEST_ARGS=${VKFWTEST_ARGS:-}
+TESTGPUFWVULKAN=${TESTGPUFWVULKAN:-$HOME/testGpuFwVulkan-clean/build/testGpuFwVulkan}
+TESTGPUFWVULKAN_ARGS=${TESTGPUFWVULKAN_ARGS:-}
 CTS=${CTS:-/home/thalles/cts/build/external/vulkancts/modules/vulkan}
 export VK_ICD_FILENAMES=/opt/mesa-pvr/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
 export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
@@ -63,34 +63,34 @@ stage_A() {
 }
 
 # B: <test> <trace pattern that must appear>...
-run_vkfwtest() {
+run_testGpuFwVulkan() {
 	local sc=$1 rc; shift
 	reset_logs
 	echo "RUN   $STAGE: $sc" >> $OUT/summary.txt; sync
-	timeout 900 "$VKFWTEST" -j $VKFWTEST_ARGS "$sc" > $OUT/vkfwtest-$sc.json 2> $OUT/vkfwtest-$sc.txt
+	timeout 900 "$TESTGPUFWVULKAN" -j $TESTGPUFWVULKAN_ARGS "$sc" > $OUT/testGpuFwVulkan-$sc.json 2> $OUT/testGpuFwVulkan-$sc.txt
 	rc=$?
 	new_trace > $OUT/trace-$sc.txt
 	if [ $rc -ne 0 ]; then
-		say FAIL "$STAGE: vkfwtest $sc rc=$rc $(grep -o '"detail":"[^"]*"' $OUT/vkfwtest-$sc.json | head -1)"
+		say FAIL "$STAGE: testGpuFwVulkan $sc rc=$rc $(grep -o '"detail":"[^"]*"' $OUT/testGpuFwVulkan-$sc.json | head -1)"
 		return
 	fi
 	for p in "$@"; do
 		[ "$(grep -c "$p" $OUT/trace-$sc.txt)" -ge 1 ] || { say FAIL "$STAGE: $sc: no '$p' in the trace"; return; }
 	done
-	clean && say PASS "$STAGE: vkfwtest $sc" || say FAIL "$STAGE: $sc: hard failure in dmesg/trace"
+	clean && say PASS "$STAGE: testGpuFwVulkan $sc" || say FAIL "$STAGE: $sc: hard failure in dmesg/trace"
 }
 
 stage_B() {
-	[ -x "$VKFWTEST" ] || { say FAIL "B: $VKFWTEST not found (tools/deploy.sh vkfwtest)"; return; }
+	[ -x "$TESTGPUFWVULKAN" ] || { say FAIL "B: $TESTGPUFWVULKAN not found (tools/deploy.sh testGpuFwVulkan)"; return; }
 	STAGE=B
 	local only=${B_ONLY:-multiframe pre-ta pre-cdm xfer bigpb input-attach rta}
 	for sc in $only; do
 		case $sc in
-		multiframe|pre-3d|pre-ta|bigpb|input-attach) run_vkfwtest $sc "Kick TA" "Kick 3D:" ;;
-		rta) run_vkfwtest $sc "Kick 3D:" ;;
-		pre-cdm) run_vkfwtest $sc "Kick Compute" ;;
-		xfer) run_vkfwtest $sc "Kick 3D TQ" ;;
-		*) run_vkfwtest $sc ;;
+		multiframe|pre-3d|pre-ta|bigpb|input-attach) run_testGpuFwVulkan $sc "Kick TA" "Kick 3D:" ;;
+		rta) run_testGpuFwVulkan $sc "Kick 3D:" ;;
+		pre-cdm) run_testGpuFwVulkan $sc "Kick Compute" ;;
+		xfer) run_testGpuFwVulkan $sc "Kick 3D TQ" ;;
+		*) run_testGpuFwVulkan $sc ;;
 		esac
 	done
 }
@@ -129,34 +129,34 @@ stage_D() {
 	done
 	[ "$st" = suspended ] && say PASS "D: GPU suspended" || { say FAIL "D: GPU not suspended ($st)"; return; }
 	reset_logs
-	timeout 300 "$VKFWTEST" -q xfer > $OUT/stage-d.txt 2>&1
+	timeout 300 "$TESTGPUFWVULKAN" -q xfer > $OUT/stage-d.txt 2>&1
 	local rc=$?
 	[ $rc -eq 0 ] && [ "$(kicks 'Kick 3D TQ')" -ge 1 ] && clean \
-		&& say PASS "D: vkfwtest xfer after warm boot" || say FAIL "D: vkfwtest xfer after warm boot (rc=$rc)"
+		&& say PASS "D: testGpuFwVulkan xfer after warm boot" || say FAIL "D: testGpuFwVulkan xfer after warm boot (rc=$rc)"
 }
 
 # E: the lockup itself is expected (HWR lines in the trace); only the harness's
 # verdict counts: device lost for the guilty device, then clean renders.
 stage_E() {
-	[ -x "$VKFWTEST" ] || { say FAIL "E: $VKFWTEST not found"; return; }
+	[ -x "$TESTGPUFWVULKAN" ] || { say FAIL "E: $TESTGPUFWVULKAN not found"; return; }
 	local t rc
 	for t in hwr-lockup hwr-fault; do
 		reset_logs
-		timeout 900 "$VKFWTEST" -j $t > $OUT/vkfwtest-$t.json 2> $OUT/vkfwtest-$t.txt
+		timeout 900 "$TESTGPUFWVULKAN" -j $t > $OUT/testGpuFwVulkan-$t.json 2> $OUT/testGpuFwVulkan-$t.txt
 		rc=$?
 		new_trace > $OUT/trace-$t.txt
-		[ $rc -eq 0 ] && say PASS "E: vkfwtest $t" ||
-			say FAIL "E: vkfwtest $t rc=$rc $(grep -o '"detail":"[^"]*"' $OUT/vkfwtest-$t.json | head -1)"
+		[ $rc -eq 0 ] && say PASS "E: testGpuFwVulkan $t" ||
+			say FAIL "E: testGpuFwVulkan $t rc=$rc $(grep -o '"detail":"[^"]*"' $OUT/testGpuFwVulkan-$t.json | head -1)"
 	done
 }
 
-# F: the rest of vkfwtest, with the same proofs as stage B (rc 0, no hard failure)
+# F: the rest of testGpuFwVulkan, with the same proofs as stage B (rc 0, no hard failure)
 stage_F() {
-	[ -x "$VKFWTEST" ] || { say FAIL "F: $VKFWTEST not found"; return; }
+	[ -x "$TESTGPUFWVULKAN" ] || { say FAIL "F: $TESTGPUFWVULKAN not found"; return; }
 	STAGE=F
 	local only=${F_ONLY:-texture zs-load msaa mrt sizes vertex indirect queries formats stress soak churn prio-3d prio-ta prio-cdm}
 	for sc in $only; do
-		run_vkfwtest $sc
+		run_testGpuFwVulkan $sc
 	done
 }
 

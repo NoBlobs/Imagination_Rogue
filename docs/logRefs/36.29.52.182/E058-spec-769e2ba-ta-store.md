@@ -62,7 +62,7 @@ sources from `769e2ba` (`scheduler.md`, answer to Q43).
 
 | Run | Result |
 |---|---|
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **30/30** |
 | `prio-3d`, `prio-ta`, `prio-cdm` | pass, no reset |
 

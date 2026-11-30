@@ -52,7 +52,7 @@ The recording was made on the clean-room firmware (`verificar` `steps-plan.md` 0
 | `rec-destroy` | PASS: contexts destroyed at 284 of 568, then 0/1648 pages bad |
 | `rec-sweep` | PASS: 34 interruptions, 0/1648 pages bad |
 | `null-tq` (FW 0001 check) | PASS |
-| `vkfwtest -k all` / `stress` | 48 pass / 2 skip, 20/20 |
+| `testGpuFwVulkan -k all` / `stress` | 48 pass / 2 skip, 20/20 |
 
 No `Job timeout` and no kernel warning. The 13 context resets come from the tests' own
 faulting jobs.

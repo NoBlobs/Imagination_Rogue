@@ -53,7 +53,7 @@ The build has no warnings; `check-trace-args` and `fw-preflight` pass. Firmware 
 |---|---|
 | `bigpb` | pass |
 | `bigpb-layers` | pass: 140 free-list grows and no partial render, so the new path did not run |
-| `vkfwtest -k all` | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` | **48 pass / 0 fail / 2 skip** |
 | `stress` | **50/50**, no reset |
 
 **Conclusion.** The protocol is in place and causes no regression, but **it is not tested**:

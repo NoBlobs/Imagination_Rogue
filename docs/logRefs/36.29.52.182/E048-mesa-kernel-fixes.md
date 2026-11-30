@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Copyright (C) 2026 Thalles Campagnani -->
 
-# E048 — Mesa and kernel fixes for the vkfwtest battery
+# E048 — Mesa and kernel fixes for the testGpuFwVulkan battery
 
 **Goal.** Fix the bugs in Mesa (`NoBlobs/mesa`, branch `pvr-bxe-2-32`) and in the kernel driver
-(`NoBlobs/linux`, branch `IMG-BXE-2-32`) so that every vkfwtest test passes with our firmware.
+(`NoBlobs/linux`, branch `IMG-BXE-2-32`) so that every testGpuFwVulkan test passes with our firmware.
 
 **Board.**
 - BPI-F3, Arch Linux RISC-V, kernel `7.4.0-rc1-img`, our firmware v1.1.
@@ -47,7 +47,7 @@ The changes:
   `CmdPipelineBarrier2`. Dependencies from outside run before the render pass begins; those to
   outside run after it ends, once the render-pass state is cleared.
 
-**Result:** all 8 `second-*` tests pass, without vkfwtest's read-back barrier.
+**Result:** all 8 `second-*` tests pass, without testGpuFwVulkan's read-back barrier.
 
 ## Mesa 2: layered `LOAD` without the background layer id
 

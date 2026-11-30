@@ -56,7 +56,7 @@ The build has no warnings; `check-trace-args` and `fw-preflight` pass. Firmware
 |---|---|
 | Old firmware (`88231630…`), fresh boot | `null-tq` **FAIL** (122 s), `Holding Scheduling on DM 2` with no completion, then `Job timeout` |
 | Fixed firmware, fresh boot, 2 runs | `null-cdm` PASS, `null-tq` **PASS** (61 s; the two 30 s lockups are the test), rc 0. No freed free list requested, no `Job timeout`, no kernel warning |
-| `vkfwtest -k all` afterwards | **48 pass / 0 fail / 2 skip** |
+| `testGpuFwVulkan -k all` afterwards | **48 pass / 0 fail / 2 skip** |
 | `stress` | **20/20** |
 
 A first rerun without a reboot (driver unloaded while hung) logged a kernel

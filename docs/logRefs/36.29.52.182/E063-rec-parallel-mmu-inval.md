@@ -36,7 +36,7 @@ A/B builds, 25 runs each:
 | Reprogram `CAT_BASE` and invalidate the MMU at every activation | 10/25 |
 | `--serialize` (the tool waits for each submission) | 11/25 |
 
-None changes the rate. With Mesa, 4 `vkfwtest` processes running the same kind of work
+None changes the rate. With Mesa, 4 `testGpuFwVulkan` processes running the same kind of work
 (`multiframe pre-cdm xfer sync`, 25 repeats each) pass **400/400**.
 
 **Conclusion:** the GPU runs the work in the right address space, and the firmware's
