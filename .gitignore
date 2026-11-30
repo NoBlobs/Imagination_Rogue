@@ -18,12 +18,19 @@
 __pycache__/
 *.pyc
 
-# Editors / OS
+# Editors / Agents / OS
 *~
 *.swp
 .vscode/
 .idea/
 .DS_Store
+.cursor/
+.opencode/
+.kimi/
+.deepseek/
+.claude/
+.codex/
+
 
 # Workstation-specific bench notes
 /local.md
