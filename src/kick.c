@@ -94,7 +94,7 @@ uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
 			slot = 1;
 		bif_pc[slot] = pc;
 		slc_flush_inval();      /* page tables may sit stale in the SLC (E015) */
-		cr_write64(CR_BIF_CAT_BASE0 + 8 * slot, pc);
+		bvnc_bif_cat_base(slot, pc);
 		bif_inval(0xF);         /* and wait: the kick must not use stale entries (E063) */
 		newpc = true;
 	}
@@ -119,7 +119,6 @@ uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
  */
 void bif_set_index(uint32_t dm, uint32_t slot)
 {
-	uint32_t lo = cr_read32(CR_BIF_CAT_BASE_INDEX);
 	uint32_t shift;
 
 	switch (dm) {
@@ -129,8 +128,7 @@ void bif_set_index(uint32_t dm, uint32_t slot)
 	case DM_TDM:  shift = 19; break;
 	default: return;
 	}
-	lo = (lo & ~(7u << shift)) | (slot << shift);
-	cr_write32(CR_BIF_CAT_BASE_INDEX, lo);
+	bvnc_bif_cat_index(dm, shift, slot);
 }
 
 /**
@@ -155,7 +153,7 @@ void bif_rebuild(void)
 {
 	for (uint32_t s = 1; s < BIF_SLOTS; s++)
 		if (bif_pc[s] != ~0ull)
-			cr_write64(CR_BIF_CAT_BASE0 + 8 * s, bif_pc[s]);
+			bvnc_bif_cat_base(s, bif_pc[s]);
 	bif_inval(0xF);
 }
 
@@ -534,9 +532,10 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	/*
 	 * PBE state = destination surface (spec answer to Q12): two banks,
 	 * WORD0 of render target n -> 0x1510 + 8n, WORD1 -> 0x1550 + 8n, taken
-	 * from consecutive pairs pbe_wordx_mrty[2n], [2n+1].
+	 * from consecutive pairs pbe_wordx_mrty[2n], [2n+1]. Only targets 0-2
+	 * (six of the nine entries), whatever the number in use.
 	 */
-	for (uint32_t n = 0; n < 4; n++) {
+	for (uint32_t n = 0; n < 3; n++) {
 		bcast_write64(CR_PBE_WORDS + 8 * n, r->pbe_wordx_mrty[2 * n]);
 		bcast_write64(CR_PBE_WORDS + 0x40 + 8 * n, r->pbe_wordx_mrty[2 * n + 1]);
 	}

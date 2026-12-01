@@ -438,15 +438,28 @@ static void frag_pm_load(fwaddr_t hwrt_fw, const uint8_t *hwrt)
 /**
  * Load PM context 1 for a partial render (Q16m answer).
  *
- * Context 1 takes the geometry's *current* catalogues and list stack
- * pointers from the live registers; the free lists are shared, not reloaded.
- * Then ``PM_PARTIAL_RENDER_ENABLE`` is set.
+ * The two PM contexts must share the geometry's free lists during the
+ * partial render (``kick-geometry-ta.md`` Q16m item 3: "the two contexts
+ * share the global freelist here"), so the pages it frees go back to the
+ * list the geometry allocates from. Context 1 may still hold another
+ * HWRTData's lists (``CONTEXT_PB_BASE`` = 3 at the geometry load): the
+ * geometry's live lists are then stored and loaded into context 1, and
+ * ``CONTEXT_PB_BASE`` becomes 0, as for a fragment load. Without it context 1
+ * runs on a free-list bank that was never loaded and faults at address 0.
+ *
+ * Context 1 then takes the geometry's *current* catalogues and list stack
+ * pointers from the live registers, and ``PM_PARTIAL_RENDER_ENABLE`` is set.
  *
  * Args:
+ *     hwrt_fw: Firmware address of the HWRTData.
  *     hwrt: The HWRTData.
  */
-static void frag_pm_load_pr(const uint8_t *hwrt)
+static void frag_pm_load_pr(fwaddr_t hwrt_fw, const uint8_t *hwrt)
 {
+	if (!pm_sync_load_freelists(PM_CTX_FRAG, hwrt_fw, hwrt))
+		TRACE(SFID_DBG_4, 0xE0410B61u, 0u, 0u);
+	for (uint32_t i = 0; i < 2; i++)
+		pm_slots[PM_CTX_FRAG].fl[i] = rd32(hwrt, HWRT_FREELISTS + 4 * i);
 	pm_select(PM_CTX_FRAG);
 	pm_mmu_inval();
 	pm_load_lists(PM_CTX_FRAG, rd64(hwrt, HWRT_PM_MLIST_DEV_ADDR),
@@ -511,7 +524,7 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_FRAG);
 	bif_set_index(DM_FRAG, slot);
 	if (partial)
-		frag_pm_load_pr(hwrt);
+		frag_pm_load_pr(hwrt_fw, hwrt);
 	else
 		frag_pm_load(hwrt_fw, hwrt);
 	bcast_write32(CR_PM_0388, 1);

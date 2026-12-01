@@ -684,3 +684,25 @@ void bvnc_frag_end_sync(uint32_t ev)
 void bvnc_geom_first_kick_pm(void)
 {
 }
+
+/* data-masters.md §3 step 3: the bank is written through BCAST. */
+void bvnc_bif_cat_base(uint32_t slot, uint64_t pc)
+{
+	bcast_write64(CR_BIF_CAT_BASE0 + 8 * slot, pc);
+}
+
+/*
+ * data-masters.md §2: BIF_CAT_BASE_INDEX is replicated per core; GEOM is
+ * written on the active core (core 0), FRAG and CDM on every core.
+ */
+void bvnc_bif_cat_index(uint32_t dm, uint32_t shift, uint32_t slot)
+{
+	uint32_t n = dm == DM_GEOM ? 1 : num_cores();
+
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t off = i * CR_CORE_BANK_STRIDE + CR_BIF_CAT_BASE_INDEX;
+		uint32_t lo = cr_read32(off);
+
+		cr_write32(off, (lo & ~(7u << shift)) | (slot << shift));
+	}
+}

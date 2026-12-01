@@ -364,3 +364,17 @@ void bvnc_geom_first_kick_pm(void)
 	if (!cr_poll32(CR_TA_CACHE_INIT_FIRST, 1, 0, 10000))
 		TRACE(SFID_DBG_2, 0xE0430258u);
 }
+
+/* Single core: the unicast bank is the only one. */
+void bvnc_bif_cat_base(uint32_t slot, uint64_t pc)
+{
+	cr_write64(CR_BIF_CAT_BASE0 + 8 * slot, pc);
+}
+
+void bvnc_bif_cat_index(uint32_t dm, uint32_t shift, uint32_t slot)
+{
+	uint32_t lo = cr_read32(CR_BIF_CAT_BASE_INDEX);
+
+	(void)dm;
+	cr_write32(CR_BIF_CAT_BASE_INDEX, (lo & ~(7u << shift)) | (slot << shift));
+}

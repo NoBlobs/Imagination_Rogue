@@ -119,3 +119,23 @@ void bvnc_frag_end_sync(uint32_t ev);
 
 /** PM steps of the first geometry kick of an HWRTData. */
 void bvnc_geom_first_kick_pm(void);
+
+/**
+ * Write a BIF page-catalogue bank (``BIF_CAT_BASEn``) on every core that uses it.
+ *
+ * Args:
+ *     slot: The bank, 1..7.
+ *     pc: The page catalogue's physical address.
+ */
+void bvnc_bif_cat_base(uint32_t slot, uint64_t pc);
+
+/**
+ * Read-modify-write a field of ``BIF_CAT_BASE_INDEX`` (low word) on the cores
+ * the data master runs on.
+ *
+ * Args:
+ *     dm: The data master.
+ *     shift: The field's first bit (3-bit field).
+ *     slot: The bank, 1..7.
+ */
+void bvnc_bif_cat_index(uint32_t dm, uint32_t shift, uint32_t slot);
