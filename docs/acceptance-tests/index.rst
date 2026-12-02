@@ -32,8 +32,8 @@ points at a different place:
      - The Khronos Vulkan conformance suite, run the way Mesa's CI runs it
 
 All of them run on the board with the clean-room firmware only. The host stack
-is the kernel built from ``patchs-linux/`` and Mesa built from
-``patchs-mesa/`` (see :doc:`/firmware/build-and-toolchain`).
+is the kernel built from ``patchs/linux/`` and Mesa built from
+``patchs/mesa/`` (see :doc:`/firmware/build-and-toolchain`).
 
 .. toctree::
    :maxdepth: 1

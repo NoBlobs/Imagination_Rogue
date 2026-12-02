@@ -1,0 +1,9 @@
+component: 04-sdhci-drv
+wiki_version: v1
+latest_version: v1
+wiki_status: Review
+tree_status: not in v7.4-rc4 (lore raw 404; restored from b4 session mbox)
+subject: [PATCH 0/7] mmc: spacemit: improve clock and tuning logic
+link: https://patch.msgid.link/20260902-07-k3-sdhci-fix-v1-1-b15c5d0f64fd@kernel.org
+patches: 7
+patches_dir: 20260902_long_wan_mmc_sdhci_of_k1_no_pinctrl_state_switching.patches

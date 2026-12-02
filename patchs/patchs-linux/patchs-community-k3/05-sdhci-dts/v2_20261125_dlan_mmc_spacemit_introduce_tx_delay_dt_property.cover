@@ -1,0 +1,38 @@
+Subject: [PATCH v2 0/2] mmc: spacemit: Introduce tx delay DT property
+From: Yixun Lan <dlan@kernel.org>
+Date: Wed, 25 Nov 2026 23:04:36 +0000
+Message-Id: <20261125-07-k3-sdhci-dts-v2-0-a069659ba025@kernel.org>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+In this series, we try to introduce a tx delay property for SpacemiT
+SDHCI driver, which used to configure the step count of TX delay line,
+it is needed due to varous hardware layout has different tuning settings.
+
+Signed-off-by: Yixun Lan <dlan@kernel.org>
+---
+Changes in v2:
+- drop the idea of introducing a vendor clock-frequency property
+- use type of uint8 for tx delay property, and adjust code accordingly
+- collect ACK tag
+- Link to v1: https://patch.msgid.link/20260902-07-k3-sdhci-dts-v1-0-4e7909cf4233@kernel.org
+
+---
+Long Wan (2):
+      dt-bindings: mmc: spacemit,sdhci: Add tx delay property
+      mmc: sdhci-of-k1: Add TX tuning parameter
+
+ .../devicetree/bindings/mmc/spacemit,sdhci.yaml     |  9 +++++++++
+ drivers/mmc/host/sdhci-of-k1.c                      | 21 +++++++++++++++++++--
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+---
+base-commit: 6628e7d4c6b25c8d18f1345e3a20d21829aae7e4
+change-id: 20260901-07-k3-sdhci-dts-579b17b1e205
+
+Best regards,
+--  
+Yixun Lan <dlan@kernel.org>
+
+
+

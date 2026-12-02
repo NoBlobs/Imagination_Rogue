@@ -1,0 +1,10 @@
+component: 01-power-domain
+wiki_version: v5
+latest_version: v5
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v5 0/2] PM: spacemit: Add power domain support
+link: https://patch.msgid.link/20261118-04-k3-pm-support-v5-0-42394acdf3e3@kernel.org
+patches: 2
+patches_dir: v5_20261118_dlan_pm_spacemit_add_power_domain_support.patches
+note: needs 00-clk-pm-aux

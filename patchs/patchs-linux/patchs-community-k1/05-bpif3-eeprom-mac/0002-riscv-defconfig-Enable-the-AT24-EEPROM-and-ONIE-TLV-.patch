@@ -1,0 +1,36 @@
+From b41e95f868af710b67202e1c64e3f790b1bd935e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 16:08:23 -0300
+Subject: [PATCH 2/2] riscv: defconfig: Enable the AT24 EEPROM and ONIE TLV
+ layout
+
+SpacemiT K1 boards (BPI-F3, OrangePi RV2, OrangePi R2S, BPI-CM6) keep
+their Ethernet MAC addresses in an ONIE TLV area of an I2C EEPROM, and
+their device trees take the MAC from there. Without the AT24 driver and
+the ONIE TLV NVMEM layout the Ethernet ports fall back to random
+addresses.
+
+Build both in, so the MAC address is available when the Ethernet
+driver probes.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/configs/defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/riscv/configs/defconfig b/arch/riscv/configs/defconfig
+index 7ff480948924..897d3654a7a7 100644
+--- a/arch/riscv/configs/defconfig
++++ b/arch/riscv/configs/defconfig
+@@ -280,6 +280,8 @@ CONFIG_PHY_STARFIVE_JH7110_DPHY_RX=m
+ CONFIG_PHY_STARFIVE_JH7110_PCIE=m
+ CONFIG_PHY_STARFIVE_JH7110_USB=m
+ CONFIG_LIBNVDIMM=y
++CONFIG_NVMEM_LAYOUT_ONIE_TLV=y
++CONFIG_EEPROM_AT24=y
+ CONFIG_NVMEM_SUNXI_SID=y
+ CONFIG_EXT4_FS=y
+ CONFIG_EXT4_FS_POSIX_ACL=y
+-- 
+2.56.1
+

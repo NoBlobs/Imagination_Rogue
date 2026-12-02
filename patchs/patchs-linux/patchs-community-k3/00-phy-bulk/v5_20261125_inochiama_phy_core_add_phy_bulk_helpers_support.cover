@@ -1,0 +1,123 @@
+Subject: [PATCH v5 0/8] phy: core: Add phy bulk helpers support
+From: Inochi Amaoto <inochiama@gmail.com>
+Date: Wed, 25 Nov 2026 12:36:31 +0800
+Message-Id: <20261125043639.249525-1-inochiama@gmail.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+As discussed in [1], some drivers may do not care the difference between
+phys. Instead, they only need to treat them as a group and operate them
+together. This means a bulk operation is needed.
+
+Add some bulk helper functions for phy core by referencing the design of
+clock/reset subsystem. This can relieve the driver owners' life who needs
+to handle many phys, as well as each phy error reporting.
+
+The example consumer driver is at [2], with the following function used:
+- phy_bulk_init
+- phy_bulk_exit
+- phy_bulk_power_on
+- phy_bulk_power_off
+- devm_of_phy_bulk_get_all
+The devm_phy_bulk_get_all() is also added as a simple wrapper of
+devm_of_phy_bulk_get_all().
+
+This patch set also includes another two porting for cadence PCIe driver,
+and the the IMX SATA driver, as I have the document of these two device
+so I can verify the PHY timing requirement.
+
+Note:
+1. The patch still uses -EOPNOTSUPP for dummy blob. Instead, I send
+   a new patch [3] for fixing the left function.
+2. libahci_platform.c is not ported, as its getter require additional
+   check on the DT so it can no be handled by a simple bulk get.
+
+[1] https://lore.kernel.org/linux-pci/ak9KzNFF26B0Kttz@ashevche-desk.local/
+[2] https://lore.kernel.org/linux-pci/20261125041523.242588-1-inochiama@gmail.com/
+[3] https://lore.kernel.org/linux-phy/20260929084739.467082-1-inochiama@gmail.com/
+
+Changed from v4:
+- https://lore.kernel.org/linux-phy/20260923023304.78428-1-inochiama@gmail.com/
+1. rebased to v7.4-rc1
+2. Apply Andy's tag to patch 1, 2.
+patch 3:
+1. Add this patch as Andy's request for simpler bulk api handling.
+patch 4:
+1. Add reversed recovery operation in phy bulk operator APIs like the
+   reset subsystem.
+2. Use int instead unsigned int to simplifiy the error check.
+3. Fix wrong error handling in phy_bulk_get()
+4. Fix document of the existed bulk API.
+patch 5:
+1. Remove unnecessary num_phys and device node check in the bulk getter
+   API. Now it expects user will give a valid input.
+2. Add devm_phy_bulk_get() and related helper function
+3. Add devm_phy_bulk_put_all() for future porting
+4. Make all dummy handler follows the same semantics in other subsystem.
+patch 6:
+1. Add missing doc of the all function
+patch 7,8:
+1. Add these two patches as an example for phy bulk API.
+
+Changed from v3:
+- https://lore.kernel.org/linux-phy/20260923023304.78428-1-inochiama@gmail.com/
+patch 5:
+1. Fix spell error in the document.
+
+Changed from v2:
+- https://lore.kernel.org/linux-phy/20260904083709.425893-1-inochiama@gmail.com/
+patch 1:
+1. Add Andy's tag
+2. Update comment for phy_add_device_link
+patch 2:
+1. Add Andy's tag
+2. Update comment for changed function
+patch 3:
+1. Remove all unused function and make the dependency as static things.
+2. Update comments for struct phy_bulk_data and left functions
+patch 4:
+1. Remove all unused function and make the dependency as static things.
+patch 5:
+1. Add phy document for these newly added apis.
+
+Changed from v1:
+- https://lore.kernel.org/linux-phy/20260831025319.94886-1-inochiama@gmail.com/
+patch 1:
+1. Update document.
+patch 2:
+1. Fix document format.
+2. Fix several document description.
+patch 3:
+1. Split into two patches: one for non devm helpers, one for devm helpers.
+2. All the bulk helper now use unsigned int for counts.
+3. Fix multiple the while loop statement.
+4. Rename of_phy_get_parent_count() to of_phy_get_count().
+5. Fix some 80 line function problems.
+6. Use PTR_ERR_OR_ZERO() to simplify the error handle.
+7. Fix zero value in the document
+8. Use two separate release function for devm helpers.
+
+Inochi Amaoto (8):
+  phy: core: Add common helper to add phy phandle device link
+  phy: core: Add common helper for get phy phandle by index
+  phy: core: Make phy_put() ignore NULL and error pointers
+  phy: core: Add phy bulk data helper functions
+  phy: core: Add managed phy bulk data helper functions
+  doc: phy: Document some bulk helper functions
+  PCI: cadence: Use phy bulk data api to simplifiy the logic
+  ata: ahci_imx: Use bulk PHY APIs for calibration PHYs
+
+ Documentation/driver-api/phy/phy.rst          |  40 ++
+ drivers/ata/ahci_imx.c                        |  57 +-
+ drivers/pci/controller/cadence/pcie-cadence.c |  62 +-
+ drivers/pci/controller/cadence/pcie-cadence.h |   2 +-
+ drivers/phy/phy-core.c                        | 546 ++++++++++++++++--
+ include/linux/phy/phy.h                       |  69 +++
+ 6 files changed, 648 insertions(+), 128 deletions(-)
+
+--
+2.56.1
+
+
+

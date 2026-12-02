@@ -1,0 +1,80 @@
+=== K3 SoC ===
+
+{| class="wikitable" style="margin:auto" 
+!colspan="7" | Spacemit K3 SoC
+|-
+! Component !! Submitted !! Status !! Link !! Accept !! Owner !! Comments
+|-
+!colspan="7" | Phase one
+|-
+| Basic DT || 12/16,2025 || '''Merged''' || [https://lore.kernel.org/all/20260115-k3-basic-dt-v5-0-6990ac9f4308@riscstar.com v5, 01/15,2026] || [https://github.com/torvalds/linux/commit/56f37e391a626f964615ee5939710eff212b621f v7.0] || guodong ||
+|-
+| Pinctrl || 12/20,2025 || '''Merged''' || [https://lore.kernel.org/all/20260102-02-k3-pinctrl-v3-0-30aa104e2847@gentoo.org v3, 01/02,2026] || [https://github.com/torvalds/linux/commit/7412311c4655497b6ab6dd7b802f9390f0f57dc7 v7.0] || dlan ||
+|-
+| GPIO || 12/29,2025 || '''Merged'''  || [https://lore.kernel.org/spacemit/20260106-02-k3-gpio-v3-0-4800c214810b@gentoo.org v3, 01/06,2026] || [https://github.com/torvalds/linux/commit/da64eb51595bc6073b2fb69c2a3859bba93ed75a v7.0] || dlan ||
+|-
+| Clock || 12/11,2025 || '''Merged'''  || [https://lore.kernel.org/all/20260108-k3-clk-v5-0-42a11b74ad58@gentoo.org/ v5, 01/08,2026] || [https://github.com/torvalds/linux/commit/e371a77255b837f5d64c9d2520f87e41ea5350b9 v7.0] || dlan ||
+|-
+| Reset || 12/29,2025 || '''Merged''' || [https://lore.kernel.org/all/20260120-k3-reset-v3-0-effe87f4bdbe@riscstar.com v3, 01/20,2026] || [https://github.com/torvalds/linux/commit/938ce3b16582657e67f3bd8a7efa59089c467c90 v7.0] || guodong ||
+|-
+| Power Domain || 09/18,2026 || Review || [https://lore.kernel.org/spacemit/20261108-04-k3-pm-support-v3-0-b9dc0857039b@kernel.org/ v3, 11/08,2026] || N/A || dlan ||
+|-
+| I2C || 03/25,2026 || '''Merged''' || [https://lore.kernel.org/all/20260327-02-k3-i2c-v2-1-2119c0918868@kernel.org/ v2, 03/27,2026] || [https://github.com/torvalds/linux/commit/4f1e5c967231fefcd04290396724d519961ecffb v7.1] || dlan ||
+|-
+| PWM || 05/09,2026 || '''Merged''' || [https://lore.kernel.org/all/20260428-03-k3-pwm-drv-v2-0-a532bbe45556@kernel.org/ v2, 04/28,2026] || v7.2 || dlan ||
+|-
+| Timer || 11/03,2026 || Review || [https://lore.kernel.org/spacemit/20261103-spacemit-soc-timer-v1-0-36722421db6e@linux.spacemit.com/ v1, 11/03,2026] || N/A || Troy ||
+|-
+| UART || 12/16,2025 || '''Merged''' || [https://lore.kernel.org/all/20251222-k3-basic-dt-v2-5-3af3f3cd0f8a@riscstar.com/ v2, 12/22,2025] || [https://github.com/torvalds/linux/commit/b5024e804ee06330486caf3087e1b0d91e3797a5 v7.0] || guodong ||
+|-
+| SPI || 07/17,2026 || '''Merged'''|| [https://lore.kernel.org/spacemit/20260717-k3-com260-spi-v7-2-rc2-b4-preview-20260716-v1-0-969a1b0f783f@gmail.com/T/#m801bad61ad832524f5bc05946852381a641a57a1 v1, 07/17,2026] || v7.2 || Zhenyu He ||
+|-
+| QSPI || 05/19,2026 || '''Merged''' || [https://lore.kernel.org/all/177939697296.58022.13134350906146797210.b4-ty@b4/ v2, 05/21,2026] || v7.2 || He Zhengyu ||
+|-
+| RTC(p1) || 06/21,2025 || '''Merged''' || [https://lore.kernel.org/all/20250825172057.163883-5-elder@riscstar.com/ v13, 08/25,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/rtc/rtc-spacemit-p1.c?h=linux-6.18.y&id=a6de182daa2b1a627d88a594526a0db4ac1e396e v6.18] || Alex || No wakeup source supported
+|-
+| DMA || 03/17,2026 || '''Merged''' || [https://lore.kernel.org/all/20260518-k3-pdma-v6-0-67fdf319a8f8@linux.spacemit.com/ v6, 05/18,2026] || v7.2 || Troy Mitchell ||
+|-
+|| eFuse (NVMEM) || 11/22,2026 || Review || [https://lore.kernel.org/linux-riscv/20261122173810.2409146-3-duge1256@gmail.com/ v3, 11/22,2026] || N/A || Jiayu Du || Provides calibration data for thermal
+|-
+!colspan="7" | Phase two
+|-
+| PMIC(p1) || 01/22,2026 || '''Merged''' || [https://lore.kernel.org/all/20260206-spacemit-p1-v4-0-8f695d93811e@riscstar.com/ v4, 02/06,2026] || [https://github.com/torvalds/linux/commit/fbb4c52ccdcb4a612d2b7f800aa57090eeee16d7 v7.1] || guodong || bug fix
+|-
+| SDHCI(eMMC) || 01/21,2026 || '''Merged''' || [https://lore.kernel.org/all/20260122-07-k3-mmc-v2-0-3c3ffef25e94@kernel.org/ v2, 01/22,2026] || [https://github.com/torvalds/linux/commit/1e9f43a1dbefd3de45b97545e5773d2b52dc7f02 v7.1] || dlan ||
+|-
+| SDHCI(SD) || 06/10,2026 || '''Merged''' ||  [https://lore.kernel.org/all/20260610-07-k3-enable-sd-v1-1-196ae29bd091@kernel.org v1, 06/10,2026] ||  [https://git.kernel.org/pub/scm/linux/kernel/git/spacemit/linux.git/commit/?id=055044260e7a603ff587537651e12c8fbfbed851 v7.3] || dlan ||
+|-
+| SDHCI(SDIO) || 09/02,2026 || Review ||  [https://lore.kernel.org/all/20260902-07-k3-sdhci-fix-v1-0-b15c5d0f64fd@kernel.org v1, 09/02,2026] || N/A || dlan ||
+|-
+|  - || 09/02,2026 || Review ||  [https://lore.kernel.org/all/20260902-07-k3-sdhci-dts-v1-0-4e7909cf4233@kernel.org v1, 09/02,2026] || N/A || dlan ||
+|-
+| GMAC(eth) || 01/20,2026 || '''Merged''' || [https://lore.kernel.org/all/20260316010041.164360-1-inochiama@gmail.com v10, 03/16,2026] ||[https://github.com/torvalds/linux/commit/30f0ba420ed3fb9a16d55523ae3c1b43a6f00e22 v7.1] || inochi ||
+|-
+| USB2.0 || 02/12,2026 || '''Merged''' || [https://lore.kernel.org/all/20260305-11-k3-usb2-phy-v4-0-15554fb933bc@kernel.org/ v4, 03/05,2026] || v7.2 || dlan ||
+|-
+| USB3.0/PCIe DTS || 07/09,2026 || '''Merged''' || [https://lore.kernel.org/spacemit/20260709040415.977784-1-inochiama@gmail.com v1, 07/09,2026] || v7.2 || inochi ||
+|-
+| PCIe || 05/02,2026 || Review || [https://lore.kernel.org/spacemit/20260929083755.458238-1-inochiama@gmail.com/ v7, 09/29,2026] || N/A || inochi ||
+|-
+| PCIe-Phy || 04/30,2026 || '''Merged''' || [https://lore.kernel.org/spacemit/20260703021024.495433-1-inochiama@gmail.com/ v2, 07/03,2026] || v7.3 || inochi ||
+|-
+| Thermal || m/d || N/A || x || N/A || - ||
+|-
+| Cpufreq || m/d || N/A || x || N/A || - ||
+|-
+| UFS storage || 11/16,2026 || Review || [https://lore.kernel.org/spacemit/20261116-08-k3-ufs-support-v8-0-e3b256972dd4@kernel.org/ v8, 11/16,2026] || N/A || dlan ||
+|-
+!colspan="7" | Phase three
+|-
+| Audio || 04/29,2026 || '''Merged''' || [https://lore.kernel.org/all/20260522-k3-i2s-v3-0-08e3eb811d93@linux.spacemit.com/ v1, 05/22,2026] || v7.2 || Troy Mitchell ||
+|-
+| Display || 11/21,2026 || Review || [https://lore.kernel.org/spacemit/20261121-k3-display-v3-0-ec419e8e96b8@gmail.com/ v3, 11/21,2026] || N/A || Cody Kang ||
+|-
+| GPU || 07/26,2026 || Review || [https://lore.kernel.org/spacemit/20260728010513.1627950-1-liangbaihui@linux.spacemit.com/ v3, 07/28,2026] || N/A || Baihui Liang ||
+|-
+| VPU || m/d || N/A || x || N/A || - ||
+|-
+| G2D || m/d || N/A || x || N/A || - ||
+|}
+

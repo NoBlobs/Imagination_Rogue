@@ -1,0 +1,36 @@
+From: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Subject: MAINTAINERS: Add entry for SpacemiT timer
+Date: Wed, 25 Nov 2026 01:38:24 +0000
+
+Add a maintainer entry for the SpacemiT K1/K3 timer binding and
+clocksource driver.
+
+Signed-off-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Tested-by: Frédéric Mahé <frederic.mahe@cirad.fr> # BPI-F3
+Reviewed-by: Iker Pedrosa <ikerpedrosam@gmail.com>
+Reviewed-by: Anand Moon <linux.amoon@gmail.com>
+Tested-by: Anand Moon <linux.amoon@gmail.com>
+---
+ MAINTAINERS | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 93abbb315065..e607e9cb07a0 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -26372,6 +26372,12 @@ S:	Maintained
+ F:	drivers/reset/spacemit/
+ F:	include/dt-bindings/reset/spacemit,k3-resets.h
+ 
++SPACEMIT TIMER DRIVER
++M:	Troy Mitchell <troy.mitchell@linux.spacemit.com>
++S:	Maintained
++F:	Documentation/devicetree/bindings/timer/spacemit,k1-timer.yaml
++F:	drivers/clocksource/timer-spacemit.c
++
+ SPANISH DOCUMENTATION
+ M:	Carlos Bilbao <carlos.bilbao@kernel.org>
+ R:	Avadhut Naik <avadhut.naik@amd.com>
+
+-- 
+2.56.0

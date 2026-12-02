@@ -1,0 +1,28 @@
+From ae0f2687ec2b4833a5734ef473263c144bce21ad Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 13:27:25 -0300
+Subject: [PATCH 2/2] riscv: dts: spacemit: k3-pico-itx: Enable GPU
+
+Enable the BXM-4-64 GPU on the K3 Pico-ITX. It needs nothing from the
+board beyond the SoC clock, reset and power domain.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k3-pico-itx.dts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k3-pico-itx.dts b/arch/riscv/boot/dts/spacemit/k3-pico-itx.dts
+index dda420900aa2..92bed2b35538 100644
+--- a/arch/riscv/boot/dts/spacemit/k3-pico-itx.dts
++++ b/arch/riscv/boot/dts/spacemit/k3-pico-itx.dts
+@@ -259,6 +259,10 @@ phy0: ethernet-phy@1 {
+ 	};
+ };
+ 
++&gpu {
++	status = "okay";
++};
++
+ &qspi_cfg {
+ 	qspi-pins {
+ 		power-source = <1800>;

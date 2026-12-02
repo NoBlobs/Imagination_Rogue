@@ -1,0 +1,9 @@
+component: 07-ufs
+wiki_version: v8
+latest_version: v9
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v9 0/2] Add UFS Host driver support for SpacemiT K3 SoC
+link: https://patch.msgid.link/20261128-08-k3-ufs-support-v9-0-d27deb096d1e@kernel.org
+patches: 2
+patches_dir: v9_20261128_dlan_add_ufs_host_driver_support_for_spacemit_k3_soc.patches

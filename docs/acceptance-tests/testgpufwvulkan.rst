@@ -34,10 +34,10 @@ Setup:
        ``powervr/rogue_36.29.52.182_v1.fw``; the kernel logs
        ``FW version v1.1 (build 1 OS)``
    * - Kernel
-     - ``7.4.0-rc4-00014-g1aec6762d79e`` (``patchs-linux``),
+     - ``7.4.0-rc4-00014-g1aec6762d79e`` (``patchs/linux``),
        ``Initialized powervr 1.1.0``
    * - Mesa
-     - main ``ad9b5de2dbe7`` with ``patchs-mesa`` 01 and 02, built on the board
+     - main ``ad9b5de2dbe7`` with ``patchs/mesa`` 01 and 02, built on the board
        into ``~/mesa-dev``
    * - testGpuFwVulkan
      - 0.2 (``a7fc168``)
@@ -159,11 +159,11 @@ Setup:
        ``powervr/rogue_36.56.104.183_v1.fw``; the kernel logs
        ``FW version v1.1 (build 1 OS)``
    * - Kernel
-     - ``7.4.0-rc4-00021-g39f8ac690b24`` (``patchs-linux``), ``powervr`` loaded with
+     - ``7.4.0-rc4-00021-g39f8ac690b24`` (``patchs/linux``), ``powervr`` loaded with
        ``exp_hw_support=1``
    * - Mesa
      - cross-compiled on the PC: main ``ad9b5de2dbe7`` without patches, the same with
-       ``patchs-mesa`` 01 and 02, and main ``d6ad437c38f`` without and with the patches
+       ``patchs/mesa`` 01 and 02, and main ``d6ad437c38f`` without and with the patches
    * - testGpuFwVulkan
      - 0.3
 

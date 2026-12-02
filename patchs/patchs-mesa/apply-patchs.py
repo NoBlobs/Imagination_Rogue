@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Thalles Campagnani
+"""Apply the patches for the `pvr` Vulkan driver on top of Mesa main (d6ad437c38f).
+
+Same model as ../patchs-linux/apply-patchs.py. The patches live in NN-*
+folders inside the patchs-* groups next to this script, applied in
+alphabetical order (group, then folder):
+  patchs-bug-fix/01-subpass-external-deps     (VK_SUBPASS_EXTERNAL dependencies)
+  patchs-bug-fix/02-layered-load-clears       (deferred clears in a multi-layer LOAD)
+  patchs-bug-fix/03-rta-clear-vertex-program  (layered clears after pdsc, cb57b7ac78f)
+
+The numbered folders (NN-*) are fixes or features for upstream and are always
+applied. Experiments live in EXP-* folders (no number) and are applied only
+when asked for with --exp, after the numbered ones and in the order given.
+
+Mesa is changed only through patches in these folders, never by hand in the
+tree. Every run recreates the branch from the original base and applies each
+patch with `git am -3`, so the branch is always exactly the result of the
+patches.
+
+So that no work is lost, the script refuses to run if the tree has
+uncommitted changes, or if the branch already exists with a commit that
+matches no patch (compared by `git patch-id`): turn that commit into a patch
+in an NN-* folder first, or use --force to discard it.
+
+If a patch fails, `git am` is aborted and the branch keeps the patches that
+were already applied.
+
+Usage:
+  ./apply-patchs.py                       # tree ./mesa, branch pvr-bxe-2-32
+  ./apply-patchs.py --tree ~/mesa --branch my-branch
+  ./apply-patchs.py --dry-run             # only list what would be applied
+  ./apply-patchs.py --exp EXP-tq-trace    # numbered ones + this experiment
+  ./apply-patchs.py --exp all             # numbered ones + every EXP-*
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# Mesa main, "radv: workaround a SDMA issue with DCC and E5B9G9R9 on GFX10.3" (2026-12-01).
+BASE = "d6ad437c38f"
+
+# patchs-* groups next to the script, with NN-name folders (upstream) inside;
+# and EXP-name folders (experiments) next to the script.
+GROUP_RE = re.compile(r"^patchs-")
+FOLDER_RE = re.compile(r"^\d\d-")
+EXP_PREFIX = "EXP-"
+
+
+def git(tree, *args, check=True, capture=False):
+    """Run a git command in the tree and return the completed process."""
+    return subprocess.run(
+        ["git", "-C", str(tree), *args],
+        check=check,
+        text=True,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+    )
+
+
+def patches_in(folder):
+    """The patches of an NN-* folder, in the order they must be applied."""
+    loose = sorted(folder.glob("*.patch"))
+    if loose:
+        return loose
+    out = []
+    for quilt in sorted(folder.glob("*.patches")):
+        series = quilt / "series"
+        if not series.is_file():
+            sys.exit(f"error: {quilt} has no series file")
+        for line in series.read_text().splitlines():
+            name = line.split("#", 1)[0].strip()
+            if name:
+                patch = quilt / name
+                if not patch.is_file():
+                    sys.exit(f"error: {series} names {name}, which does not exist")
+                out.append(patch)
+    return out
+
+
+def exp_folders(names):
+    """The EXP-* folders asked for (\"all\" = every one, in alphabetical order)."""
+    avail = sorted(d for d in HERE.iterdir()
+                   if d.is_dir() and d.name.startswith(EXP_PREFIX))
+    if "all" in names:
+        return avail
+    out = []
+    for n in names:
+        d = HERE / n
+        if not (d.is_dir() and n.startswith(EXP_PREFIX)):
+            sys.exit(f"error: {n} is not an EXP-* folder in {HERE}")
+        out.append(d)
+    return out
+
+
+def collect_patches(exp=()):
+    """Return the list of patches in application order."""
+    groups = [g for g in sorted(HERE.iterdir()) if g.is_dir() and GROUP_RE.match(g.name)]
+    dirs = [d for g in groups for d in sorted(g.iterdir())
+            if d.is_dir() and FOLDER_RE.match(d.name)]
+    dirs += exp_folders(exp)
+    patches = []
+    for d in dirs:
+        found = patches_in(d)
+        if not found:
+            sys.exit(f"error: no .patch in {d}")
+        patches += found
+    if not patches:
+        sys.exit(f"error: no patchs-*/NN-* folder with patches in {HERE}")
+    return patches
+
+
+def patch_id(text):
+    """``git patch-id --stable`` of a diff (or None if there is no diff)."""
+    r = subprocess.run(["git", "patch-id", "--stable"], input=text, text=True,
+                       stdout=subprocess.PIPE, check=True)
+    return r.stdout.split()[0] if r.stdout.strip() else None
+
+
+def lost_commits(tree, base, branch, patches):
+    """The commits of base..branch that no patch reproduces."""
+    ids = {patch_id(p.read_text(errors="replace")) for p in patches}
+    out = []
+    revs = git(tree, "rev-list", "--reverse", f"{base}..refs/heads/{branch}",
+               capture=True).stdout.split()
+    for rev in revs:
+        diff = git(tree, "show", "--format=", rev, capture=True).stdout
+        if patch_id(diff) not in ids:
+            out.append(git(tree, "log", "-1", "--format=%h %s", rev,
+                           capture=True).stdout.strip())
+    return out
+
+
+def check_tree(tree, base, branch, patches, force):
+    """Check that the tree is a usable git repository."""
+    if git(tree, "rev-parse", "--git-dir", check=False, capture=True).returncode:
+        sys.exit(f"error: {tree} is not a git repository")
+
+    if git(tree, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}",
+           check=False, capture=True).returncode:
+        sys.exit(f"error: the base {base} does not exist in {tree} "
+                 f"(try: git -C {tree} fetch upstream)")
+
+    gitdir = Path(git(tree, "rev-parse", "--absolute-git-dir",
+                      capture=True).stdout.strip())
+    if (gitdir / "rebase-apply").exists():
+        sys.exit("error: a 'git am' is in progress; "
+                 f"run 'git -C {tree} am --abort' first")
+
+    dirty = git(tree, "status", "--porcelain", "--untracked-files=no",
+                capture=True).stdout.rstrip()
+    if dirty:
+        sys.exit(f"error: the tree {tree} has uncommitted changes:\n{dirty}")
+
+    exists = not git(tree, "rev-parse", "--verify", "--quiet",
+                     f"refs/heads/{branch}", check=False,
+                     capture=True).returncode
+    if exists and not force:
+        lost = lost_commits(tree, base, branch, patches)
+        if lost:
+            sys.exit(f"error: the branch {branch} has commits that are in no "
+                     "patch and would be lost:\n  " + "\n  ".join(lost) +
+                     "\nExport them to an NN-* or EXP-* folder (git format-patch) "
+                     "or use --force to discard them.")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Apply the pvr driver patches on top of Mesa main.")
+    ap.add_argument("--tree", type=Path, default=HERE / "mesa",
+                    help="Mesa tree (default: ./mesa next to the script)")
+    ap.add_argument("--base", default=BASE,
+                    help=f"base commit (default: {BASE})")
+    ap.add_argument("--branch", default="pvr-bxe-2-32",
+                    help="branch to (re)create (default: pvr-bxe-2-32)")
+    ap.add_argument("--force", action="store_true",
+                    help="recreate the branch even if it has commits that "
+                         "are in no patch (they are lost)")
+    ap.add_argument("--exp", action="append", default=[], metavar="EXP-name",
+                    help="also apply this EXP-* folder (repeatable; "
+                         "'all' = every one)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="only list the patches, without touching the tree")
+    args = ap.parse_args()
+
+    # Without this, with the output in a pipe, the script's text comes after git's.
+    sys.stdout.reconfigure(line_buffering=True)
+
+    tree = args.tree.resolve()
+    patches = collect_patches(args.exp)
+
+    print(f"Base: {args.base}   Tree: {tree}   Branch: {args.branch}")
+    print(f"{len(patches)} patches:")
+    for p in patches:
+        print(f"  {p.relative_to(HERE)}")
+
+    if args.dry_run:
+        return 0
+
+    check_tree(tree, args.base, args.branch, patches, args.force)
+
+    # Always from scratch: the branch goes back to the original base and gets the patches.
+    git(tree, "switch", "--quiet", "-C", args.branch, args.base)
+
+    for n, p in enumerate(patches, 1):
+        print(f"[{n}/{len(patches)}] {p.relative_to(HERE)}")
+        r = git(tree, "am", "-3", "--quiet", str(p), check=False, capture=True)
+        if r.returncode:
+            print(r.stdout, r.stderr, sep="", file=sys.stderr)
+            git(tree, "am", "--abort", check=False, capture=True)
+            print(f"\nerror: failed at {p.relative_to(HERE)}; 'git am' "
+                  f"aborted. The branch {args.branch} keeps the {n - 1} "
+                  "patches before it.", file=sys.stderr)
+            return 1
+
+    print(f"\nDone: {len(patches)} patches applied on the branch {args.branch}.")
+    git(tree, "log", "--oneline", f"{args.base}..HEAD")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

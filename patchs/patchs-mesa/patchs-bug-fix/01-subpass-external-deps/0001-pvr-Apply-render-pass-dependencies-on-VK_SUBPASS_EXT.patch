@@ -1,0 +1,187 @@
+From f61d13d3dfbf2cd4d97b038afd4fef7f64063907 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Mon, 30 Nov 2026 10:29:24 -0300
+Subject: [PATCH] pvr: Apply render pass dependencies on VK_SUBPASS_EXTERNAL
+
+A render pass dependency whose source or destination subpass is
+VK_SUBPASS_EXTERNAL orders the pass against work outside it, for example
+a transfer that reads a colour attachment after the pass. The driver
+dropped these dependencies, so such a copy could run while the render
+was still in flight and read stale data.
+
+Store the external dependencies in the render pass (taking the masks
+from a chained VkMemoryBarrier2 when there is one) and apply them as
+pipeline barriers: dependencies from outside before the pass begins,
+dependencies to outside after it ends, once the render pass state is
+cleared, so that the barrier orders whole jobs.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 41 ++++++++++++++++++++
+ src/imagination/vulkan/pvr_arch_pass.c       | 29 ++++++++++++++
+ src/imagination/vulkan/pvr_pass.h            | 15 +++++++
+ 3 files changed, 85 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 307141246aa..a9300c5553a 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -4183,6 +4183,38 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
+    return pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+ }
+ 
++/* Apply the pass's dependencies on outside work as pipeline barriers: at the
++ * beginning (srcSubpass external) or at the end (dstSubpass external). Called
++ * outside the render pass state, so the barrier orders whole jobs.
++ */
++static void pvr_cmd_buffer_external_deps(struct pvr_cmd_buffer *cmd_buffer,
++                                         const struct pvr_render_pass *pass,
++                                         bool at_end)
++{
++   for (uint32_t i = 0; i < pass->external_dep_count; i++) {
++      const struct pvr_render_pass_external_dep *dep = &pass->external_deps[i];
++
++      if (dep->at_end != at_end)
++         continue;
++
++      const VkMemoryBarrier2 mb = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
++         .srcStageMask = dep->src_stage_mask,
++         .srcAccessMask = dep->src_access_mask,
++         .dstStageMask = dep->dst_stage_mask,
++         .dstAccessMask = dep->dst_access_mask,
++      };
++      const VkDependencyInfo info = {
++         .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++         .memoryBarrierCount = 1,
++         .pMemoryBarriers = &mb,
++      };
++
++      PVR_PER_ARCH(CmdPipelineBarrier2)
++      (vk_command_buffer_to_handle(&cmd_buffer->vk), &info);
++   }
++}
++
+ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    VkCommandBuffer commandBuffer,
+    const VkRenderPassBeginInfo *pRenderPassBeginInfo,
+@@ -4202,6 +4234,9 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    assert(!state->render_pass_info.pass);
+    assert(cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+ 
++   /* Order the pass after earlier work it depends on (srcSubpass external). */
++   pvr_cmd_buffer_external_deps(cmd_buffer, pass, false);
++
+    /* FIXME: Create a separate function for everything using pass->subpasses,
+     * look at cmd_buffer_begin_subpass() for example. */
+    state->render_pass_info.pass = pass;
+@@ -9650,6 +9685,7 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+ {
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   const struct pvr_render_pass *pass = state->render_pass_info.pass;
+    struct pvr_image_view **attachments;
+    VkClearValue *clear_values;
+    VkResult result;
+@@ -9676,6 +9712,11 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+ 
+    state->render_pass_info.attachments = attachments;
+    state->render_pass_info.clear_values = clear_values;
++
++   /* Order later work after the pass where it depends on it (dstSubpass
++    * external), e.g. a copy from a colour attachment.
++    */
++   pvr_cmd_buffer_external_deps(cmd_buffer, pass, true);
+ }
+ 
+ static VkResult
+diff --git a/src/imagination/vulkan/pvr_arch_pass.c b/src/imagination/vulkan/pvr_arch_pass.c
+index 74627bbfe88..03f82399bd2 100644
+--- a/src/imagination/vulkan/pvr_arch_pass.c
++++ b/src/imagination/vulkan/pvr_arch_pass.c
+@@ -772,6 +772,7 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    struct pvr_render_pass *pass;
+    uint32_t *dep_list;
+    bool *flush_on_dep;
++   struct pvr_render_pass_external_dep *external_deps;
+    VkResult result;
+ 
+    alloc = pAllocator ? pAllocator : &device->vk.alloc;
+@@ -819,6 +820,10 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+                      &flush_on_dep,
+                      __typeof__(*flush_on_dep),
+                      pCreateInfo->dependencyCount);
++   vk_multialloc_add(&ma,
++                     &external_deps,
++                     __typeof__(*external_deps),
++                     pCreateInfo->dependencyCount);
+ 
+    if (!vk_multialloc_zalloc(&ma, alloc, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT))
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+@@ -830,6 +835,30 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    pass->subpasses = subpasses;
+    pass->max_sample_count = 1;
+ 
++   /* Dependencies on work outside the pass: applied as pipeline barriers
++    * when the pass begins or ends (pvr_cmd_buffer_external_deps()).
++    */
++   pass->external_deps = external_deps;
++   for (uint32_t i = 0; i < pCreateInfo->dependencyCount; i++) {
++      const VkSubpassDependency2 *dep = &pCreateInfo->pDependencies[i];
++      const VkMemoryBarrier2 *mb =
++         vk_find_struct_const(dep->pNext, MEMORY_BARRIER_2);
++      const bool src_ext = dep->srcSubpass == VK_SUBPASS_EXTERNAL;
++      const bool dst_ext = dep->dstSubpass == VK_SUBPASS_EXTERNAL;
++
++      if (src_ext == dst_ext)
++         continue;
++
++      external_deps[pass->external_dep_count++] =
++         (struct pvr_render_pass_external_dep){
++            .at_end = dst_ext,
++            .src_stage_mask = mb ? mb->srcStageMask : dep->srcStageMask,
++            .dst_stage_mask = mb ? mb->dstStageMask : dep->dstStageMask,
++            .src_access_mask = mb ? mb->srcAccessMask : dep->srcAccessMask,
++            .dst_access_mask = mb ? mb->dstAccessMask : dep->dstAccessMask,
++         };
++   }
++
+    /* Copy attachment descriptions. */
+    for (uint32_t i = 0; i < pass->attachment_count; i++) {
+       const VkAttachmentDescription2 *desc = &pCreateInfo->pAttachments[i];
+diff --git a/src/imagination/vulkan/pvr_pass.h b/src/imagination/vulkan/pvr_pass.h
+index 1b52787e9f3..d856f69b108 100644
+--- a/src/imagination/vulkan/pvr_pass.h
++++ b/src/imagination/vulkan/pvr_pass.h
+@@ -98,6 +98,18 @@ struct pvr_render_subpass {
+    uint32_t view_mask;
+ };
+ 
++/* A dependency between the render pass and work outside it
++ * (VK_SUBPASS_EXTERNAL), applied as a pipeline barrier when the pass begins
++ * (src external) or ends (dst external).
++ */
++struct pvr_render_pass_external_dep {
++   bool at_end;
++   VkPipelineStageFlags2 src_stage_mask;
++   VkPipelineStageFlags2 dst_stage_mask;
++   VkAccessFlags2 src_access_mask;
++   VkAccessFlags2 dst_access_mask;
++};
++
+ struct pvr_render_pass {
+    struct vk_object_base base;
+ 
+@@ -125,6 +137,9 @@ struct pvr_render_pass {
+     * pvr_render_pass::multiview_enabled.
+     */
+    bool multiview_enabled;
++
++   uint32_t external_dep_count;
++   struct pvr_render_pass_external_dep *external_deps;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
+-- 
+2.56.1
+

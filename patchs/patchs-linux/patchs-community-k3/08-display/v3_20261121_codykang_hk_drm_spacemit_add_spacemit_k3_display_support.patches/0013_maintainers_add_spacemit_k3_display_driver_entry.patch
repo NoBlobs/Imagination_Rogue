@@ -1,0 +1,45 @@
+From: Cody Kang <codykang@vsit.ai>
+Subject: MAINTAINERS: add SpacemiT K3 display driver entry
+Date: Sat, 21 Nov 2026 15:40:52 +0800
+
+Cover the Saturn DPU, the Innosilicon DP/eDP controller, the DP PHY and
+their bindings.
+
+Signed-off-by: Cody Kang <codykang@vsit.ai>
+Tested-by: Ze Huang <ze.huang@oss.qualcomm.com>
+Tested-by: James Morris <jmorris@namei.org> # CoM260-IFX, DisplayPort
+---
+v3:
+- add Guodong Xu as maintainer
+- list Cody Kang with the vsit.ai address
+v2:
+- no change
+---
+ MAINTAINERS | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 93abbb315065d..7bba82e8cc810 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -26364,6 +26364,17 @@ S:	Maintained
+ F:	Documentation/devicetree/bindings/sound/spacemit,k1-i2s.yaml
+ F:	sound/soc/spacemit/k1_i2s.c
+ 
++SPACEMIT K3 DISPLAY DRIVER
++M:	Cody Kang <codykang@vsit.ai>
++M:	Guodong Xu <docular.xu@gmail.com>
++L:	dri-devel@lists.freedesktop.org
++L:	linux-riscv@lists.infradead.org
++S:	Maintained
++F:	Documentation/devicetree/bindings/display/spacemit/
++F:	Documentation/devicetree/bindings/phy/spacemit,k3-inno-dp-phy.yaml
++F:	drivers/gpu/drm/spacemit/
++F:	drivers/phy/spacemit/phy-k3-inno-dp.c
++
+ SPACEMIT RESET CONTROLLER DRIVER
+ M:	Guodong Xu <docular.xu@gmail.com>
+ L:	linux-riscv@lists.infradead.org
+
+-- 
+2.43.0

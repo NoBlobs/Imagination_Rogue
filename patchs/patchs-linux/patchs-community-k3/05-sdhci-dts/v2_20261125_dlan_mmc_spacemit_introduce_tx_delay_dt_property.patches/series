@@ -1,0 +1,2 @@
+0001_dt_bindings_mmc_spacemit_sdhci_add_tx_delay_property.patch
+0002_mmc_sdhci_of_k1_add_tx_tuning_parameter.patch

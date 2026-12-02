@@ -1,0 +1,50 @@
+From c6581cee12a1d162d989c1a885a0a29a8fd24ad6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 14:27:50 -0300
+Subject: [PATCH] drm/imagination: Add ctx_switch module parameter
+ (experimental)
+
+The driver leaves rogue_fwif_osdata.fw_os_config_flags at 0, so the
+firmware never enables context switching (preemption) for any data
+master. Add a ctx_switch module parameter, 0 by default, whose value is
+written to fw_os_config_flags, masked with
+ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL:
+
+  0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute
+
+The value is read once, when the firmware's OS data is initialised at
+probe, so it is a load-time parameter (0400).
+
+Experimental: for testing preemption on the BXE-2-32 with the
+clean-room firmware. Not meant for upstream: a module parameter is not
+the right interface for this policy.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_fw.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index c7988278df3f..f824eeb4e2b6 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -307,6 +307,11 @@ fw_osinit_init(void *cpu_ptr, void *priv)
+ 	rogue_fwif_compchecks_bvnc_init(&fwif_osinit->rogue_comp_checks.fw_bvnc);
+ }
+ 
++static unsigned int pvr_ctx_switch;
++module_param_named(ctx_switch, pvr_ctx_switch, uint, 0400);
++MODULE_PARM_DESC(ctx_switch,
++		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; default 0 = off)");
++
+ static void
+ fw_osdata_init(void *cpu_ptr, void *priv)
+ {
+@@ -315,6 +320,7 @@ fw_osdata_init(void *cpu_ptr, void *priv)
+ 	struct pvr_fw_mem *fw_mem = &pvr_dev->fw_dev.mem;
+ 
+ 	pvr_fw_object_get_fw_addr(fw_mem->power_sync_obj, &fwif_osdata->power_sync_fw_addr);
++	fwif_osdata->fw_os_config_flags = pvr_ctx_switch & ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL;
+ }
+ 
+ static void

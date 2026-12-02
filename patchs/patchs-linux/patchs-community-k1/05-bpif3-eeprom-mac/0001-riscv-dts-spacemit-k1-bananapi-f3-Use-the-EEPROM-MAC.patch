@@ -1,0 +1,55 @@
+From 9e1268c08deeb3cfa8c6493f30b31d2ac2cc66d5 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 16:07:53 -0300
+Subject: [PATCH 1/2] riscv: dts: spacemit: k1-bananapi-f3: Use the EEPROM MAC
+ addresses
+
+The BPI-F3 stores its Ethernet MAC address in the ONIE TLV area of the
+24c02 EEPROM, and the EEPROM node already describes the mac-address
+cell, but neither Ethernet port refers to it. Both ports come up with a
+random address, so the board gets a different DHCP lease on every
+kernel.
+
+Label the cell and point eth0 and eth1 at its first and second
+address, as the OrangePi RV2, OrangePi R2S and BPI-CM6 device trees
+already do.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts b/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts
+index 58035d886bf6..4537074b019d 100644
+--- a/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-bananapi-f3.dts
+@@ -131,6 +131,8 @@ &emmc {
+ };
+ 
+ &eth0 {
++	nvmem-cells = <&mac_address 0>;
++	nvmem-cell-names = "mac-address";
+ 	phy-handle = <&rgmii0>;
+ 	phy-mode = "rgmii-id";
+ 	pinctrl-names = "default";
+@@ -154,6 +156,8 @@ rgmii0: phy@1 {
+ };
+ 
+ &eth1 {
++	nvmem-cells = <&mac_address 1>;
++	nvmem-cell-names = "mac-address";
+ 	phy-handle = <&rgmii1>;
+ 	phy-mode = "rgmii-id";
+ 	pinctrl-names = "default";
+@@ -202,7 +206,7 @@ eeprom@50 {
+ 		nvmem-layout {
+ 			compatible = "onie,tlv-layout";
+ 
+-			mac-address {
++			mac_address: mac-address {
+ 				#nvmem-cell-cells = <1>;
+ 			};
+ 
+-- 
+2.56.1
+

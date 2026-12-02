@@ -1,0 +1,113 @@
+From git@z Thu Jan  1 00:00:00 1970
+Subject: [PATCH v3 1/2] dt-bindings: gpu: img,powervr-rogue: add
+ spacemit,k3-gpu
+From: Sterling-Ash <liangbaihui@linux.spacemit.com>
+Date: Tue, 28 Jul 2026 09:05:12 +0800
+Message-Id: <20260728010513.1627950-2-liangbaihui@linux.spacemit.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Add a compatible string for the IMG BXM-4-64 GPU integrated into the
+SpacemiT K3 SoC. It shares the same core as thead,th1520-gpu but is
+kept as a separate compatible entry, since the K3 integration differs
+from TH1520 in its clock and power-domain requirements: K3 has a
+single "core" clock rather than three, and its GPU power domain is
+enabled by the bootloader before Linux boots rather than being
+modelled and switched by Linux, so no power-domains property is
+required for this platform (unlike the other img,img-bxm-4-64 user).
+
+spacemit,k3-gpu is added to the existing ti,am62-gpu/ti,am62p-gpu/
+ti,j721s2-gpu "if" block that restricts clocks to a single entry,
+since K3 has the same single-clock requirement. It does not match any
+"if" block that constrains power-domains, so that property falls back
+to this schema's general constraints, where it is optional. This
+leaves room for a power-domains provider to be added later without a
+further binding change, should one ever be modelled in Linux for this
+SoC.
+
+Signed-off-by: Sterling-Ash <liangbaihui@linux.spacemit.com>
+---
+v3: also add spacemit,k3-gpu to the existing ti,am62-gpu/ti,am62p-gpu/
+    ti,j721s2-gpu "if" block restricting clocks to a single entry --
+    previously it fell back to this schema's general clocks constraint
+    (1-3 items), which would have let an invalid DT with 2 or 3 clocks
+    pass validation (found by automated review on v2).
+
+ .../devicetree/bindings/gpu/img,powervr-rogue.yaml          | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml b/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml
+index a1f54dbae3f3..d29f0d163b91 100644
+--- a/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml
++++ b/Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml
+@@ -38,6 +38,11 @@ properties:
+               - thead,th1520-gpu
+           - const: img,img-bxm-4-64
+           - const: img,img-rogue
++      - items:
++          - enum:
++              - spacemit,k3-gpu
++          - const: img,img-bxm-4-64
++          - const: img,img-rogue
+       - items:
+           - enum:
+               - ti,am62p-gpu
+@@ -100,6 +105,7 @@ allOf:
+         compatible:
+           contains:
+             enum:
++              - spacemit,k3-gpu
+               - ti,am62-gpu
+               - ti,am62p-gpu
+               - ti,j721s2-gpu
+-- 
+2.34.1
+
+From git@z Thu Jan  1 00:00:00 1970
+Subject: [PATCH v3 2/2] drm/imagination: allow probe when no power-domains
+ are described
+From: Sterling-Ash <liangbaihui@linux.spacemit.com>
+Date: Tue, 28 Jul 2026 09:05:13 +0800
+Message-Id: <20260728010513.1627950-3-liangbaihui@linux.spacemit.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+pvr_power_domains_init() currently fails probe with -ENOENT when the
+device tree node has no "power-domains" property. On some platforms
+(e.g. SpacemiT K3) the GPU power domain is brought up by the bootloader
+and is not modeled or managed by Linux, so there is legitimately no
+power-domains phandle to attach.
+
+Treat a missing "power-domains" property as "nothing to attach" and
+continue probing, rather than failing.
+
+Signed-off-by: Sterling-Ash <liangbaihui@linux.spacemit.com>
+---
+ drivers/gpu/drm/imagination/pvr_power.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index a71d5b35601e..5751e2d814b0 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -635,6 +635,15 @@ int pvr_power_domains_init(struct pvr_device *pvr_dev)
+ 
+ 	domain_count = of_count_phandle_with_args(dev->of_node, "power-domains",
+ 						  "#power-domain-cells");
++	if (domain_count == -ENOENT) {
++		/*
++		 * No "power-domains" property in the device tree: the platform
++		 * handles power domains transparently or at the firmware/bootloader level,
++		 * so there is no domain to attach. Treat this as non-fatal.
++		 */
++		err = 0;
++		goto out;
++	}
+ 	if (domain_count < 0) {
+ 		err = domain_count;
+ 		goto out;
+-- 
+2.34.1
+

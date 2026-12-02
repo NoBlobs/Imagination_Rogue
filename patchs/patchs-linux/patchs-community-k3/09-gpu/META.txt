@@ -1,0 +1,9 @@
+component: 09-gpu
+wiki_version: v3
+latest_version: v3
+wiki_status: Review
+tree_status: partial: spacemit,k3-gpu already in bindings; driver probe patch still needed
+subject: [PATCH v3 0/2] drm/imagination: support GPU probe without
+link: https://patch.msgid.link/20260728010513.1627950-1-liangbaihui@linux.spacemit.com
+patches: 2
+patches_dir: v3_20260728_liangbaihui_drm_imagination_support_gpu_probe_without_power_domains.patches

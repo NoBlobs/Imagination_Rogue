@@ -1,0 +1,80 @@
+Subject: [PATCH v6 0/5] Add SpacemiT K1 USB2.0 controllers support
+From: Junzhong Pan <panjunzhong@linux.spacemit.com>
+Date: Thu, 19 Nov 2026 21:41:49 +0800
+Message-Id: <20261119-b4-spacemit-k1-usb2-v6-0-4a9add848728@linux.spacemit.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The SpacemiT K1 SoC has two USB2.0 controllers, one has Dual-Role
+support, but the hardware has no internal OTG registers, the other is
+Host only. These controllers are compatible with Chipidea USB2 driver
+with some flags set and reset control support.
+
+This series is based on 7.4-rc3 and has been tested on Banana Pi F3
+development board.
+
+The devicetree and defconfig patches for this controller were previously
+part of this series. They are now sent separately against the SoC tree,
+so this series only contains the binding and the driver.
+
+A self-powered USB device/hub is needed to test the host function of the
+dual-role controller on Banana Pi F3, a MINI-PCIe USB2.0 module (a
+cellular module e.g.) is needed to test the host only controller.
+
+---
+Changes in v6:
+- split the devicetree and defconfig patches out into separate series
+- rebase on 7.4-rc3 to pick up the devm_kmalloc_obj() treewide, which avoids
+  a conflict in ci_hdrc_usb2.c
+- Link to v5: https://lore.kernel.org/r/20261117-b4-spacemit-k1-usb2-v5-0-52c3829cca69@linux.spacemit.com
+
+Changes in v5:
+- rebase on 7.4-rc1
+- drop the ci_hdrc_usb2_priv struct as sashiko suggested
+- Link to v4: https://lore.kernel.org/r/20261009-b4-spacemit-k1-usb2-v4-0-2d98e5324d9a@linux.spacemit.com
+
+Changes in v4:
+- drop irrelevant Tested-by tags collected by b4
+- collect Reviewd-by from Yixun
+- Link to v3: https://lore.kernel.org/r/20260927-b4-spacemit-k1-usb2-v3-0-ce7095896039@linux.spacemit.com
+
+Changes in v3:
+- collect tags
+- merge the two dt-binding commits
+- use local variables when acquiring devm managed clock/reset
+- drop manual clk_disable_unprepare() from the remove path
+- enable related drivers as modules in defconfig
+- Link to v2: https://lore.kernel.org/r/20260908-b4-spacemit-k1-usb2-v2-0-f07342ffa051@linux.spacemit.com
+
+Changes in v2:
+- rebase on 7.3-rc1 and collect tags
+- reorder the usbphy and usb nodes in k1-bananapi-f3
+- add constraint for spacemit,k1-usb2 in dt-binding
+- add OrangePi RV2 device-tree change
+- use devm_clk_get_optional_enabled() for driver according to sashiko's advice
+- Link to v1: https://lore.kernel.org/r/20260812-b4-spacemit-k1-usb2-v1-0-f28cf29e522b@linux.spacemit.com
+
+Signed-off-by: Junzhong Pan <panjunzhong@linux.spacemit.com>
+
+---
+Junzhong Pan (5):
+      dt-bindings: usb: ci-hdrc-usb2: add spacemit,k1-usb2 compatible
+      usb: chipidea: usb2: use devm_clk_get_optional_enabled()
+      usb: chipidea: usb2: drop the ci_hdrc_usb2_priv wrapper struct
+      usb: chipidea: usb2: add optional reset support
+      usb: chipidea: usb2: add SpacemiT K1 support
+
+ .../devicetree/bindings/usb/ci-hdrc-usb2.yaml      | 15 ++++++
+ drivers/usb/chipidea/ci_hdrc_usb2.c                | 59 ++++++++++------------
+ 2 files changed, 43 insertions(+), 31 deletions(-)
+---
+base-commit: aebb7274476403040d582c61478df8f4a7bf9cd3
+change-id: 20260812-b4-spacemit-k1-usb2-97adfc283d58
+
+Best regards,
+-- 
+Junzhong Pan <panjunzhong@linux.spacemit.com>
+
+
+

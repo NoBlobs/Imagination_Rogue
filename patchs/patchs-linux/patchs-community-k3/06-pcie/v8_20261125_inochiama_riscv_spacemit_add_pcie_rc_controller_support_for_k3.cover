@@ -1,0 +1,120 @@
+Subject: [PATCH v8 0/6] riscv: spacemit: Add PCIe RC controller support for
+ K3
+From: Inochi Amaoto <inochiama@gmail.com>
+Date: Wed, 25 Nov 2026 12:15:14 +0800
+Message-Id: <20261125041523.242588-1-inochiama@gmail.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+The PCIe controller on Spacemit K3 is almost a standard Synopsys
+Designware PCIe IP with extra control and external MSI controller
+(IMSIC).
+
+Add binding and driver support for PCIe RC controller support on K3.
+
+Since v5, multiple vendor fix are included in this series, you can find
+in [1]. And this version required [2] for phy bulk data support.
+
+[1] https://github.com/spacemit-com/linux-6.18/commits/k3-br-v1.0.y/drivers/pci/controller/dwc/pcie-spacemit-k1.c
+[2] https://lore.kernel.org/linux-phy/20260923023304.78428-1-inochiama@gmail.com/
+
+Changed from v7:
+- https://lore.kernel.org/linux-pci/20260929083755.458238-1-inochiama@gmail.com/
+1. rebased to v7.4-rc1
+2. Apply Andy, Rob, Aurelien's tags to related patches.
+patch 1:
+1. The const declaration is reserved, as the it hold the pointer of the
+   static const data.
+patch 6:
+1. Add comment to the PCIe topology description to the commit message.
+2. Fix some 80 chars line problem.
+
+Changed from v6:
+- https://lore.kernel.org/linux-pci/20260923015016.64069-1-inochiama@gmail.com/
+patch 6:
+1. Keep PERST# when init failed like the deinit.
+
+Changed from v5:
+- https://lore.kernel.org/linux-pci/20260907112606.465778-1-inochiama@gmail.com/
+patch 1:
+1. Return ENODATA for no device data found.
+patch 2:
+1. Add power_on/power_off suggested in [2].
+2. Add zero phy check in the driver.
+patch 5:
+1. Add K3 device description.
+patch 6:
+1. Update comments.
+
+Changed from v4:
+- https://lore.kernel.org/linux-pci/20260709040027.958400-1-inochiama@gmail.com/
+patch 1:
+1. fix comments
+patch 2:
+1. Use phy bulk data to simplify the code
+patch 3:
+1. Rebased to latest master
+patch 6:
+1. Apply several fix from the vendor code
+2. Use separated init/deinit function for K3.
+3. Add some error handle for K3 init function
+
+Changed from v3:
+- https://lore.kernel.org/linux-pci/20260703020003.485436-1-inochiama@gmail.com/
+patch 5:
+1. Add missing interrupt/interrupt-names check for K1
+
+Changed from v2:
+- https://lore.kernel.org/linux-pci/20260517014841.254085-1-inochiama@gmail.com/
+patch 2:
+1. Use unify PCIe phy get/enable/exit function for both K1 and K3.
+patch 3:
+1. New patch for updating device id for both K1/K3
+patch 5:
+1. Reuse binding for spacemit,k1-pcie-host
+patch 6:
+1. Multiple cleanup for the logic already generalized in the previous
+   patches.
+2. Use generic description for the Kconfig entry.
+
+Changed from v1:
+patch 1:
+1. Remove post_init callback.
+patch 2:
+1. Fix devm_kmalloc_array arguments order and error check.
+patch 3:
+1. Apply Rob's tag.
+2. Change check from oneOf to anyOf.
+3. Fix spelling mistakes in commit message.
+patch 4:
+1. Add comment about PHY handle.
+2. Remove interrupt "app".
+3. Fix spelling mistakes in commit message.
+patch 5:
+1. Remove all logic related to link up interrupt.
+2. Clean up all unused macros.
+3. Fix devm_kmalloc_array arguments order and error check.
+4. Remove unnecessary start_link logic.
+5. Make all magic number as a macro.
+6. Fix spelling mistakes in code and commit message.
+
+Inochi Amaoto (6):
+  PCI: spacemit-k1: Add device data support
+  PCI: spacemit-k1: Add multiple PHY handles support
+  PCI: spacemit-k1: Add device id update helper
+  dt-bindings: PCI: snps,dw-pcie: Add msi-parent for MSI handle check
+  dt-bindings: PCI: spacemit: Introduce Spacemit K3 PCIe host controller
+  PCI: spacemit-k1: Add Spacemit K3 PCIe host controller support
+
+ .../devicetree/bindings/pci/snps,dw-pcie.yaml |   7 +-
+ .../bindings/pci/spacemit,k1-pcie-host.yaml   |  55 +++-
+ drivers/pci/controller/dwc/Kconfig            |   4 +-
+ drivers/pci/controller/dwc/pcie-spacemit-k1.c | 235 ++++++++++++++++--
+ 4 files changed, 268 insertions(+), 33 deletions(-)
+
+--
+2.56.1
+
+
+

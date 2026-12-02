@@ -1,0 +1,3 @@
+0001_dt_bindings_nvmem_add_spacemit_k3_efuse_controller.patch
+0002_nvmem_add_read_only_spacemit_k3_efuse_support.patch
+0003_riscv_dts_spacemit_add_k3_efuse_and_temperature_trim_cells.patch

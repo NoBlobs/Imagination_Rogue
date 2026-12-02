@@ -1,0 +1,44 @@
+From 7796fbbbd1d186dad0d476e61e6eed822bf7276f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 14:01:17 -0300
+Subject: [PATCH] drm/imagination: Fix double free of job->cmd on a malformed
+ stream
+
+pvr_job_process_stream() frees job->cmd when pvr_stream_process()
+rejects the command stream, but leaves the pointer set. create_job()
+then drops the job, and pvr_job_release() frees job->cmd a second time.
+
+Any DRM_IOCTL_PVR_SUBMIT_JOBS with a malformed command stream (too
+short, too long, a non-zero padding word, a bad extension header)
+therefore double-frees a slab object. Found by testGpuFwLinuxPvr
+(submit-inval): a few hundred such submissions corrupt the slab, and the
+kernel oopses in ksoftirqd ("Unable to handle kernel paging request") or
+the machine hangs.
+
+Clear the pointer after freeing it.
+
+testGpuFwLinuxPvr: https://github.com/NoBlobs/testGpuFwLinuxPvr
+
+Fixes: eaf01ee5ba28 ("drm/imagination: Implement job submission and scheduling")
+Cc: stable@vger.kernel.org
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_job.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_job.c b/drivers/gpu/drm/imagination/pvr_job.c
+index b8a58d817009..261f43aba95a 100644
+--- a/drivers/gpu/drm/imagination/pvr_job.c
++++ b/drivers/gpu/drm/imagination/pvr_job.c
+@@ -78,8 +78,10 @@ pvr_job_process_stream(struct pvr_device *pvr_dev, const struct pvr_stream_cmd_d
+ 	job->cmd_len = cmd_defs->dest_size;
+ 
+ 	err = pvr_stream_process(pvr_dev, cmd_defs, stream, stream_size, job->cmd);
+-	if (err)
++	if (err) {
+ 		kfree(job->cmd);
++		job->cmd = NULL;
++	}
+ 
+ 	return err;
+ }

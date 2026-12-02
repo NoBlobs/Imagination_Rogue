@@ -1,0 +1,10 @@
+component: 01-fw-info-query
+wiki_version: - (driver patch, not in the SpacemiT wikis)
+latest_version: v5
+status: Applied (drm-misc-next, 2026-11-06, commit de30740dccd8)
+tree_status: not in v7.4-rc4; expected in v7.5
+subject: [PATCH v5] drm/imagination: Support for querying Firmware information
+link: https://patch.msgid.link/20261106-fwversion-v5-1-d0074f992e75@imgtec.com
+patches: 1
+patches_dir: v5_20261106_brajesh_gupta_drm_imagination_support_for_querying_firmware_information.patches
+note: replaces the local FW_INFO_GET implementation in the NoBlobs/linux fork; Mesa f66e794b787 / MR 40973 uses it to turn on render-target arrays (gs_rta_support)

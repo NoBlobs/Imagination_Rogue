@@ -1,0 +1,48 @@
+From aa5824f5a3e6f52fa0eaeef429c8e95d1cfa874c Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 14:27:50 -0300
+Subject: [PATCH] drm/imagination: Add hcs_deadline_ms module parameter
+ (experimental)
+
+The driver leaves rogue_fwif_runtime_cfg.hcs_deadline_ms at 0, so the
+firmware never forces a hard context switch. Add an hcs_deadline_ms
+module parameter, 0 by default, written to that field: a context store
+that takes longer than the deadline is forced.
+
+It only has an effect together with ctx_switch, which enables context
+switching in the first place. The value is read once at probe (0400).
+
+Experimental: on the BXE-2-32 with the clean-room firmware, a deadline
+shorter than a geometry (TA) store leaves the TA unable to start again
+after the recovery. Keep it 0, or longer than the longest TA.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_fw.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index f824eeb4e2b6..06b2ca35227a 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -312,6 +312,11 @@ module_param_named(ctx_switch, pvr_ctx_switch, uint, 0400);
+ MODULE_PARM_DESC(ctx_switch,
+ 		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; default 0 = off)");
+ 
++static unsigned int pvr_hcs_deadline_ms;
++module_param_named(hcs_deadline_ms, pvr_hcs_deadline_ms, uint, 0400);
++MODULE_PARM_DESC(hcs_deadline_ms,
++		 "Hard context switch deadline in ms: a context store that takes longer is forced (default 0 = off)");
++
+ static void
+ fw_osdata_init(void *cpu_ptr, void *priv)
+ {
+@@ -416,6 +421,8 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
+ 
+ 	/* Keep watchdog timer disabled. */
+ 	runtime_cfg->wdg_period_us = 0;
++
++	runtime_cfg->hcs_deadline_ms = pvr_hcs_deadline_ms;
+ }
+ 
+ static void

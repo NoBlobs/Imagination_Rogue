@@ -1,0 +1,11 @@
+component: 05-bpif3-eeprom-mac
+wiki_version: -
+latest_version: local (not posted yet)
+wiki_status: -
+tree_status: not in v7.4-rc4
+subject: riscv: dts: spacemit: k1-bananapi-f3: Use the EEPROM MAC addresses
+         riscv: defconfig: Enable the AT24 EEPROM and ONIE TLV layout
+link: -
+patches: 2 (git format-patch, loose 0001/0002)
+note: without them both Ethernet ports of the BPI-F3 get a random MAC on every boot
+      (no nvmem-cells in the eth nodes), so DHCP gives a new lease each time

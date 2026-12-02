@@ -1,0 +1,26 @@
+Imagination powervr driver: community patches (not yet in v7.4-rc4)
+Base tree: Linux v7.4-rc4
+Checked: 2026-11-29 via b4 am -c -Q (b4 0.16.0)
+
+Format per component (same as ../patchs-community-k1 and -k3):
+  <NN-name>/
+    META.txt
+    *.mbx            series mailbox
+    *.patches/       quilt-ready patches + series file
+    b4.log
+
+Components:
+
+  01-fw-info-query  v5, applied to drm-misc-next 2026-11-06 (de30740dccd8),
+                    expected in v7.5. DRM_PVR_DEV_QUERY_FW_INFO_GET + driver
+                    version 1.1.0. Mesa needs it to enable render-target
+                    arrays; without it Mesa assumes firmware 1.0
+                    (Imagination_BXE-2-32/docs/logRefs E045, E048).
+
+Applies cleanly on v7.4-rc4, and on top of ../patchs-enable-k1-bxe_2_32,
+../patchs-enable-k3-bxm_4_64 and ../patchs-bug-fix.
+
+Difference from the local version that was in the NoBlobs/linux fork:
+same UAPI (struct, query number, version 1.1), so Mesa sees no difference;
+upstream also reads the user object and rejects a non-zero _padding_4 with
+-EINVAL, and puts the handler in pvr_fw.c (pvr_fw_info_get()).

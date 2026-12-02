@@ -1,0 +1,54 @@
+From 416e0b2d9e4066a23e2101e418f6ab91eaa0dd0b Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 13:17:41 -0300
+Subject: [PATCH] drm/imagination: Add BXE-2-32 MC1 as experimental
+
+The SpacemiT K1 SoC integrates an Imagination BXE-2-32 MC1 GPU,
+BVNC 36.29.52.182. Its devicetree compatible (spacemit,k1-gpu,
+img,img-bxe-2-32, img,img-rogue) is already documented in
+img,powervr-rogue.yaml, but the driver rejects the core at probe
+because its BVNC is unknown.
+
+List the core as experimental, so that it binds only when the
+exp_hw_support module parameter is set, and declare the firmware
+file the driver requests for it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_device.c | 3 +++
+ drivers/gpu/drm/imagination/pvr_drv.c    | 2 ++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_device.c b/drivers/gpu/drm/imagination/pvr_device.c
+index 35eaa54f75ed..91ebdac566f3 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.c
++++ b/drivers/gpu/drm/imagination/pvr_device.c
+@@ -535,6 +535,9 @@ pvr_gpu_support_level(const struct pvr_gpu_id *gpu_id)
+ 	case PVR_PACKED_BVNC(36, 53, 104, 796):
+ 		return PVR_GPU_SUPPORTED;
+ 
++	case PVR_PACKED_BVNC(36, 29, 52, 182):
++		return PVR_GPU_EXPERIMENTAL;
++
+ 	default:
+ 		return PVR_GPU_UNKNOWN;
+ 	}
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index 5c965ef0274f..ac2b9f617762 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -44,6 +44,7 @@
+  * This driver supports the following PowerVR/IMG graphics cores from Imagination Technologies:
+  *
+  * * AXE-1-16M (33.15.11.3)
++ * * BXE-2-32 MC1 (36.29.52.182) (experimental)
+  * * BXM-4-64 MC1 (36.52.104.182)
+  * * BXS-4-64 MC1 (36.53.104.796)
+  */
+@@ -1535,5 +1536,6 @@ MODULE_DESCRIPTION(PVR_DRIVER_DESC);
+ MODULE_LICENSE("Dual MIT/GPL");
+ MODULE_IMPORT_NS("DMA_BUF");
+ MODULE_FIRMWARE("powervr/rogue_33.15.11.3_v1.fw");
++MODULE_FIRMWARE("powervr/rogue_36.29.52.182_v1.fw");
+ MODULE_FIRMWARE("powervr/rogue_36.52.104.182_v1.fw");
+ MODULE_FIRMWARE("powervr/rogue_36.53.104.796_v1.fw");

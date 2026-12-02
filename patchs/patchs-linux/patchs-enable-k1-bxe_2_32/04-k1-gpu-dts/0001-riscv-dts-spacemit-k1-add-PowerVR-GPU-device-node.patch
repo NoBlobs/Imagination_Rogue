@@ -1,0 +1,49 @@
+From b770607ca6b8e3e7179976d84bba2f57633c92c0 Mon Sep 17 00:00:00 2001
+From: Iker Pedrosa <ikerpedrosam@gmail.com>
+Date: Wed, 18 Nov 2026 19:59:01 +0100
+Subject: [PATCH] riscv: dts: spacemit: k1: add PowerVR GPU device node
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add PowerVR Rogue GPU device node for SpacemiT K1 SoC.
+
+The GPU is integrated within the SoC and enabled by default.
+
+Signed-off-by: Iker Pedrosa <ikerpedrosam@gmail.com>
+Tested-by: Frédéric Mahé <frederic.mahe@cirad.fr> # BPI-F3
+Reviewed-by: Yixun Lan <dlan@kernel.org>
+Reviewed-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 5d5f7f8a393d..15bee2137e14 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -5,6 +5,7 @@
+ 
+ #include <dt-bindings/clock/spacemit,k1-syscon.h>
+ #include <dt-bindings/phy/phy.h>
++#include <dt-bindings/power/spacemit,k1-power.h>
+ 
+ #include "k1-pdma.h"
+ 
+@@ -1119,6 +1120,16 @@ multimedia-bus {
+ 			#size-cells = <2>;
+ 			dma-ranges = <0x0 0x00000000 0x0 0x00000000 0x0 0x80000000>,
+ 				     <0x0 0x80000000 0x1 0x00000000 0x3 0x80000000>;
++
++			gpu: gpu@cac00000 {
++				compatible = "spacemit,k1-gpu", "img,img-bxe-2-32", "img,img-rogue";
++				reg = <0x0 0xcac00000 0x0 0x80000>;
++				interrupts = <75>;
++				clocks = <&syscon_apmu CLK_GPU>;
++				clock-names = "core";
++				resets = <&syscon_apmu RESET_GPU>;
++				power-domains = <&syscon_apmu K1_PMDOMAIN_GPU>;
++			};
+ 		};
+ 
+ 		network-bus {

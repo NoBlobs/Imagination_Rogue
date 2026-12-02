@@ -82,5 +82,5 @@ Results
 =======
 
 Not yet recorded with the current stack (firmware v1.1 of 2026-11-30, kernel
-from ``patchs-linux``). The firmware bugs it found earlier are fixed and
+from ``patchs/linux``). The firmware bugs it found earlier are fixed and
 logged in :exp:`E061`, :exp:`E062` and :exp:`E063`.

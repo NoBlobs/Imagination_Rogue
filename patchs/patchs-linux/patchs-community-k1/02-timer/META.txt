@@ -1,0 +1,10 @@
+component: 02-timer
+wiki_version: v1
+latest_version: v3
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v3 0/5] Add SpacemiT K1/K3 SoC timer support
+link: https://patch.msgid.link/20261125-spacemit-soc-timer-v3-0-e6390f3ae4a6@linux.spacemit.com
+patches: 5
+patches_dir: v3_20261125_troy_mitchell_add_spacemit_k1_k3_soc_timer_support.patches
+note: patch 4 is the K3 timer DT; harmless for K1

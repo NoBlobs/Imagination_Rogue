@@ -1,0 +1,33 @@
+From 782f9fcfc86e341e76bf1976a6d96cdd2b004cf3 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 13:18:37 -0300
+Subject: [PATCH] riscv: defconfig: Enable SpacemiT PM domains and PowerVR GPU
+
+Build the SpacemiT power domain driver, which powers the K1 GPU, and
+the PowerVR DRM driver for the K1 BXE-2-32 GPU as modules.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/configs/defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/riscv/configs/defconfig b/arch/riscv/configs/defconfig
+index 383fdd07a99f..7ff480948924 100644
+--- a/arch/riscv/configs/defconfig
++++ b/arch/riscv/configs/defconfig
+@@ -193,6 +193,7 @@ CONFIG_MEDIA_SUPPORT=m
+ CONFIG_MEDIA_PLATFORM_SUPPORT=y
+ CONFIG_VIDEO_CADENCE_CSI2RX=m
+ CONFIG_DRM=m
++CONFIG_DRM_POWERVR=m
+ CONFIG_DRM_RADEON=m
+ CONFIG_DRM_NOUVEAU=m
+ CONFIG_DRM_SUN4I=m
+@@ -268,6 +269,7 @@ CONFIG_SUN50I_IOMMU=y
+ CONFIG_RPMSG_CHAR=y
+ CONFIG_RPMSG_CTRL=y
+ CONFIG_RPMSG_VIRTIO=y
++CONFIG_SPACEMIT_PM_DOMAINS=m
+ CONFIG_PM_DEVFREQ=y
+ CONFIG_IIO=y
+ CONFIG_PWM=y

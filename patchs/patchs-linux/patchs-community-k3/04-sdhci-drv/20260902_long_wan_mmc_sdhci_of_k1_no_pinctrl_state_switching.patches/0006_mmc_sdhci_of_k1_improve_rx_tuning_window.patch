@@ -1,0 +1,34 @@
+From: Long Wan <long.wan@linux.spacemit.com>
+Subject: mmc: sdhci-of-k1: Improve RX tuning window
+Date: Wed, 02 Sep 2026 08:04:27 +0000
+
+Raise the minimum delay codes of RX tuning window from 3 to 50, to more
+accurately retrieve a valid configuration.
+
+A window of 3 codes wide leaves no sampling margin, which will result
+tuning tests reporting success on a configuration that drifts out of the
+window under thermal or power variation.
+
+Fixes: e9cb83c10071 ("mmc: sdhci-of-k1: add comprehensive SDR tuning support")
+Signed-off-by: Long Wan <long.wan@linux.spacemit.com>
+Signed-off-by: Yixun Lan <dlan@kernel.org>
+---
+ drivers/mmc/host/sdhci-of-k1.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/mmc/host/sdhci-of-k1.c b/drivers/mmc/host/sdhci-of-k1.c
+index 257c954ce587..a07e7db0853e 100644
+--- a/drivers/mmc/host/sdhci-of-k1.c
++++ b/drivers/mmc/host/sdhci-of-k1.c
+@@ -314,7 +314,7 @@ static int spacemit_sdhci_execute_tuning(struct sdhci_host *host, u32 opcode)
+ 		max_pass_start = current_start;
+ 	}
+ 
+-	if (max_pass_len < 3) {
++	if (max_pass_len < 50) {
+ 		dev_err(mmc_dev(host->mmc), "Tuning failed: no stable window found\n");
+ 		return -EIO;
+ 	}
+
+-- 
+2.55.0

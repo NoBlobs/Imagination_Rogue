@@ -1,0 +1,10 @@
+component: 00-clk-pm-aux
+wiki_version: - (not in wiki)
+latest_version: v1
+wiki_status: Applied (spacemit clk-for-next, 2026-11-26)
+tree_status: not in v7.4-rc4
+subject: [PATCH 0/2] clk: spacemit: extend to support pm domain driver
+link: https://patch.msgid.link/20261008-04-k3-clk-pm-aux-v1-0-8372d7307694@kernel.org
+patches: 2
+patches_dir: 20261008_dlan_clk_spacemit_extend_to_support_pm_domain_driver.patches
+note: prerequisite of 01-power-domain; commits 92abd348af18, a2aa2b526090; expected in v7.5

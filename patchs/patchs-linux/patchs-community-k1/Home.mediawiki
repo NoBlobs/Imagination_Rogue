@@ -1,0 +1,76 @@
+=== K1 SoC ===
+
+{| class="wikitable" style="margin:auto" 
+!colspan="7" | Spacemit K1 SoC
+|-
+! Component !! Submitted !! Status !! Link !! Accept !! Owner !! Comments
+|-
+!colspan="7" | Phase one
+|-
+| Basic DT || 06/17,2024 || '''Merged''' || [https://lore.kernel.org/all/20240730-k1-01-basic-dt-v5-0-98263aae83be@gentoo.org/ v5, 07/30,2024] || [https://github.com/torvalds/linux/commit/0bcf3ac14626f1c174c262834656603769579497 v6.14] || dlan ||
+|-
+| Memory Bus || 06/17,2025 || '''Merged''' || [https://lore.kernel.org/all/20250623-k1-dma-buses-rfc-wip-v1-0-c0144082061f@iscas.ac.cn v1, 06/23,2025] || [https://github.com/torvalds/linux/commit/2f793d0f8f062a1d5fef32d9734560a1f10a5598 v6.17] || dram ||
+|-
+| Pinctrl || 07/19,2024 || '''Merged''' || [https://lore.kernel.org/all/20241016-02-k1-pinctrl-v5-0-03d395222e4f@gentoo.org/ v5, 10/19,2024] || [https://github.com/torvalds/linux/commit/a83c29e1d145cca5240952100acd1cd60f25fb5f v6.13] || dlan ||
+|-
+| GPIO || 09/04,2024 || '''Merged'''  || [https://lore.kernel.org/spacemit/20250412-03-k1-gpio-v8-0-1c6862d272ec@gentoo.org/ v8, 04/12,2025] || [https://github.com/torvalds/linux/commit/d00553240ef89542661b9088dc50c8ebf480a23e v6.16] || dlan ||
+|-
+| Clock || 08/31,2024 || '''Merged'''  || [https://lore.kernel.org/all/20250416135406.16284-1-heylenay@4d2.org/ v8, 04/16,2025] || [https://github.com/torvalds/linux/commit/49625c6e4d90a9221127c49a11eb8c95732bb690 v6.16] || haylen ||
+|-
+| Reset || 03/20,2025 || '''Merged''' || [https://lore.kernel.org/all/20250702113709.291748-1-elder@riscstar.com v12, 07/02,2025] || [https://github.com/torvalds/linux/commit/c479d7cf06c3d65532442fa368b058e05dbba1a2 v6.17] || Alex ||
+|-
+| Power Domain || 09/18,2026 || Review || [https://lore.kernel.org/spacemit/20261118-04-k3-pm-support-v5-0-42394acdf3e3@kernel.org/ v5, 11/18,2026] || N/A || dlan || Shared K3 driver: genpd-based APMU power switches
+|-
+| I2C || 10/15,2024 || '''Merged'''  || [https://lore.kernel.org/linux-i2c/20250319-k1-i2c-master-v8-0-013e2df2b78d@gmail.com/ v8, 03/19,2025] || [https://github.com/torvalds/linux/commit/5ea558473fa31f4eeb5c76d58277a7ab68fd501d v6.15] || troy ||
+|-
+| PWM || 04/11,2025  || '''Merged''' || [https://lore.kernel.org/all/20250429085048.1310409-1-guodong@riscstar.com/ v2, 04/29,2025] || [https://github.com/torvalds/linux/commit/27b5dfe4b4eaf490df6fa9d5d0bf95cd51abf563 v6.17] || guodong ||
+|-
+| Timer || 11/03,2026 || Review || [https://lore.kernel.org/spacemit/20261103-spacemit-soc-timer-v1-0-36722421db6e@linux.spacemit.com/ v1, 11/03,2026] || N/A || Troy ||
+|-
+| UART || 04/11,2025 || '''Merged''' || [https://lore.kernel.org/all/20250411203828.1491595-2-elder@riscstar.com/ v4, 04/11,2025] || [https://github.com/torvalds/linux/commit/2c0594f9f0629a8b4d46e7e1bd069a0bafc2e350 v6.14] || Alex ||
+|-
+| SPI || 09/17,2025 || '''Merged'''|| [https://lore.kernel.org/all/20260502-spi-spacemit-k1-v10-0-f412e1ae8a34@riscstar.com/ v10, 05/02,2026] || [https://lore.kernel.org/all/177790086504.458539.6865488467267899231.b4-ty@b4/ v7.2] || Alex ||
+|-
+| QSPI || 10/20,2025 || '''Merged''' || [https://lore.kernel.org/all/20251027133008.360237-1-elder@riscstar.com/ v4, 10/27,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/spi/spi-fsl-qspi.c?id=abc9a349b87ac0fd3ba8787ca00971b59c2e1257 v6.19] || Alex ||
+|-
+| RTC(p1) || 06/21,2025 || '''Merged''' || [https://lore.kernel.org/all/20250825172057.163883-5-elder@riscstar.com/ v13, 08/25,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/rtc/rtc-spacemit-p1.c?h=linux-6.18.y&id=a6de182daa2b1a627d88a594526a0db4ac1e396e v6.18] || Alex ||
+|-
+| DMA || 06/11,2025 || '''Merged''' || [https://lore.kernel.org/all/20250822-working_dma_0701_v2-v5-0-f5c0eda734cc@riscstar.com v5, 08/22,2025] || [https://github.com/torvalds/linux/commit/5cfe585d8624f7482505183dd0e4c534b061e822 v6.18] || Guodong ||
+|-
+!colspan="7" | Phase two
+|-
+| PMIC(p1) || 06/13,2025 || '''Merged''' || [https://lore.kernel.org/all/20250825172057.163883-1-elder@riscstar.com v13, 08/25,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/regulator/spacemit-p1.c?h=linux-6.18.y&id=8b84d712ad849172f6bbcad57534b284d942b0b5 v6.18] || Alex ||
+|-
+| SDHCI(eMMC) || 02/13,2025 || '''Merged''' || [https://lore.kernel.org/spacemit/20250509-20-k1-sdhci-v3-0-526c35feaa20@gentoo.org/ v3, 05/09,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/mmc/host/sdhci-of-k1.c?h=linux-6.18.y&id=e5502d15b0f363db106540d5ae4946e04282059c v6.16] || dlan ||
+|-
+| SDHCI(SD/SDIO) || 03/02,2026 || '''Merged''' || [https://lore.kernel.org/all/20260511-orangepi-sd-card-uhs-v9-0-ae48c0b2b2cf@gmail.com v9, 05/11,2026] || v7.2 || Iker Pedrosa ||
+|-
+| GMAC(eth) || 06/13,2025 || '''Merged''' || [https://lore.kernel.org/all/20250914-net-k1-emac-v12-0-65b31b398f44@iscas.ac.cn v12, 09/14,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/net/ethernet/spacemit?h=linux-6.18.y&id=bfec6d7f2001c7470c3cd261ae65a3ba8737f226 v6.18] || dram ||
+|-
+| USB2.0 || 08/12,2026 || Review || [https://lore.kernel.org/spacemit/20260927-b4-spacemit-k1-usb2-v3-0-ce7095896039@linux.spacemit.com v3 09/27,2026] || N/A || Junzhong Pan ||
+|-
+| USB3.0 || 04/07,2025 || '''Merged''' || [https://lore.kernel.org/all/20250407-b4-k1-usb3-v3-2-v1-0-bf0bcc41c9ba@whut.edu.cn/ v1, 04/07,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/usb/dwc3/dwc3-generic-plat.c?h=linux-6.18.y&id=e0b6dc00c701e600e655417aab1e100b73de821a v6.18] || Ze ||
+|-
+| PCIe || 08/13,2025 || '''Merged''' || [https://lore.kernel.org/all/20251013153526.2276556-1-elder@riscstar.com v2, 10/13,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/drivers/pci/controller/dwc/pcie-spacemit-k1.c?id=ff64e078e45faee50cc6ca7900a3520e8ff1c79e v6.19] || Alex ||
+|-
+| Thermal || 11/27,2025 || '''Merged''' || [https://lore.kernel.org/spacemit/20260427-k1-thermal-v5-0-df39187480ed@mailbox.org/ v5, 04/27,2026] || v7.2 || Wu Shuwei ||
+|-
+| Cpufreq || 03/08,2026 || '''Merged'''|| [https://lore.kernel.org/spacemit/20260626-shadow-deps-v4-0-bba9831f2f1d@mailbox.org/ v4, 06/26,2026] || v7.2 || Wu Shuwei ||
+|-
+!colspan="7" | Phase three
+|-
+| Audio || 08/28,2025 || '''Merged''' || [https://lore.kernel.org/all/20251017-k1-i2s-v5-0-401ae3775fcd@linux.spacemit.com/ v5, 10/17,2025] || [https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/commit/sound/soc/spacemit?id=fce217449075d59b29052b8cdac567f0f3e22641 v6.19] || Troy ||
+|-
+| Display || m/d || N/A || x || N/A || - ||
+|-
+| GPU || 10/15,2026 || Review || [https://lore.kernel.org/all/20261118-orangepi-gpu-v2-1-f68676f844eb@gmail.com v2, 11/18,2026] || N/A || Iker Pedrosa ||
+|-
+| VPU || m/d || N/A || x || N/A || - ||
+|-
+| ISP || m/d || N/A || x || N/A || - ||
+|-
+| G2D || m/d || N/A || x || N/A || - ||
+|-
+| Crypto || m/d || N/A || x || N/A || - ||
+|}
+

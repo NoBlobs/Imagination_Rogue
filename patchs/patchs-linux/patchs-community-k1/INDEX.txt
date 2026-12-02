@@ -1,0 +1,59 @@
+SpacemiT K1 community patches (not yet merged into mainline)
+Base tree: Linux v7.4-rc4
+Source wiki: Home.mediawiki (this folder)
+Checked: 2026-11-29 via b4 am -c -Q (newer-revision check, b4 0.16.0)
+
+Format per component:
+  <NN-name>/
+    META.txt
+    *.cover          cover letter (series with more than one patch)
+    *.mbx            full series mailbox
+    *.patches/       quilt-ready patches + series file
+    b4.log
+
+Components (Review only; Merged skipped):
+
+  00-clk-pm-aux     not in wiki; prerequisite of the power domain series
+                    (applied to SpacemiT clk-for-next 2026-11-26, expected in v7.5)
+  01-power-domain   wiki v5  = latest v5  (2026-11-18)
+  02-timer          wiki v1  → latest v3  (2026-11-25)
+  03-usb2           wiki v3  → latest v6  (2026-11-19, driver only: DT/defconfig split out, not posted yet)
+  04-gpu            wiki v2  = latest v2  (2026-11-18, DT node only)
+  05-bpif3-eeprom-mac  local, not posted yet: BPI-F3 Ethernet MACs from the
+                    EEPROM (ONIE TLV) instead of a random one per boot, and
+                    the AT24 / ONIE TLV layout in defconfig. Applied by
+                    ../apply-patchs.py (the only folder of this group it uses,
+                    after patchs-enable-k1-bxe_2_32)
+
+Apply order: 00 → 01 → 02 → 03 → 04 → 05. 00-04 apply cleanly on v7.4-rc4
+(git am -3), and the BPI-F3 / OrangePi RV2 DTBs plus clocksource, pmdomain,
+chipidea and clk/spacemit build (riscv64 GCC 16, defconfig).
+
+Wiki outdated (newer than listed):
+  Timer (v1 → v3), USB2.0 (v3 → v6)
+
+Wiki current:
+  Power Domain, GPU
+
+Merged entries: every commit link was checked against v7.4-rc4; all are in.
+Wrong "Accept" version labels:
+  UART      says v6.14, commit 2c0594f9f062 landed in v6.16-rc1
+  Cpufreq   says v7.2,  commits 736d655c842f / 3b9c34556fc1 landed in v7.3-rc1
+Merged entries without a commit link (SPI, SDHCI SD/SDIO, Thermal, Cpufreq)
+were confirmed in v7.4-rc4 by subject search.
+
+Not downloaded (wiki Status = N/A, no link):
+  Display, VPU, ISP, G2D, Crypto
+
+Display (N/A in the wiki): no K1 series exists. On 2026-11-24 Zhi Long asked on
+the list ("drm/spacemit: K1 DPU and the K3 display series") about adding the K1
+to the K3 Saturn DPU driver; Cody Kang (2026-11-28) has no K1 plan and says
+"there are already people working with SpacemiT on that". The K3 display series
+is now at v4 (2026-11-29), and its clk patch was applied by Jerome Brunet.
+
+GPU: no one has posted the powervr BVNC entry for 36.29.52.182; it is in
+../patchs-enable-k1-bxe_2_32/03-pvr-bxe-2-32.
+
+Not in the wiki, seen on lore in Nov 2026 (not downloaded): CAN0 (flexcan,
+2026-11-29), RCPU2 PWM clocks + BPI-F3 fan (2026-11-17), a watchdog
+discussion (2026-11-28), PCIe fixes, EEPROM page size fix.

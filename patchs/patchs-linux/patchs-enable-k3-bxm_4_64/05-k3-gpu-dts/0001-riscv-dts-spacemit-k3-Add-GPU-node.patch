@@ -1,0 +1,47 @@
+From 041c0acce0090ec867e18fba36657d128093dad3 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 13:27:25 -0300
+Subject: [PATCH 1/2] riscv: dts: spacemit: k3: Add GPU node
+
+Describe the Imagination BXM-4-64 MC1 GPU of the K3 SoC. It sits at
+0xcac00000, is clocked and reset by the APMU, lives in the APMU GPU
+power domain and signals APLIC interrupt 75.
+
+Keep it disabled here, boards enable it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k3.dtsi | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k3.dtsi b/arch/riscv/boot/dts/spacemit/k3.dtsi
+index e89d2cc5ca8c..9a4083c7feb2 100644
+--- a/arch/riscv/boot/dts/spacemit/k3.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k3.dtsi
+@@ -8,6 +8,7 @@
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/reset/spacemit,k3-resets.h>
+ #include <dt-bindings/phy/phy.h>
++#include <dt-bindings/power/spacemit,k3-power.h>
+ 
+ #include "k3-pdma.h"
+ 
+@@ -570,6 +571,18 @@ usb2_phy: phy@c0a20000 {
+ 			status = "disabled";
+ 		};
+ 
++		gpu: gpu@cac00000 {
++			compatible = "spacemit,k3-gpu", "img,img-bxm-4-64",
++				     "img,img-rogue";
++			reg = <0x0 0xcac00000 0x0 0x80000>;
++			clocks = <&syscon_apmu CLK_APMU_GPU>;
++			clock-names = "core";
++			interrupts = <75 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&syscon_apmu K3_PMDOMAIN_GPU>;
++			resets = <&syscon_apmu RESET_APMU_GPU>;
++			status = "disabled";
++		};
++
+ 		eth0: ethernet@cac80000 {
+ 			compatible = "spacemit,k3-dwmac", "snps,dwmac-5.40a";
+ 			reg = <0x0 0xcac80000 0x0 0x2000>;

@@ -1,0 +1,9 @@
+component: 08-display
+wiki_version: v3
+latest_version: v3
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v3 0/17] drm/spacemit: add SpacemiT K3 display support
+link: https://patch.msgid.link/20261121-k3-display-v3-0-ec419e8e96b8@gmail.com
+patches: 17
+patches_dir: v3_20261121_codykang_hk_drm_spacemit_add_spacemit_k3_display_support.patches

@@ -1,0 +1,10 @@
+component: 03-usb2
+wiki_version: v3
+latest_version: v6
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v6 0/5] Add SpacemiT K1 USB2.0 controllers support
+link: https://patch.msgid.link/20261119-b4-spacemit-k1-usb2-v6-0-4a9add848728@linux.spacemit.com
+patches: 5
+patches_dir: v6_20261119_panjunzhong_add_spacemit_k1_usb2_0_controllers_support.patches
+note: v6 dropped the DT and defconfig patches (to be sent as a separate series, not posted yet); v5 had them

@@ -1,0 +1,36 @@
+From: Cody Kang <codykang@vsit.ai>
+Subject: riscv: defconfig: spacemit: k3: enable display driver
+Date: Sat, 21 Nov 2026 15:40:56 +0800
+
+Enable the Saturn DPU and the DP/eDP controller as modules, matching the
+other DRM drivers in this defconfig; the DP PHY follows through the
+controller's imply.
+
+Signed-off-by: Cody Kang <codykang@vsit.ai>
+Tested-by: Ze Huang <ze.huang@oss.qualcomm.com>
+Tested-by: James Morris <jmorris@namei.org> # CoM260-IFX, DisplayPort
+---
+v3:
+- no change
+v2:
+- no change
+---
+ arch/riscv/configs/defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/riscv/configs/defconfig b/arch/riscv/configs/defconfig
+index 04ae305d5511b..7db411d385582 100644
+--- a/arch/riscv/configs/defconfig
++++ b/arch/riscv/configs/defconfig
+@@ -194,6 +194,8 @@ CONFIG_VIDEO_CADENCE_CSI2RX=m
+ CONFIG_DRM=m
+ CONFIG_DRM_RADEON=m
+ CONFIG_DRM_NOUVEAU=m
++CONFIG_DRM_SPACEMIT=m
++CONFIG_SPACEMIT_INNO_DP=m
+ CONFIG_DRM_SUN4I=m
+ CONFIG_DRM_VIRTIO_GPU=m
+ CONFIG_FB=y
+
+-- 
+2.43.0

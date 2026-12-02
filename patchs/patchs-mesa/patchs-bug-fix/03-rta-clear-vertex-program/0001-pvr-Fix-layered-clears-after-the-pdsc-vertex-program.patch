@@ -1,0 +1,128 @@
+From 13f7bd8e86f0408247827a096b52f49365157b60 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 1 Dec 2026 00:51:10 -0300
+Subject: [PATCH] pvr: Fix layered clears after the pdsc vertex program
+ conversion
+
+Commit cb57b7ac78f ("pvr: convert vertex programs to pdsc") broke
+vkCmdClearAttachments in render-target-array renders:
+
+- the RTA clear uploads the vertex program with usc_vertex_shader_bo,
+  the clear vertex shader without a render target index output, instead
+  of usc_multi_layer_vertex_shader_bo, so every layered clear lands on
+  layer 0;
+- the pdsc vertex program adds INSTANCE_ID_MODIFIER to the instance ID,
+  but pdsc_patch_vertex_shader() never patches that constant, and the
+  clear no longer passes the rect's baseArrayLayer, so the layer is
+  not offset.
+
+Pass the multi-layer vertex shader and the rect's baseArrayLayer to the
+RTA clear program, and patch INSTANCE_ID_MODIFIER (0 for the other
+clears).
+
+Found by testGpuFwVulkan rta and bigpb-layers (layer 0 overwritten by
+the clears of the other layers).
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/programs/pdsc_vertex.c | 5 +++++
+ src/imagination/pdsc/programs/pdsc_vertex.h | 1 +
+ src/imagination/vulkan/pvr_clear.h          | 1 +
+ src/imagination/vulkan/rogue/pvr_blit.c     | 4 +++-
+ src/imagination/vulkan/rogue/pvr_clear.c    | 3 +++
+ 5 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_vertex.c b/src/imagination/pdsc/programs/pdsc_vertex.c
+index b1dc89ef4fd..107ba7efaf2 100644
+--- a/src/imagination/pdsc/programs/pdsc_vertex.c
++++ b/src/imagination/pdsc/programs/pdsc_vertex.c
+@@ -84,6 +84,7 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+                               uint32_t stride,
+                               bool writeout,
+                               uint16_t reg,
++                              uint32_t instance_id_modifier,
+                               uint32_t temps,
+                               uint64_t addr,
+                               uint32_t *const_buffer)
+@@ -123,6 +124,10 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+          .patch_id = PVR_VERTEX_SHADER_ID_STREAM_STRIDE,
+          .value = stride,
+       },
++      {
++         .patch_id = PVR_VERTEX_SHADER_ID_INSTANCE_ID_MODIFIER,
++         .value = instance_id_modifier,
++      },
+       {
+          .patch_id = PVR_VERTEX_SHADER_ID_VERT_INSTANCE_DOUTW,
+          .value = pdsc_doutw_src1_pack(p, &doutw),
+diff --git a/src/imagination/pdsc/programs/pdsc_vertex.h b/src/imagination/pdsc/programs/pdsc_vertex.h
+index 1d538ba778a..6f1395e740c 100644
+--- a/src/imagination/pdsc/programs/pdsc_vertex.h
++++ b/src/imagination/pdsc/programs/pdsc_vertex.h
+@@ -24,6 +24,7 @@ void pdsc_patch_vertex_shader(pdsc_program *p,
+                               uint32_t stride,
+                               bool writeout,
+                               uint16_t reg,
++                              uint32_t instance_id_modifier,
+                               uint32_t temps,
+                               uint64_t addr,
+                               uint32_t *const_buffer);
+diff --git a/src/imagination/vulkan/pvr_clear.h b/src/imagination/vulkan/pvr_clear.h
+index 8fc99a8977d..62c85e4e1ea 100644
+--- a/src/imagination/vulkan/pvr_clear.h
++++ b/src/imagination/vulkan/pvr_clear.h
+@@ -149,6 +149,7 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+    struct pvr_device *device,
+    const struct pvr_suballoc_bo *usc_shader_bo,
+    const struct pvr_suballoc_bo *vertices_bo,
++   uint32_t base_array_layer,
+    struct pvr_pds_upload *const upload_out);
+ 
+ static inline uint32_t
+diff --git a/src/imagination/vulkan/rogue/pvr_blit.c b/src/imagination/vulkan/rogue/pvr_blit.c
+index 38bd06a7531..88647ea7b47 100644
+--- a/src/imagination/vulkan/rogue/pvr_blit.c
++++ b/src/imagination/vulkan/rogue/pvr_blit.c
+@@ -2434,8 +2434,10 @@ static void pvr_clear_attachments(struct pvr_cmd_buffer *cmd_buffer,
+          if (vs_has_rt_id_output) {
+             result = pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+                cmd_buffer->device,
+-               cmd_buffer->device->static_clear_state->usc_vertex_shader_bo,
++               cmd_buffer->device->static_clear_state
++                  ->usc_multi_layer_vertex_shader_bo,
+                vertices_bo,
++               clear_rect->baseArrayLayer,
+                &pds_program_upload);
+          } else {
+             result = pvr_pds_clear_vertex_shader_program_create_and_upload(
+diff --git a/src/imagination/vulkan/rogue/pvr_clear.c b/src/imagination/vulkan/rogue/pvr_clear.c
+index c1f1a8cf2c5..b1a34212bbb 100644
+--- a/src/imagination/vulkan/rogue/pvr_clear.c
++++ b/src/imagination/vulkan/rogue/pvr_clear.c
+@@ -597,6 +597,7 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+    struct pvr_device *device,
+    const struct pvr_suballoc_bo *usc_shader_bo,
+    const struct pvr_suballoc_bo *vertices_bo,
++   uint32_t base_array_layer,
+    struct pvr_pds_upload *const upload_out)
+ {
+    pdsc_program *vertex_shader = device->pdsc_precomp_programs.vertex_shader;
+@@ -625,6 +626,7 @@ VkResult pvr_pds_clear_rta_vertex_shader_program_create_and_upload(
+                             stream_stride,
+                             true,
+                             3,
++                            base_array_layer,
+                             0,
+                             usc_shader_bo->dev_addr.addr,
+                             pds_data);
+@@ -665,6 +667,7 @@ VkResult pvr_pds_clear_vertex_shader_program_create_and_upload(
+                             false,
+                             0,
+                             0,
++                            0,
+                             usc_shader_bo->dev_addr.addr,
+                             pds_data);
+ 
+-- 
+2.56.1
+

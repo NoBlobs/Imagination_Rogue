@@ -1,0 +1,9 @@
+component: 06-pcie
+wiki_version: v7
+latest_version: v8
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v8 0/6] riscv: spacemit: Add PCIe RC controller support for
+link: https://patch.msgid.link/20261125041523.242588-1-inochiama@gmail.com
+patches: 6
+patches_dir: v8_20261125_inochiama_riscv_spacemit_add_pcie_rc_controller_support_for_k3.patches

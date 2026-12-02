@@ -1,0 +1,9 @@
+component: 03-efuse
+wiki_version: v3
+latest_version: v3
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v3 0/3] Add read-only SpacemiT K3 eFuse support
+link: https://patch.msgid.link/20261122173810.2409146-1-duge1256@gmail.com
+patches: 3
+patches_dir: v3_20261123_duge1256_add_read_only_spacemit_k3_efuse_support.patches

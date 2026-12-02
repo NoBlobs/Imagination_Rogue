@@ -1,0 +1,10 @@
+component: 04-gpu
+wiki_version: v2
+latest_version: v2
+wiki_status: Review
+tree_status: not in v7.4-rc4
+subject: [PATCH v2] riscv: dts: spacemit: k1: add PowerVR GPU device node
+link: https://patch.msgid.link/20261118-orangepi-gpu-v2-1-f68676f844eb@gmail.com
+patches: 1
+patches_dir: v2_20261118_ikerpedrosam_riscv_dts_spacemit_k1_add_powervr_gpu_device_node.patches
+note: needs 01-power-domain; GPU enabled by default in k1.dtsi; the driver still rejects BVNC 36.29.52.182 without a pvr patch

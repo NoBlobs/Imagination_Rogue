@@ -1,0 +1,9 @@
+component: 05-sdhci-dts
+wiki_version: v1
+latest_version: v2
+wiki_status: Review
+tree_status: not in v7.4-rc4 (evolved to tx-delay series)
+subject: [PATCH v2 0/2] mmc: spacemit: Introduce tx delay DT property
+link: https://patch.msgid.link/20261125-07-k3-sdhci-dts-v2-0-a069659ba025@kernel.org
+patches: 2
+patches_dir: v2_20261125_dlan_mmc_spacemit_introduce_tx_delay_dt_property.patches
