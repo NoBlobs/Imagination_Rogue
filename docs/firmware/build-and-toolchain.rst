@@ -251,9 +251,6 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
      - Full PM-MMU invalidation (SLC, BIF, PM TLB) in the restart after a
        partial render, as the spec reads; it hung the board in
        :exp:`E043`, so the default writes ``0x1348`` only (Q30)
-   * - ``EXP_MEM_FREE_US``
-     - Wait timeout in µs for ``PM_3D_MEM_FREE`` after a render (default
-       ``3000``; :exp:`E038`)
 
 The knobs of the PM bring-up (:exp:`E028`–:exp:`E040`: ``EXP_TA``,
 ``EXP_CANARY``, ``EXP_HS_MODE``, ``EXP_PM_*``, ``EXP_CLK_ON``, ``EXP_SP32``,

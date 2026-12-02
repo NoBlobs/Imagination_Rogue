@@ -114,13 +114,34 @@
  * The layers of a render-target-array render are listed by the geometry at
  * TA finished (active_render_targets, valid_render_targets[]; geom.c, Q31).
  */
-#ifndef EXP_MEM_FREE_US
 /**
  * How long :c:func:`frag_done` waits for ``PM_3D_MEM_FREE``, in microseconds
- * (the specification saw 0.4 to 2.5 ms). An experiment knob.
+ * (the experiment knob ``EXP_MEM_FREE_US`` until :exp:`E066`).
+ *
+ * This value fixes a bug. It used to be 3 ms (the specification saw the event
+ * 0.4 to 2.5 ms after the render). A partial render at the free list maximum
+ * takes about 9 ms to return its pages, so the firmware gave up waiting
+ * (trace ``0xE0410D01``) and let the geometry restart and load the same free
+ * list while the PM was still writing it back. The free list was left
+ * inconsistent, with no error at that moment.
+ *
+ * Why 20 ms (:exp:`E066`):
+ *
+ * - Measured waits: 0 for most renders (the event comes with the interrupt),
+ *   up to 60 us for small ones, about 2.6 ms for ``bigpb``, and 8.5 to 9.0 ms
+ *   for the partial render at the free list maximum, the largest page return.
+ * - 10 ms would leave only about 11 % over that maximum. The count is also a
+ *   little below wall time (it adds 10 us per ``udelay(10)`` and leaves out
+ *   the register reads), and only one free list maximum (65536 pages), one
+ *   board and the current clocks were measured.
+ * - The two errors cost differently: too short brings this bug back silently;
+ *   too long only costs time when the event is late or never comes (one
+ *   layered render of ``bigpb-layers`` per run never raises it and waits the
+ *   full bound).
+ *
+ * So the bound is about twice the longest wait measured.
  */
-#define EXP_MEM_FREE_US          3000     /* the spec saw 0.4-2.5 ms */
-#endif
+#define PM_3D_MEM_FREE_TIMEOUT_US 20000
 
 /* rd64() / rd32(): as in geom.c (documented there). */
 static inline uint64_t rd64(const uint8_t *p, uint32_t off)
@@ -816,7 +837,7 @@ static bool frag_csw_resume(fwaddr_t ctxaddr, const struct fwcommoncontext *ctx)
  * The PM returns the pages by itself and raises ``PM_3D_MEM_FREE`` after
  * ``PIXELBE_END_RENDER`` (Q16k/Q16l); in a small render both arrive together,
  * so the interrupt task may already have seen it (E038). It is awaited for
- * at most :c:macro:`EXP_MEM_FREE_US`, then the PM MMU is invalidated.
+ * at most :c:macro:`PM_3D_MEM_FREE_TIMEOUT_US`, then the PM MMU is invalidated.
  *
  * - A partial render sets ``HWRT_FLAGS_PRIOR_PR`` (the next partial renders
  *   and the final render load what it stored), tells the SPM, and keeps the
@@ -832,7 +853,7 @@ void frag_done(struct dm_state *s)
 	const uint8_t *hwrt = fwptr(s->hwrt);
 	bool freed = cr_read32(CR_DBG_IRQ_LASTEV) & EV_PM_3D_MEM_FREE;
 
-	for (uint32_t us = 0; !freed && us < EXP_MEM_FREE_US; us += 10) {
+	for (uint32_t us = 0; !freed && us < PM_3D_MEM_FREE_TIMEOUT_US; us += 10) {
 		if ((freed = cr_read32(CR_EVENT_STATUS) & EV_PM_3D_MEM_FREE))
 			break;
 		udelay(10);

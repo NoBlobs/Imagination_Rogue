@@ -17,8 +17,10 @@ test catalogue is in the repository's ``docs/tests.rst``.
 ``all`` runs every group except ``hwr`` and ``prio``, which are run on their
 own.
 
-Results (2026-11-30)
-====================
+Results BXE-2-32
+================
+
+Run on 2026-11-30.
 
 Setup:
 
@@ -139,3 +141,79 @@ The two skips are features Mesa ``pvr`` does not expose, with any firmware:
 The ``hwr`` results are not a regression: the previous firmware (2026-11-29)
 gives exactly the same, and the lockup behaviour (fence signalled, no device
 lost) is also the manufacturer's firmware's (:doc:`/firmware/status-and-experiments`).
+
+Results BXM-4-64
+================
+
+Run on 2026-12-01, during the bring-up of the BXM firmware (``bvnc/36.56.104.183``).
+
+Setup:
+
+.. list-table::
+   :widths: 24 76
+
+   * - Board
+     - SpacemiT K3 Pico-ITX (BXM-4-64 MC1, ``36.56.104.183``), Arch Linux on the UFS
+   * - Firmware
+     - ``free_rogue_36.56.104.183_v1.1.fw`` (SHA-256 ``dcb44399…``), installed as
+       ``powervr/rogue_36.56.104.183_v1.fw``; the kernel logs
+       ``FW version v1.1 (build 1 OS)``
+   * - Kernel
+     - ``7.4.0-rc4-00021-g39f8ac690b24`` (``patchs-linux``), ``powervr`` loaded with
+       ``exp_hw_support=1``
+   * - Mesa
+     - cross-compiled on the PC: main ``ad9b5de2dbe7`` without patches, the same with
+       ``patchs-mesa`` 01 and 02, and main ``d6ad437c38f`` without and with the patches
+   * - testGpuFwVulkan
+     - 0.3
+
+``all`` (``-k -L 30``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 18 18 18
+
+   * - Mesa
+     - Pass
+     - Fail
+     - Skip
+   * - main ``ad9b5de2dbe7``, no patches
+     - 10
+     - 39
+     - 2
+   * - main ``ad9b5de2dbe7`` + 01 + 02
+     - 10
+     - 39
+     - 2
+   * - main ``d6ad437c38f``, no patches
+     - 11
+     - 38
+     - 2
+   * - main ``d6ad437c38f`` + 01 + 02
+     - 11
+     - 38
+     - 2
+
+Passing with every Mesa: ``queries``, ``formats``, the four compute tests (``pre-cdm``,
+``resources``, ``compute-dims``, ``subgroups``), ``image-copy``, ``texture2``, ``sync`` and
+``robust``; main ``d6ad437c38f`` also passes ``render-cread``. ``local-read`` and ``sparse`` are
+skipped, as on the BXE. ``hwr`` and ``prio`` were not run.
+
+Almost every other test fails for one reason: **a transfer (TQ) larger than about ten 16×16
+tiles faults on the BXM**, and the battery reads results back with ``vkCmdCopyImageToBuffer``,
+which is such a transfer. The failures therefore say little about the render itself:
+
+- ``sizes -s WxH`` passes up to 32×64, 64×32 and 65×32 and fails from 64×33, 96×32 and 64×64
+  up; ``image-copy`` passes because its copies are 32×32.
+- ``render-cread`` (the same render read back by a compute shader) passes at 64×64 and
+  256×256, so the render is right there. With main ``ad9b5de2dbe7`` one 16×16 tile of the
+  128×16 render is wrong; main ``d6ad437c38f`` renders it right.
+- The firmware trace of a failing transfer: it is a ``FAST_SCALE`` transfer
+  (``isp_render`` = 3); the first tile is right and the fault follows on the second. The
+  transfer command is the same as on the BXE except ``ISP_CTL`` (6 ISP pipes instead of 2);
+  forcing 2 pipes changes nothing.
+- The patches change no result on the BXM: the tests they fix read back through a transfer
+  and fail before them.
+
+The large-transfer fault is open.
+

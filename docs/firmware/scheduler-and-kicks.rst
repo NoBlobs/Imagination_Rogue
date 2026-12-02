@@ -190,6 +190,10 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
   words ``0x0FA0``/``0x0FA8``, ISP and PBE banks, launches via
   ``ISP_RENDER`` + ``0x0F00 = 1``, waits for ``PIXELBE_END_RENDER`` and
   ``PM_3D_MEM_FREE`` (:exp:`E038`), and writes back updated free-list counts.
+  The wait for ``PM_3D_MEM_FREE`` is bounded by ``PM_3D_MEM_FREE_TIMEOUT_US``
+  (20 ms, :exp:`E066`): a partial render at the free list maximum needs about
+  9 ms, and giving up earlier lets the geometry reload a free list the PM is
+  still writing.
 * **PM contexts** (``src/pm.c``, :exp:`E041`): ``pm_slots[]`` records which
   HWRTData and free lists each PM context holds. Before another HWRTData is
   loaded into a context, its live free-list state is stored back
