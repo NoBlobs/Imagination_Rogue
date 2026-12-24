@@ -22,7 +22,7 @@ is never run, read or disassembled, and no dirty-team material is used.
 | GPU | BVNC | SoC | Experiments |
 |---|---|---|---|
 | BXE-2-32 | `36.29.52.182` | SpacemiT K1 | [36.29.52.182/](36.29.52.182/README.md) (E001…) |
-| BXM-4-64 | `36.56.104.183` | SpacemiT K3 | none yet |
+| BXM-4-64 | `36.56.104.183` | SpacemiT K3 | [36.56.104.183/](36.56.104.183/README.md) (E001…) |
 
 Experiment ids are numbered per GPU. The Sphinx role ``:exp:`E013` `` links an
 experiment of the BXE-2-32; ``:exp:`36.56.104.183/E001` `` names the GPU

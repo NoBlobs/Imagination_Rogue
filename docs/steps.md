@@ -235,7 +235,8 @@ render (catalogue reset, `INIT_PAGE` source), in the form of the load commands.
 3. Invalidate the PM slots on HWR.
 4. Return the right cleanup bits (`CMD_EXECUTED`, or `| CLEANUP_BUSY` while in use) for
    HWRTData, free lists and ZS buffers.
-5. The PM 3D timeout sequence (`0x03E0`, `0x0388`, `0x0298`, `0x01C8`, event bit 8).
+5. The PM 3D timeout sequence (`0x03E0`, `0x0388`, `0x0298`, `0x01C8`, event bit 8): done for
+   completed renders (`pm_3d_timeout()`, E067); not used in a recovery yet.
 
 **Spec:** `hardware-recovery.md`, `partial-render-spm.md` ("Freelist reconstruction after
 HWR"), `observed-sequences.md` ("PM 3D timeout").

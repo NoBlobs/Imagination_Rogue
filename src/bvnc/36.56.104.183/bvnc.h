@@ -114,13 +114,18 @@
 /**
  * Section 3.2: PDS controls and initial TPU tags, before the init-done
  * polls ({ register, value }, broadcast writes).
+ *
+ * The order matters: 0x0630 = 1 must come after the other registers. In the
+ * specification's order (by address) most renders and transfers lose tiles
+ * and lock up (docs/logRefs/36.56.104.183/E001).
  */
 #define BVNC_INIT_PRE_POLL \
 	{ 0x0600, 0x94939300 }, { 0x0604, 0x00800000 }, { 0x0608, 0x01 }, \
-	{ 0x0630, 0x01 }, { 0x0640, 0x07 }, { 0x0648, 0x01 }, { 0x0658, 0x1B }, \
+	{ 0x0640, 0x07 }, { 0x0648, 0x01 }, { 0x0658, 0x1B }, \
 	{ 0x0698, 0x09 }, { 0x06C0, 0x1D }, { 0x0720, 0x15 }, \
 	{ 0x18C0, 0x007FC000 }, { 0x18C8, 0x007FC000 }, \
-	{ 0x18D0, 0x007FC000 }, { 0x18E0, 0x007FC000 }
+	{ 0x18D0, 0x007FC000 }, { 0x18E0, 0x007FC000 }, \
+	{ 0x0630, 0x01 }
 
 /**
  * Sections 4.1 to 4.3, after the init-done polls, in the specification's

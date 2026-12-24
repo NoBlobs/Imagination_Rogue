@@ -8,10 +8,12 @@ Fixes to Mesa's `pvr` driver found while running the testGpuFwVulkan battery wit
 They are kept here as patches, not as local changes in a Mesa tree. Like Mesa, they are under the
 MIT license.
 
-**Base:** Mesa `main` at `d6ad437c38f` ("radv: workaround a SDMA issue with DCC and E5B9G9R9 on
-GFX10.3", 2026-12-01). Apply them in folder order. Until 2026-12-01 the base was `ad9b5de2dbe7`;
-patches 01 and 02 apply unchanged on both, 03 only on the new base (it fixes code that main
-introduced after `ad9b5de2dbe7`).
+**Base:** Mesa `main` at `f725b21c8d5` ("iris: fix autostrip_state initialization and setting",
+2026-12-23). Apply them in folder order. Earlier bases were `d6ad437c38f` (2026-12-01) and, before
+it, `ad9b5de2dbe7`. No patch needed a code change for this base; 02 was exported again only to
+refresh its context lines (its old context, from `ad9b5de2dbe7`, applied only as a 3-way merge, so
+`apply-patchs.py` took the result for unsaved work and refused a second run). Patch 03 fixes code
+that main introduced after `ad9b5de2dbe7`.
 
 They need a kernel that reports the firmware version (powervr UAPI 1.1.0,
 `DRM_PVR_DEV_QUERY_FW_INFO_GET`, in `patchs/patchs-linux/patchs-community-pvr`): without it Mesa assumes
@@ -69,14 +71,46 @@ Then run Vulkan programs with
 
 ## Result
 
+On `f725b21c8d5` (2026-12-23) the three patches apply and the driver builds (x86-64 with LLVM 22,
+and cross-compiled for riscv64 with GCC 14). testGpuFwVulkan 0.3 `all`, one run on each board:
+
+| Board | Firmware, kernel | Pass | Fail | Skip |
+|---|---|---|---|---|
+| BPI-F3 8 GB (BXE-2-32) | `c34472b3`, `7.4.0-rc4-00014-g1aec6762d79e` | 48 | 1 | 2 |
+| K3 Pico-ITX (BXM-4-64) | `dcb44399`, `7.4.0-rc4-00021-g39f8ac690b24` | 11 | 38 | 2 |
+
+- On the BXE `rta` and the eight `second-*` tests pass. The failure is `bigpb-layers`, as with the
+  three patches on `d6ad437c38f` (below). `hwr` and `prio` were not run.
+- On the BXM all 51 verdicts are the same as with `d6ad437c38f` + 01 + 02 in the same session. Most
+  of the failures come from the BXM transfer fault, so they say little about the patches.
+
+Main changed attachment clears between the two bases (`268634560a8`, `e5bcfeaf42c`: clears now also
+run when `vkCmdNextSubpass2` starts a new hardware render); no test got worse.
+
 With the three patches on `d6ad437c38f` (2026-12-01, BPI-F3 16 GB, firmware with the
 partial-render free-list fix): testGpuFwVulkan `all` gives 48 pass / 1 fail / 2 skip; `hwr` 0/4
-and `prio` 3/3 as before. The failure is `bigpb-layers`: Mesa main uses more parameter buffer, so
+and `prio` 3/3 as before. The failure is `bigpb-layers` (see the sweep below). The explanation written
+then, not yet proven: Mesa main uses more parameter buffer, so
 frame 1 runs a partial render on a render-target array. After a partial render Mesa's
 `pds_pr_bgnd` is the same CLEAR program as `pds_bgnd`, so the colour stored by the partial render
 is not reloaded (the manufacturer firmware gives the same image), and the firmware's partial
 render on a render-target array is still being fixed. Without the patches, main gives 41 pass /
 8 fail (`second-*`, `rta`, `bigpb-layers`).
+
+### Which Mesa commit makes `bigpb-layers` fail
+
+Measured on 2026-12-23 on the BPI-F3 8 GB (BXE-2-32), Linux 7.4 (`7.4.0-00022-gc83ecaf35c99`),
+firmware `c34472b3`, 4 million triangles, one run for each of 13 drivers built between `ad9b5de2dbe7`
+and `d6ad437c38f` (the old one ran twice):
+
+- The test passes up to `4fe65247ffb` and fails from **`5461852c06a`** ("pvr: convert kick usc program
+  to pdsc") on, always with the same 19456 wrong pixels in frame 1, layer 0, and no GPU reset.
+- That commit does not create the problem, it lowers the triangle count where it appears. With the
+  same firmware, on 7.4-rc4, the old Mesa already failed at 5 million (passed at 4), and the new one fails at 3.75 million
+  (passes at 3.5).
+- The cause is in our firmware, not in that commit: the layered render of frame 0 leaves 210 pages
+  unreturned, so frame 1 runs out of memory (E067 and E068, `docs/logRefs/36.29.52.182/`). With the fix in
+  `src/frag.c`, the test passes with both Mesa versions at 4 million triangles.
 
 On the old base, with patches 01 and 02, firmware v1.1 and the `patchs/patchs-linux` kernel (2026-11-30, BPI-F3 8 GB):
 testGpuFwVulkan `all` gives 48 pass / 2 skip, the same as the baseline

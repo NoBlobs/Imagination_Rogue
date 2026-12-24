@@ -2,18 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Thalles Campagnani
 """Apply the patches for the SpacemiT K1 (BXE-2-32) and K3 (BXM-4-64) GPUs on top
-of Linux v7.4-rc4.
+of Linux v7.4.
 
 Order:
   1. patchs-enable-k1-bxe_2_32  (power domain, powervr, DT, defconfig)
   2. patchs-community-k1        (only 05-bpif3-eeprom-mac: MAC from the EEPROM)
-  3. patchs-enable-k3-bxm_4_64  (only 04 and 05: powervr BXM-4-64, K3 DT)
-  4. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
-  5. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
-  6. patchs-bug-fix             (powervr driver fixes)
+  3. patchs-community-k3        (only 07-ufs: UFS host driver, for the K3 rootfs)
+  4. patchs-enable-k3-bxm_4_64  (only 04, 05 and 07: powervr BXM-4-64, K3 GPU and UFS DT)
+  5. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
+  6. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
+  7. patchs-bug-fix             (powervr driver fixes)
 
 The kernel is changed only through patches in these folders, never by hand in
-the tree. Every run recreates the branch from the original base (v7.4-rc4)
+the tree. Every run recreates the branch from the original base (v7.4)
 and applies each patch with `git am -3`, so the branch is always exactly the
 result of the patches.
 
@@ -38,7 +39,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-BASE = "v7.4-rc4"
+BASE = "v7.4"
 
 # Groups in application order: (folder, subfolders). With subfolders None,
 # every NN-* folder of the group is applied in alphabetical order; with a
@@ -50,15 +51,20 @@ BASE = "v7.4-rc4"
 # that patchs-enable-k1-bxe_2_32 already applies, and 02 to 04 are not part
 # of this branch.
 #
-# From patchs-enable-k3-bxm_4_64 only 04 (BVNC 36.56.104.183 in powervr) and
-# 05 (GPU node in k3.dtsi and on the Pico-ITX) are applied: 01 and 02 are
+# From patchs-community-k3 only 07 (UFS host driver) is applied: the K3 boots
+# from UFS and v7.4 has no driver for it.
+#
+# From patchs-enable-k3-bxm_4_64 only 04 (BVNC 36.56.104.183 in powervr), 05
+# (GPU node in k3.dtsi and on the Pico-ITX) and 07 (the same for UFS) are applied: 01 and 02 are
 # identical to the K1 ones (same patch-id), 06 has the same diff as the K1
 # 05-defconfig, and 03 (probe without power-domains) is an alternative not
 # needed when the power domain works (see its README).
 GROUPS = [
     ("patchs-enable-k1-bxe_2_32", None),
     ("patchs-community-k1", ["05-bpif3-eeprom-mac"]),
-    ("patchs-enable-k3-bxm_4_64", ["04-pvr-bxm-4-64", "05-k3-gpu-dts"]),
+    ("patchs-community-k3", ["07-ufs"]),
+    ("patchs-enable-k3-bxm_4_64", ["04-pvr-bxm-4-64", "05-k3-gpu-dts",
+                                   "07-k3-ufs-dts"]),
     ("patchs-community-pvr", None),
     ("patchs-experimental", None),
     ("patchs-bug-fix", None),
@@ -173,7 +179,7 @@ def check_tree(tree, base, branch, patches, force):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Apply the K1 and K3 GPU patches on top of Linux v7.4-rc4.")
+        description="Apply the K1 and K3 GPU patches on top of Linux v7.4.")
     ap.add_argument("--tree", type=Path, default=HERE / "linux",
                     help="Linux tree (default: ./linux next to the script)")
     ap.add_argument("--base", default=BASE,

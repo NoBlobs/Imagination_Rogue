@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Thalles Campagnani
-"""Apply the patches for the `pvr` Vulkan driver on top of Mesa main (d6ad437c38f).
+"""Apply the patches for the `pvr` Vulkan driver on top of Mesa main (f725b21c8d5).
 
 Same model as ../patchs-linux/apply-patchs.py. The patches live in NN-*
 folders inside the patchs-* groups next to this script, applied in
@@ -43,8 +43,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# Mesa main, "radv: workaround a SDMA issue with DCC and E5B9G9R9 on GFX10.3" (2026-12-01).
-BASE = "d6ad437c38f"
+# Mesa main, "iris: fix autostrip_state initialization and setting" (2026-12-23).
+BASE = "f725b21c8d5"
 
 # patchs-* groups next to the script, with NN-name folders (upstream) inside;
 # and EXP-name folders (experiments) next to the script.

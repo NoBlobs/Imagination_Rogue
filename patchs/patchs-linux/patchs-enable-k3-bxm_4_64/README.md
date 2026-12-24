@@ -24,6 +24,7 @@ O que falta, e cada pasta fornece:
 | [04-pvr-bxm-4-64](04-pvr-bxm-4-64/README.md) | nosso | 1 | `powervr` reconhece o BVNC 36.56.104.183 (experimental) |
 | [05-k3-gpu-dts](05-k3-gpu-dts/README.md) | nosso | 2 | Nó `gpu@cac00000` no `k3.dtsi` e habilitação na Pico-ITX |
 | [06-defconfig](06-defconfig/README.md) | nosso | 1 | `SPACEMIT_PM_DOMAINS` e `DRM_POWERVR` no defconfig riscv |
+| [07-k3-ufs-dts](07-k3-ufs-dts/README.md) | nosso | 1 | Nó `ufs@c0e00000` e habilitação na Pico-ITX, que tem o rootfs na UFS |
 
 As pastas 01 e 02 são idênticas às de `../patchs-enable-k1-bxe_2_32`: o
 driver de power domain é o mesmo para K1 e K3. A 06 tem o mesmo diff que a
@@ -32,8 +33,9 @@ aplicadas juntas sem tirar as duplicatas.
 
 ## Aplicar
 
-Pelo `../apply-patchs.py`, que monta K1 e K3 juntas a partir do v7.4-rc4
-(branch `k1-gpu`). Da K3 ele aplica só a 04 e a 05: a 01 e a 02 vêm da K1
+Pelo `../apply-patchs.py`, que monta K1 e K3 juntas a partir do **v7.4**
+(branch `k1-gpu`). Da K3 ele aplica só a 04, a 05 e a 07 (mais o driver UFS de
+`../patchs-community-k3/07-ufs`): a 01 e a 02 vêm da K1
 (mesmo patch-id), a 06 tem o mesmo diff que a 05-defconfig da K1, e a 03 é
 dispensável com o power domain funcionando.
 

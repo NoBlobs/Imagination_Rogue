@@ -193,7 +193,10 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
   The wait for ``PM_3D_MEM_FREE`` is bounded by ``PM_3D_MEM_FREE_TIMEOUT_US``
   (20 ms, :exp:`E066`): a partial render at the free list maximum needs about
   9 ms, and giving up earlier lets the geometry reload a free list the PM is
-  still writing.
+  still writing. A layered render waits for it after every layer, before it
+  launches the next one; otherwise the PM loses pages (:exp:`E068`). If the
+  event does not come after a final render, ``pm_3d_timeout()`` makes the PM
+  return the pages (:exp:`E067`).
 * **PM contexts** (``src/pm.c``, :exp:`E041`): ``pm_slots[]`` records which
   HWRTData and free lists each PM context holds. Before another HWRTData is
   loaded into a context, its live free-list state is stored back
