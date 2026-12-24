@@ -47,6 +47,7 @@ BXE-2-32, `testGpuFwVulkan all` gives 49 pass, 0 fail, 2 skip and 0 resets, twic
 
 ## Open
 
-- Which of the later registers (`0x0640`..`0x0720`, `0x18C0`..`0x18E0`) it depends on.
+- Which of the later registers (`0x0640`..`0x0720`, `0x18C0`..`0x18E0`) it depends on. Answered in
+  E002: `0x0720`.
 
 **Clean-room note.** Found by comparing our own two implementations on the GPU.

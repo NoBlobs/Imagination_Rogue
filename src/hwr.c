@@ -77,8 +77,11 @@ static uint32_t running_job_ref(const struct dm_state *s)
  *     mmu_status: ``BIF_FAULT_BANK0_MMU_STATUS`` of a page fault, else 0.
  *     req_status: ``BIF_FAULT_BANK0_REQ_STATUS`` of a page fault, else 0;
  *         its address field is reported as the fault address.
+ *     guilty: Bit mask of the data masters that caused the reset. The others
+ *         that are running lose their command too, but are reported as
+ *         innocent and without the fault address.
  */
-void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
+void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint32_t guilty)
 {
 	uint32_t busy = 0;
 	uint32_t ev = cr_read32(CR_EVENT_STATUS);
@@ -192,13 +195,17 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status)
 	for (uint32_t d = 0; d < DM_MAX; d++) {
 		if (!(busy & (1u << d)))
 			continue;
+		bool g_dm = guilty & (1u << d);
+		uint32_t why = pf ? (g_dm ? CONTEXT_RESET_REASON_GUILTY_LOCKUP :
+					    CONTEXT_RESET_REASON_INNOCENT_LOCKUP) :
+				    (g_dm ? CONTEXT_RESET_REASON_GUILTY_OVERRUNING :
+					    CONTEXT_RESET_REASON_INNOCENT_OVERRUNING);
+
 		stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : HWRTYPE_OVERRUN,
 			      pf ? req_status : 0, pf ? mmu_status : 0, lost[d].pc, ev,
 			      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);
-		stats_notify_context_reset(lost[d].ctx, d,
-					   pf ? CONTEXT_RESET_REASON_GUILTY_LOCKUP :
-						CONTEXT_RESET_REASON_GUILTY_OVERRUNING,
-					   lost[d].job_ref, lost[d].pc, pf, pf ? fault_addr : 0);
+		stats_notify_context_reset(lost[d].ctx, d, why, lost[d].job_ref, lost[d].pc,
+					   pf && g_dm, pf && g_dm ? fault_addr : 0);
 	}
 
 	TRACE(SFID_HWR_62, hwr_counter);
@@ -276,7 +283,7 @@ static bool hcs_check(uint64_t now)
 		      (uint32_t)(dl >> 32), (uint32_t)dl);
 		TRACE(SFID_MAIN_132, d);
 		memset(hcs_deadline, 0, sizeof(hcs_deadline));
-		hwr_recover(HWR_REASON_LOCKUP, 0, 0);
+		hwr_recover(HWR_REASON_LOCKUP, 0, 0, 1u << d);
 		return true;
 	}
 	return false;
@@ -310,7 +317,7 @@ void hwr_watchdog(void)
 
 		if (now - dms[d].kick_time > limit) {
 			TRACE(SFID_HWR_1, d, dms[d].ctx);
-			hwr_recover(HWR_REASON_LOCKUP, 0, 0);
+			hwr_recover(HWR_REASON_LOCKUP, 0, 0, 1u << d);
 			return;
 		}
 	}

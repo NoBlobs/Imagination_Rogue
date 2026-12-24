@@ -12,6 +12,7 @@ freq-table-hz is not in the binding example, but ufshcd-pltfrm only builds
 its clock list when it (or an OPP table) is present: without it the clocks
 are never enabled and the disk is not found.
 
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
  arch/riscv/boot/dts/spacemit/k3-pico-itx.dts |  4 ++++
  arch/riscv/boot/dts/spacemit/k3.dtsi         | 13 +++++++++++++

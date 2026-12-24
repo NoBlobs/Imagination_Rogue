@@ -1,37 +1,33 @@
-# 02 – pmdomain: driver de power domain da SpacemiT K1/K3
+# 02 – pmdomain: power domain driver of the SpacemiT K1/K3
 
-**Origem:** comunidade, Yixun Lan (`dlan@kernel.org`).
-**Série:** "[PATCH v5 0/2] PM: spacemit: Add power domain support" (2026-11-18),
-<https://patch.msgid.link/20261118-04-k3-pm-support-v5-0-42394acdf3e3@kernel.org>
-(o wiki `../../patchs-community-k3/Home.mediawiki` ainda aponta para a v3).
-**Estado:** em review. Mesmo mbox de
-`../../patchs-community-k3/01-power-domain/`.
-**Depende de:** pasta 01.
+**Origin:** community, Yixun Lan (`dlan@kernel.org`).
+**Series:** "[PATCH v5 0/2] PM: spacemit: Add power domain support" (2026-11-18),
+<https://patch.msgid.link/20261118-04-k3-pm-support-v5-0-42394acdf3e3@kernel.org> (the wiki
+`../../patchs-community-k3/Home.mediawiki` still points to v3).
+**Status:** under review. Same mbox as in `../../patchs-community-k3/01-power-domain/`.
+**Depends on:** folder 01.
 
-## Por que é necessária
+## Why it is needed
 
-O binding da K3 que entrou no mainline exige um `power-domains` para
-`spacemit,k3-gpu`, e o `powervr` faz `dev_pm_domain_attach` no probe. Este é
-o provider desse domínio.
+The K3 binding that went into mainline requires a `power-domains` for `spacemit,k3-gpu`, and `powervr`
+calls `dev_pm_domain_attach` in the probe. This is the provider of that domain.
 
 ## Patches
 
-1. `0001-dt-bindings-power-…-controll.patch`: cria
-   `include/dt-bindings/power/spacemit,k3-power.h` (e o da K1). A GPU da K3 é
+1. `0001-dt-bindings-power-…-controll.patch`: creates
+   `include/dt-bindings/power/spacemit,k3-power.h` (and the one of the K1). The GPU of the K3 is
    `K3_PMDOMAIN_GPU` = 1.
 2. `0002-pmdomain-spacemit-Add-power-domain-driver.patch`:
-   `drivers/pmdomain/spacemit/spacemit-pm-domains.c`
-   (`CONFIG_SPACEMIT_PM_DOMAINS`).
+   `drivers/pmdomain/spacemit/spacemit-pm-domains.c` (`CONFIG_SPACEMIT_PM_DOMAINS`).
 
-## Como a K3 liga a GPU
+## How the K3 powers the GPU on
 
-Diferente da K1, na K3 o domínio da GPU usa o **modo hardware**
-(`use_hw = true`): para ligar, o driver seta `auto_pwr_on` (bit 0) e
-`hw_mode` (bit 4) no registrador `0xd0` da APMU, espera ~300 µs e confere o
-bit 8 do registrador de status. A sequência de SLEEP1/SLEEP2/ISO fica a cargo
-do próprio hardware.
+Unlike on the K1, on the K3 the GPU domain uses the **hardware mode** (`use_hw = true`): to power on,
+the driver sets `auto_pwr_on` (bit 0) and `hw_mode` (bit 4) in register `0xd0` of the APMU, waits about
+300 µs and checks bit 8 of the status register. The hardware itself takes care of the SLEEP1/SLEEP2/ISO
+sequence.
 
-## Notas
+## Notes
 
-O kernel vendor (`spacemit-com/linux-6.18`, `k3.dtsi`) usa um nó de power
-domain próprio (`&power K3_PMU_GPU_PWR_DOMAIN`), que não existe no mainline.
+The vendor kernel (`spacemit-com/linux-6.18`, `k3.dtsi`) uses a power domain node of its own
+(`&power K3_PMU_GPU_PWR_DOMAIN`), which does not exist in mainline.

@@ -718,17 +718,25 @@ bool kick_task(uint32_t dm, fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
  * Handle an MMU page fault while a data master runs.
  *
  * Traces the fault status of bank 0, clears the event and starts the
- * hardware recovery (:c:func:`hwr_recover`).
+ * hardware recovery (:c:func:`hwr_recover`). The ``CAT_BASE`` field of the
+ * status names the BIF slot, so the guilty data masters are the ones bound to
+ * it: only those of one memory context. When none is, every running one is
+ * taken as guilty.
  */
 static void mmu_fault(void)
 {
 	uint64_t mmu = cr_read64(CR_BIF_FAULT_BANK0_MMU_STATUS);
 	uint64_t req = cr_read64(CR_BIF_FAULT_BANK0_MMU_STATUS + 8);
+	uint32_t slot = MMU_STATUS_CAT_BASE(mmu);
+	uint32_t guilty = 0;
 
 	TRACE(SFID_HWR_80, 0, (uint32_t)(mmu >> 32), (uint32_t)mmu,
 	      (uint32_t)(req >> 32), (uint32_t)req);
 	cr_write32(CR_EVENT_CLEAR, EV_MMU_PAGE_FAULT);
-	hwr_recover(HWR_REASON_MMU_FAULT, mmu, req);
+	for (uint32_t d = 0; (mmu & MMU_STATUS_FAULT) && d < DM_MAX; d++)
+		if (dms[d].busy && dms[d].bif_slot == slot)
+			guilty |= 1u << d;
+	hwr_recover(HWR_REASON_MMU_FAULT, mmu, req, guilty ? guilty : ~0u);
 }
 
 /**

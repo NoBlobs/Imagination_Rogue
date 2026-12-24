@@ -1,17 +1,16 @@
-# 05 – riscv: dts: nó da GPU na K3 e habilitação na Pico-ITX
+# 05 – riscv: dts: GPU node of the K3, enabled on the Pico-ITX
 
-**Origem:** nosso. Endereço, IRQ, clock e reset tirados do `k3.dtsi` do
-kernel vendor (`spacemit-com/linux-6.18`, branch `k3-br-v1.0.y`, nó
-`imggpu@cac00000`), reescritos no formato do binding do mainline.
-**Depende de:** pasta 02 (`spacemit,k3-power.h` e `K3_PMDOMAIN_GPU`).
+**Origin:** ours. The address, IRQ, clock and reset come from the `k3.dtsi` of the vendor kernel
+(`spacemit-com/linux-6.18`, branch `k3-br-v1.0.y`, node `imggpu@cac00000`), rewritten in the format of
+the mainline binding.
+**Depends on:** folder 02 (`spacemit,k3-power.h` and `K3_PMDOMAIN_GPU`).
 
 ## Patches
 
 ### 0001 – `riscv: dts: spacemit: k3: Add GPU node`
 
-Em `arch/riscv/boot/dts/spacemit/k3.dtsi`, direto em `soc` (que já é
-`dma-noncoherent` e tem `interrupt-parent = <&saplic>`), antes de `eth0`
-para manter a ordem de endereços:
+In `arch/riscv/boot/dts/spacemit/k3.dtsi`, directly under `soc` (which is already `dma-noncoherent` and
+has `interrupt-parent = <&saplic>`), before `eth0` to keep the address order:
 
 ```dts
 gpu: gpu@cac00000 {
@@ -27,24 +26,22 @@ gpu: gpu@cac00000 {
 };
 ```
 
-| Propriedade | Mainline | Vendor |
+| Property | Mainline | Vendor |
 |---|---|---|
-| `compatible` | `spacemit,k3-gpu`, `img,img-bxm-4-64`, `img,img-rogue` | `img,rgx` (DDK proprietário) |
-| `reg` | `0xcac00000`, 512 KiB | igual (`reg-names` removido) |
-| `interrupts` | APLIC 75, nível alto | igual (`interrupt-names` removido) |
-| `clocks` | `CLK_APMU_GPU`, nome `core` | igual, nome `clk_rgx` |
-| `resets` | `RESET_APMU_GPU` | igual |
-| `power-domains` | `&syscon_apmu K3_PMDOMAIN_GPU` | `&power K3_PMU_GPU_PWR_DOMAIN` (nó que não existe no mainline) |
+| `compatible` | `spacemit,k3-gpu`, `img,img-bxm-4-64`, `img,img-rogue` | `img,rgx` (proprietary DDK) |
+| `reg` | `0xcac00000`, 512 KiB | same (`reg-names` removed) |
+| `interrupts` | APLIC 75, level high | same (`interrupt-names` removed) |
+| `clocks` | `CLK_APMU_GPU`, name `core` | same, name `clk_rgx` |
+| `resets` | `RESET_APMU_GPU` | same |
+| `power-domains` | `&syscon_apmu K3_PMDOMAIN_GPU` | `&power K3_PMU_GPU_PWR_DOMAIN` (a node that does not exist in mainline) |
 
-Ficaram de fora do vendor: `operating-points-v2` (tabela de OPP, de 409 MHz
-para cima), `#cooling-cells` e `thermal-zone`. O `powervr` do mainline não
-faz DVFS, e o binding não tem essas propriedades.
+Left out from the vendor node: `operating-points-v2` (OPP table, from 409 MHz up), `#cooling-cells` and
+`thermal-zone`. The mainline `powervr` has no DVFS, and the binding does not have these properties.
 
-É o mesmo endereço e o mesmo IRQ da GPU da K1.
+The address and the IRQ are the same as for the GPU of the K1.
 
 ### 0002 – `riscv: dts: spacemit: k3-pico-itx: Enable GPU`
 
-`&gpu { status = "okay"; };` em `k3-pico-itx.dts`, depois de `&eth0`. A
-GPU não depende de nada da placa, então `k3-com260-ifx` e
-`k3-deepcomputing-fml13v05` só precisam da mesma linha; ficaram de fora por
-não terem sido testadas.
+`&gpu { status = "okay"; };` in `k3-pico-itx.dts`, after `&eth0`. The GPU does not depend on anything
+on the board, so `k3-com260-ifx` and `k3-deepcomputing-fml13v05` only need the same line; they were left
+out because they were not tested.

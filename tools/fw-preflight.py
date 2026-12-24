@@ -6,27 +6,31 @@
 Checks of docsClean/board-testing-oracle.md section 2, against the public
 pvr_fw_info.h layout:
   1. size is a multiple of 4096 (FW_BLOCK_SIZE);
-  2. the info header in the last block: info_version 3, BVNC 36.29.52.182,
+  2. the info header in the last block: info_version 3, a BVNC of src/bvnc/,
      PVR_FW_FLAGS_OPEN_SOURCE, fw_version_major >= 1, layout_entry_num <= 8,
      a device-info block that fits;
   3. layout entries of each kind (code / data) do not overlap;
   4. every ELF PT_LOAD segment fits in a layout entry, and the ELF flags are
      microMIPS o32 (0x72001001).
 
-usage: fw-preflight.py <file.fw>   (exit status 0 = pass)
+usage: fw-preflight.py <file.fw> [b.v.n.c]   (exit status 0 = pass)
+
+With a BVNC the container must be for that GPU; without it, for any GPU of
+src/bvnc/.
 """
+import os
 import struct
 import sys
 
 FW_BLOCK = 4096
-BVNC = (36 << 48) | (29 << 32) | (52 << 16) | 182
+BVNC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "bvnc")
 SEC_NAMES = {4: "MIPS_CODE", 5: "MIPS_EXCEPTIONS_CODE", 6: "MIPS_BOOT_CODE",
              7: "MIPS_PRIVATE_DATA", 8: "MIPS_BOOT_DATA", 9: "MIPS_STACK"}
 TYPE_NAMES = {0: "NONE", 1: "CODE", 2: "DATA", 3: "COREMEM_CODE", 4: "COREMEM_DATA"}
 ELF_FLAGS = 0x72001001
 
 
-def main(path):
+def main(path, want=None):
     data = open(path, "rb").read()
     errors = []
 
@@ -44,7 +48,11 @@ def main(path):
     (info_version, header_len, n_ent, ent_size, bvnc, page_size, flags,
      vmaj, vmin, vbuild, devinfo_size, _pad) = struct.unpack_from("<IIIIQIIHHIII", data, hdr_off)
     check(info_version == 3, f"info_version {info_version} == 3")
-    check(bvnc == BVNC, f"bvnc {bvnc:#018x} == 36.29.52.182")
+    name = ".".join(str(bvnc >> shift & 0xFFFF) for shift in (48, 32, 16, 0))
+    if want:
+        check(name == want, f"bvnc {name} == {want}")
+    else:
+        check(os.path.isdir(os.path.join(BVNC_DIR, name)), f"bvnc {name} is in src/bvnc/")
     check(flags & 1, f"flags {flags:#x} has PVR_FW_FLAGS_OPEN_SOURCE")
     check(vmaj >= 1, f"fw version v{vmaj}.{vmin} (build {vbuild}) has major >= 1")
     check(n_ent <= 8, f"layout_entry_num {n_ent} <= 8")
@@ -92,7 +100,7 @@ def main(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print(__doc__)
         sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

@@ -1,97 +1,93 @@
-# Patches: GPU BXE-2-32 da SpacemiT K1 no Linux 7.4-rc4
+# Patches: the BXE-2-32 GPU of the SpacemiT K1 on Linux 7.4
 
-Estes patches fazem a GPU Imagination **BXE-2-32 MC1** (BVNC `36.29.52.182`)
-da SoC SpacemiT K1 funcionar com o driver `powervr` do mainline, a partir do
-Linux **v7.4-rc4** puro (`b6a9fa34ce41`).
+These patches make the Imagination **BXE-2-32 MC1** GPU (BVNC `36.29.52.182`) of the SpacemiT K1 SoC
+work with the mainline `powervr` driver. They were written on a clean **v7.4-rc4** (`b6a9fa34ce41`)
+and also apply on v7.4.
 
-O que o v7.4-rc4 já tem:
+What v7.4-rc4 already has:
 
-- o binding `spacemit,k1-gpu` + `img,img-bxe-2-32` em
+- the `spacemit,k1-gpu` + `img,img-bxe-2-32` binding in
   `Documentation/devicetree/bindings/gpu/img,powervr-rogue.yaml`;
-- o clock `CLK_GPU` e o reset `RESET_GPU` da APMU;
-- `#power-domain-cells` no nó `syscon_apmu`, mas **sem driver** de power domain.
+- the `CLK_GPU` clock and the `RESET_GPU` reset of the APMU;
+- `#power-domain-cells` in the `syscon_apmu` node, but **no** power domain driver.
 
-O que falta, e cada pasta fornece:
+What is missing, and which folder provides it:
 
-| Pasta | Origem | Commits | Para quê |
+| Folder | Origin | Commits | Purpose |
 |---|---|---|---|
-| [01-clk-pm-aux](01-clk-pm-aux/README.md) | comunidade (Yixun Lan), aplicado em `spacemit/clk-for-next` | 2 | O CCU da APMU passa a criar o auxiliary device do power domain |
-| [02-power-domain](02-power-domain/README.md) | comunidade (Yixun Lan), série v5 em review | 2 | IDs dos domínios + driver `pmdomain` K1/K3 |
-| [03-pvr-bxe-2-32](03-pvr-bxe-2-32/README.md) | nosso | 1 | O `powervr` aceita o BVNC 36.29.52.182 (experimental) |
-| [04-k1-gpu-dts](04-k1-gpu-dts/README.md) | comunidade (Iker Pedrosa), v2 em review | 1 | Nó `gpu@cac00000` no `k1.dtsi`, ligado em todas as placas K1 |
-| [05-defconfig](05-defconfig/README.md) | nosso | 1 | `SPACEMIT_PM_DOMAINS` e `DRM_POWERVR` no defconfig riscv |
+| [01-clk-pm-aux](01-clk-pm-aux/README.md) | community (Yixun Lan), applied to `spacemit/clk-for-next` | 2 | the CCU of the APMU also creates the auxiliary device of the power domain |
+| [02-power-domain](02-power-domain/README.md) | community (Yixun Lan), v5 series under review | 2 | domain IDs + K1/K3 `pmdomain` driver |
+| [03-pvr-bxe-2-32](03-pvr-bxe-2-32/README.md) | ours | 1 | `powervr` accepts BVNC 36.29.52.182 (experimental) |
+| [04-k1-gpu-dts](04-k1-gpu-dts/README.md) | community (Iker Pedrosa), v2 under review | 1 | `gpu@cac00000` node in `k1.dtsi`, enabled on every K1 board |
+| [05-defconfig](05-defconfig/README.md) | ours | 1 | `SPACEMIT_PM_DOMAINS` and `DRM_POWERVR` in the riscv defconfig |
 
-A ordem importa: cada pasta depende das anteriores (o DT usa
-`K1_PMDOMAIN_GPU` da pasta 02, o power domain precisa do auxiliary device da
-pasta 01).
+The order matters: each folder depends on the previous ones (the DT uses `K1_PMDOMAIN_GPU` from
+folder 02, and the power domain needs the auxiliary device of folder 01).
 
-## Aplicar
+## Applying
+
+With `../apply-patchs.py`, which builds K1 and K3 together from v7.4 (branch `k1-gpu`):
 
 ```bash
-cd /home/thalles/0-git/NoBlobs/Imagination_BXE-2-32/patchs/patchs-linux/linux
-git switch -c k1-bxe-2-32 v7.4-rc4
+cd patchs/patchs-linux
+./apply-patchs.py
+```
+
+To apply only this series, from the kernel tree in `patchs/patchs-linux/linux`:
+
+```bash
+git switch -c k1-bxe-2-32 v7.4
 git am ../patchs-enable-k1-bxe_2_32/0*/*.patch
 ```
 
-O glob `0*/*.patch` já sai na ordem certa (pasta e depois número do patch).
-O clone já tem a branch `k1-bxe-2-32` com esses 7 commits aplicados. A versão
-anterior, com o nosso nó de DT, ficou na branch `k1-bxe-2-32-old`.
+The `0*/*.patch` glob already gives the right order (folder, then patch number).
 
-## Compilar
+## Building
 
 ```bash
-cd /home/thalles/0-git/NoBlobs/Imagination_BXE-2-32/patchs/patchs-linux/linux
+cd patchs/patchs-linux/linux
 make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe defconfig
 make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe -j$(nproc) Image modules dtbs
 ```
 
-Com um `.config` próprio, basta garantir:
+With your own `.config`, just make sure it has:
 
 ```
 CONFIG_SPACEMIT_K1_CCU=y
-CONFIG_SPACEMIT_PM_DOMAINS=m   (ou y)
+CONFIG_SPACEMIT_PM_DOMAINS=m   (or y)
 CONFIG_DRM_POWERVR=m
 ```
 
-## Rodar na placa
+## Running on the board
 
-1. Firmware: o driver pede `powervr/rogue_36.29.52.182_v1.fw`. O firmware
-   aberto deste projeto (`Imagination_BXE-2-32`, `build/rogue_36.29.52.182_v1.fw`)
-   vai em `/lib/firmware/updates/powervr/`. A Imagination também publica um
-   `rogue_36.29.52.182_v1.fw` binário em
-   <https://gitlab.freedesktop.org/imagination/linux-firmware> (branch
-   `powervr`); o de `updates/` tem prioridade sobre o do pacote.
-2. O núcleo está marcado como experimental, então o módulo só faz bind com:
+1. Firmware: the driver asks for `powervr/rogue_36.29.52.182_v1.fw`. The free firmware of this project
+   goes in `/lib/firmware/updates/powervr/`. Imagination also publishes a binary
+   `rogue_36.29.52.182_v1.fw` in <https://gitlab.freedesktop.org/imagination/linux-firmware> (branch
+   `powervr`); the one in `updates/` takes priority over the one of the package.
+2. The core is marked as experimental, so the module only binds with:
 
    ```bash
    sudo modprobe powervr exp_hw_support=1
    ```
 
-   ou `powervr.exp_hw_support=1` na linha de comando do kernel, ou
-   `options powervr exp_hw_support=1` em `/etc/modprobe.d/`.
-3. Conferir: `dmesg | grep -i powervr` mostra o BVNC 36.29.52.182 e a versão
-   do firmware; `/dev/dri/renderD*` aparece; `/sys/kernel/debug/pm_genpd/`
-   lista o domínio `gpu`.
+   or `powervr.exp_hw_support=1` on the kernel command line, or `options powervr exp_hw_support=1` in
+   `/etc/modprobe.d/`.
+3. Check: `dmesg | grep -i powervr` shows BVNC 36.29.52.182 and the firmware version;
+   `/dev/dri/renderD*` appears; `/sys/kernel/debug/pm_genpd/` lists the `gpu` domain.
 
-## Estado da verificação
+## Verification status
 
-- Os 7 patches aplicam limpo sobre o v7.4-rc4 com `git am`.
-- Compilação cruzada (GCC 16, `W=1`) de `drivers/clk/spacemit/`,
-  `drivers/pmdomain/spacemit/`, `drivers/gpu/drm/imagination/` e dos DTBs da
-  BPI-F3 e Milk-V Jupiter: sem erros e sem warnings novos (os avisos de
-  kernel-doc em `pvr_mmu.c` já existem no mainline).
-- `dt-validate` (dtschema) não está instalado nesta máquina, então
-  `make CHECK_DTBS=y` **não** foi rodado.
-- **Não testado na placa** com esta combinação exata. A versão anterior
-  (commit `00c08d3af3f6` do fork `NoBlobs/linux`, sobre v7.4-rc1) usava um
-  driver de power domain próprio com a mesma sequência de registradores
-  (`0xd0`, bits SLEEP1/SLEEP2/ISO) e foi a usada nos testes até agora.
+- The 7 patches apply cleanly with `git am`.
+- Cross build on v7.4-rc4 (GCC 16, `W=1`) of `drivers/clk/spacemit/`, `drivers/pmdomain/spacemit/`,
+  `drivers/gpu/drm/imagination/` and the DTBs of the BPI-F3 and Milk-V Jupiter: no errors and no new
+  warnings (the kernel-doc warnings in `pvr_mmu.c` are already in mainline).
+- `dt-validate` (dtschema) was not installed, so `make CHECK_DTBS=y` was **not** run.
+- **Tested on the BPI-F3 on 2026-12-23** with Linux 7.4 and the free firmware: `testGpuFwVulkan all`
+  gives 49 pass, 0 fail and 2 skip.
 
-## Antes de enviar upstream
+## Before sending upstream
 
-Os patches 03 e 05 (nossos) não têm `Signed-off-by`: adicione o seu
-(`git rebase --signoff v7.4-rc4..` na branch, ou `git commit --amend -s`)
-depois de revisar. Os patches 01, 02 e 04 são de outros autores e já seguem o
-caminho deles na lista; não devem ser reenviados, só citados como dependência.
-O 03 é o único que falta no lore para a GPU da K1 funcionar: ninguém enviou a
-entrada do BVNC 36.29.52.182.
+Patches 03 and 05 (ours) carry the author's `Signed-off-by`. Patches 01, 02 and 04 are by other
+authors and are already making their way through the list; they must not be sent again, only named as
+dependencies. 03 is the only one missing on lore for the K1 GPU to work: nobody has sent the entry for
+BVNC 36.29.52.182.

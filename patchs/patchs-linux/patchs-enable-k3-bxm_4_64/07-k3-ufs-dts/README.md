@@ -1,14 +1,18 @@
-# 07-k3-ufs-dts
+# 07 – riscv: dts: UFS node of the K3, enabled on the Pico-ITX
 
-Nó `ufs@c0e00000` no `k3.dtsi` e habilitação na Pico-ITX. Sem ele, e sem o driver de
-`../../patchs-community-k3/07-ufs`, o kernel não encontra a UFS e não monta o rootfs da placa.
+**Origin:** ours.
 
-A série do driver (v9) não traz mais o patch de DTS. O nó segue o exemplo do binding
-`spacemit,k3-ufshc.yaml` dessa série.
+The `ufs@c0e00000` node in `k3.dtsi`, enabled on the Pico-ITX. Without it, and without the driver in
+`../../patchs-community-k3/07-ufs`, the kernel does not find the UFS and does not mount the root
+filesystem of the board.
 
-`freq-table-hz` não está no exemplo do binding, mas é necessária: sem ela (ou uma tabela OPP) o
-`ufshcd-pltfrm` ignora a lista de clocks, eles nunca são ligados e o boot para esperando o rootfs.
+The driver series (v9) no longer has the DTS patch. The node follows the example of the
+`spacemit,k3-ufshc.yaml` binding of that series.
 
-Testado em 2026-12-23 na K3 Pico-ITX de 16 GB com o Linux 7.4 (`7.4.0-00022`): a placa inicia pela
-UFS, `systemctl is-system-running` responde `running`, o `powervr` carrega e os 11 testes do
-`testGpuFwVulkan` que passavam no 7.4-rc4 continuam passando.
+`freq-table-hz` is not in the example of the binding, but it is needed: without it (or an OPP table)
+`ufshcd-pltfrm` ignores the list of clocks, they are never enabled and the boot stops waiting for the
+root filesystem.
+
+Tested on 2026-12-23 on the 16 GB K3 Pico-ITX with Linux 7.4 (`7.4.0-00022`): the board boots from the
+UFS, `systemctl is-system-running` answers `running`, `powervr` loads, and the 11 tests of
+`testGpuFwVulkan` that passed on 7.4-rc4 still pass.

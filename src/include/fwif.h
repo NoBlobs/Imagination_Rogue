@@ -706,8 +706,12 @@ static_assert(sizeof(struct hwrinfobuf) == 0x920);
 #define CONTEXT_RESET_FLAG_PF                (1u << 0)
 /** Context reset reason: the context locked up (used for page faults). */
 #define CONTEXT_RESET_REASON_GUILTY_LOCKUP     1u
+/** Context reset reason: another context locked up. */
+#define CONTEXT_RESET_REASON_INNOCENT_LOCKUP   2u
 /** Context reset reason: the context overran its deadline. */
 #define CONTEXT_RESET_REASON_GUILTY_OVERRUNING 3u
+/** Context reset reason: another context overran its deadline. */
+#define CONTEXT_RESET_REASON_INNOCENT_OVERRUNING 4u
 
 /** Data of a context reset notification (``rogue_fwif_fwccb_cmd_context_reset_data``). */
 struct fwccb_context_reset {

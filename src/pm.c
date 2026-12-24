@@ -110,8 +110,12 @@ void pm_select(uint32_t ctx)
 		a = (a & ~0x10000u) | 0x100u;
 		b = (b & ~0x100u) | 0x1u;
 	} else {
-		a |= 0x10000u;
-		b |= 0x100u;
+		/*
+		 * Context 0's bits too: they are 0 if the fragment is the first
+		 * PM load after a power-on (E071).
+		 */
+		a |= 0x10100u;
+		b |= 0x101u;
 	}
 	cr_write32(CR_PM_CTX_SEL_A, a);
 	cr_write32(CR_PM_CTX_SEL_B, b);

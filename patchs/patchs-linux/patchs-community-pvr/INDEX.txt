@@ -15,7 +15,7 @@ Components:
                     expected in v7.5. DRM_PVR_DEV_QUERY_FW_INFO_GET + driver
                     version 1.1.0. Mesa needs it to enable render-target
                     arrays; without it Mesa assumes firmware 1.0
-                    (Imagination_BXE-2-32/docs/logRefs E045, E048).
+                    (docs/logRefs/36.29.52.182 E045, E048).
 
 Applies cleanly on v7.4-rc4, and on top of ../patchs-enable-k1-bxe_2_32,
 ../patchs-enable-k3-bxm_4_64 and ../patchs-bug-fix.

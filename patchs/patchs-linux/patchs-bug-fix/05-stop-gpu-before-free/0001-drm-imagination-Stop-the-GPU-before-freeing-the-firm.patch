@@ -1,0 +1,199 @@
+From eb6bd3bf61d67b2077f02212818ccceaba911829 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 23 Dec 2026 23:02:30 -0300
+Subject: [PATCH] drm/imagination: Stop the GPU before freeing the firmware
+ memory
+
+pvr_remove() calls pm_runtime_suspend() to stop the firmware, ignores its
+result and frees the memory shared with the firmware. The suspend does
+nothing when there is still a runtime PM reference (for example with
+"on" in power/control), after an earlier runtime PM error, when the
+device is lost (pvr_power_device_suspend() then fails in
+drm_dev_enter()), or when the firmware does not become idle in time. The
+firmware then keeps running from pages that belong to someone else. Its
+interrupt handler alone writes to its stack all the time.
+
+This was found on a SpacemiT K3 (BXM-4-64) as an oops in
+__zap_vma_range() one second after the module was unloaded: a page of
+the firmware stack had been reused as a user page table and was full of
+the interrupt frames of the firmware processor. With "on" in
+power/control the firmware memory can be seen changing after the
+suspend, every time.
+
+Add pvr_power_shutdown(), which does not return before the GPU is off: it
+suspends as before and, if that was refused, disables runtime PM, asks
+the firmware to stop and, if that fails too, asserts the soft reset. Stop
+the watchdog first, because it accesses registers, and keep runtime PM
+disabled until the DRM device is unplugged, so that nothing can power the
+GPU up in between. Track in pvr_dev->powered whether the clocks are
+running: a failed hard reset can leave them stopped while the runtime PM
+status is still active. Use it as well when drm_dev_register() fails.
+
+Tested on the SpacemiT K1 (BXE-2-32) and K3 by unloading the module with
+the GPU suspended, with "on" in power/control, and with the firmware
+treated as not answering: the firmware memory no longer changes.
+
+Fixes: cc1aeedb98ad ("drm/imagination: Implement firmware infrastructure and META FW support")
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_device.h |  9 ++++
+ drivers/gpu/drm/imagination/pvr_drv.c    |  8 +++-
+ drivers/gpu/drm/imagination/pvr_power.c  | 59 ++++++++++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_power.h  |  1 +
+ 4 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index d51c57cf9..4562751df 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -315,6 +315,15 @@ struct pvr_device {
+ 	 */
+ 	bool lost;
+ 
++	/**
++	 * @powered: %true while the clocks are running and the reset is released.
++	 *
++	 * The runtime PM status does not always tell: a hard reset powers the device off and on
++	 * without changing it, and may give up in between. Only written by the runtime PM
++	 * callbacks and pvr_power_shutdown(), which never run at the same time.
++	 */
++	bool powered;
++
+ 	/**
+ 	 * @reset_sem: Reset semaphore.
+ 	 *
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index caad2c730..b3d4ea03a 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -1456,7 +1456,9 @@ pvr_probe(struct platform_device *plat_dev)
+ 	return 0;
+ 
+ err_device_fini:
++	pvr_power_shutdown(pvr_dev);
+ 	pvr_device_fini(pvr_dev);
++	pm_runtime_enable(&plat_dev->dev);
+ 
+ err_watchdog_fini:
+ 	pvr_watchdog_fini(pvr_dev);
+@@ -1482,9 +1484,13 @@ static void pvr_remove(struct platform_device *plat_dev)
+ 	xa_destroy(&pvr_dev->job_ids);
+ 	xa_destroy(&pvr_dev->free_list_ids);
+ 
+-	pm_runtime_suspend(drm_dev->dev);
++	pvr_power_shutdown(pvr_dev);
+ 	pvr_device_fini(pvr_dev);
+ 	drm_dev_unplug(drm_dev);
++
++	/* Unplugged: pvr_power_device_resume() can no longer power the device up. */
++	pm_runtime_enable(drm_dev->dev);
++
+ 	pvr_watchdog_fini(pvr_dev);
+ 	pvr_queue_device_fini(pvr_dev);
+ 	pvr_context_device_fini(pvr_dev);
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index c7c160913..29ec8345a 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -386,6 +386,7 @@ pvr_power_device_suspend(struct device *dev)
+ 	}
+ 
+ 	err = pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
++	pvr_dev->powered = false;
+ 
+ err_drm_dev_exit:
+ 	drm_dev_exit(idx);
+@@ -409,6 +410,8 @@ pvr_power_device_resume(struct device *dev)
+ 	if (err)
+ 		goto err_drm_dev_exit;
+ 
++	pvr_dev->powered = true;
++
+ 	if (READ_ONCE(pvr_dev->fw_dev.initialised)) {
+ 		err = pvr_power_fw_enable(pvr_dev, true);
+ 		if (err)
+@@ -421,6 +424,7 @@ pvr_power_device_resume(struct device *dev)
+ 
+ err_power_off:
+ 	pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
++	pvr_dev->powered = false;
+ 
+ err_drm_dev_exit:
+ 	drm_dev_exit(idx);
+@@ -609,6 +613,61 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ 	return err;
+ }
+ 
++/**
++ * pvr_power_shutdown() - Power the device off for good, whatever its state
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Must be called before the memory shared with the firmware is freed. A runtime suspend alone
++ * is not enough: it is refused while there are power references, after a runtime PM error, once
++ * the device is lost, or when the firmware does not become idle. The firmware would then keep
++ * running from, and writing to, pages that already belong to someone else.
++ *
++ * Runtime PM is left disabled, so that nothing can power the device up again. The caller must
++ * balance this with pm_runtime_enable() when that can do no harm any more.
++ */
++void
++pvr_power_shutdown(struct pvr_device *pvr_dev)
++{
++	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
++	int err = -EIO;
++
++	pm_runtime_suspend(drm_dev->dev);
++
++	/* Waits for transitions in progress; none can start past this point. */
++	pm_runtime_disable(drm_dev->dev);
++
++	/* The watchdog accesses registers, which must not happen without clocks. */
++	cancel_delayed_work_sync(&pvr_dev->watchdog.work);
++
++	if (!pvr_dev->powered)
++		return;
++
++	/* Ask nicely first, unless the firmware is known not to answer. */
++	if (!pvr_dev->lost)
++		err = pvr_power_fw_disable(pvr_dev, false, true);
++
++	if (err) {
++		drm_warn(drm_dev, "Firmware did not stop (error %d), resetting the GPU\n", err);
++
++		/* On failure pvr_power_fw_disable() leaves the IRQ enabled. */
++		disable_irq(pvr_dev->irq);
++
++		if (PVR_HAS_FEATURE(pvr_dev, pbe2_in_xe))
++			pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET,
++				       ROGUE_CR_SOFT_RESET__PBE2_XE__MASKFULL);
++		else
++			pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET, ROGUE_CR_SOFT_RESET_MASKFULL);
++
++		/* Make sure the write has landed before the clocks stop. */
++		pvr_cr_read64(pvr_dev, ROGUE_CR_SOFT_RESET);
++	}
++
++	pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
++	pvr_dev->powered = false;
++
++	pm_runtime_set_suspended(drm_dev->dev);
++}
++
+ /**
+  * pvr_watchdog_fini() - Shutdown watchdog for device
+  * @pvr_dev: Target PowerVR device.
+diff --git a/drivers/gpu/drm/imagination/pvr_power.h b/drivers/gpu/drm/imagination/pvr_power.h
+index c34252bda..b39b7aafb 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.h
++++ b/drivers/gpu/drm/imagination/pvr_power.h
+@@ -21,6 +21,7 @@ int pvr_power_device_resume(struct device *dev);
+ int pvr_power_device_idle(struct device *dev);
+ 
+ int pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset);
++void pvr_power_shutdown(struct pvr_device *pvr_dev);
+ 
+ static __always_inline int
+ pvr_power_get(struct pvr_device *pvr_dev)
+-- 
+2.47.3
+

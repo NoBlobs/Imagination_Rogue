@@ -57,7 +57,7 @@ enum {
 	/** A data master did not finish in time. */
 	HWR_REASON_LOCKUP = 2,
 };
-void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status);
+void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint32_t guilty);
 uint64_t kick_bif_pc(uint32_t slot);
 void hwr_watchdog(void);
 /* Hard context switch watchdog of a context-store request. */

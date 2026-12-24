@@ -1,30 +1,26 @@
-# 06 – riscv: defconfig com power domain e PowerVR
+# 06 – riscv: defconfig with the power domain and PowerVR
 
-**Origem:** nosso.
-**Depende de:** pasta 02 (o símbolo `CONFIG_SPACEMIT_PM_DOMAINS` só existe
-com ela).
+**Origin:** ours.
+**Depends on:** folder 02 (the `CONFIG_SPACEMIT_PM_DOMAINS` symbol only exists with it).
 
-## O que muda
+## What changes
 
-Em `arch/riscv/configs/defconfig`:
+In `arch/riscv/configs/defconfig`:
 
 ```
 CONFIG_DRM_POWERVR=m
 CONFIG_SPACEMIT_PM_DOMAINS=m
 ```
 
-Cada linha está na posição em que o `make savedefconfig` a coloca. O diff é
-o mesmo da pasta `05-defconfig` da K1; só a mensagem do commit fala da K3.
+Each line is where `make savedefconfig` puts it. The diff is the same as in the `05-defconfig` folder
+of the K1; only the commit message talks about the K3.
 
-## Por que é necessária
+## Why it is needed
 
-Sem ela, `make defconfig` gera um kernel com o nó da GPU no DT mas sem
-driver para ela nem para o domínio de energia. Os dois módulos carregam
-sozinhos: o de power domain pelo alias
-`auxiliary:spacemit_ccu.k3-apmu-pmdomain`, o `powervr` pelo alias `of:` do
-compatible.
+Without it, `make defconfig` gives a kernel with the GPU node in the DT but no driver for it or for its
+power domain. Both modules are loaded automatically: the power domain one through the alias
+`auxiliary:spacemit_ccu.k3-apmu-pmdomain`, and `powervr` through the `of:` alias of the compatible.
 
-## Opcional
+## Optional
 
-Quem usa um `.config` próprio pode pular esta pasta e ligar os dois
-símbolos à mão.
+If you use your own `.config`, you can skip this folder and enable the two symbols by hand.

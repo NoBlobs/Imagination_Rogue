@@ -52,6 +52,7 @@ Check with the code in `src/`:
 ## Open
 
 - Layered **partial** renders use the same loop and now wait too, but no test here takes one.
-- `bigpb` at 5M triangles on the K1 (one layer) was not run again; see E067.
+  See E069.
+- `bigpb` at 5M triangles on the K1 (one layer) was not run again; see E067. Done in E069.
 
 **Clean-room note.** The order comes from `docsClean`; the observations are our own firmware's trace.

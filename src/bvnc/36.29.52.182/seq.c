@@ -269,9 +269,13 @@ void bvnc_gp_events(uint32_t ev)
 {
 }
 
-/** Nothing beyond the shared state teardown (``power-management.md``). */
+/**
+ * Write the SLC back to memory before the power is cut
+ * (``power-management.md`` "Teardown", final cache operations).
+ */
 void bvnc_pow_off(void)
 {
+	slc_flush_inval();
 }
 
 /**

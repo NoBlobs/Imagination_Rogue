@@ -12,6 +12,7 @@ Order:
   5. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
   6. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
   7. patchs-bug-fix             (powervr driver fixes)
+  8. patchs-vk1.4               (UAPI needed by Vulkan 1.4, UAPI 1.2.0)
 
 The kernel is changed only through patches in these folders, never by hand in
 the tree. Every run recreates the branch from the original base (v7.4)
@@ -68,6 +69,7 @@ GROUPS = [
     ("patchs-community-pvr", None),
     ("patchs-experimental", None),
     ("patchs-bug-fix", None),
+    ("patchs-vk1.4", None),
 ]
 
 

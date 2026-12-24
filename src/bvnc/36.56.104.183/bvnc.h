@@ -115,7 +115,7 @@
  * Section 3.2: PDS controls and initial TPU tags, before the init-done
  * polls ({ register, value }, broadcast writes).
  *
- * The order matters: 0x0630 = 1 must come after the other registers. In the
+ * The order matters: 0x0630 = 1 must come after 0x0720 (E002). In the
  * specification's order (by address) most renders and transfers lose tiles
  * and lock up (docs/logRefs/36.56.104.183/E001).
  */
@@ -190,7 +190,7 @@
 #define TLB_NUM_ENTRIES     16
 
 /*
- * Open points (to ask the specification team; nothing is assumed):
+ * Open points (3 to 8 are asked in docs/questions.md, Q46; nothing is assumed):
  *
  * 1. memory-model.md lists 29 device-info parameters, including
  *    tfbc_version = 10, but the mainline feature enumeration

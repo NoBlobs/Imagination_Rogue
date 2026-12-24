@@ -1,18 +1,17 @@
-# 03 – drm/imagination: BXE-2-32 MC1 como experimental
+# 03 – drm/imagination: BXE-2-32 MC1 as experimental
 
-**Origem:** nosso (mesma mudança de driver do commit `00c08d3af3f6` do fork
-`NoBlobs/linux`, refeita sobre o v7.4-rc4).
-**Depende de:** nada no código; só é útil com as pastas 01, 02 e 04.
+**Origin:** ours (the same driver change as commit `00c08d3af3f6` of the `NoBlobs/linux` fork, redone
+on v7.4-rc4).
+**Depends on:** nothing in the code; it is only useful with folders 01, 02 and 04.
 
-## Por que é necessária
+## Why it is needed
 
-O `powervr` lê o BVNC dos registradores da GPU no probe e só segue se o
-núcleo estiver na tabela de `pvr_gpu_support_level()`. No v7.4-rc4 a tabela
-tem AXE-1-16M, BXM-4-64 e BXS-4-64. A BXE-2-32 da K1 (36.29.52.182) cai em
-`PVR_GPU_UNKNOWN` e o probe falha com `-ENODEV`, mesmo com o compatible
-`spacemit,k1-gpu` já documentado no binding.
+`powervr` reads the BVNC from the GPU registers in the probe and only goes on if the core is in the
+table of `pvr_gpu_support_level()`. In v7.4-rc4 the table has AXE-1-16M, BXM-4-64 and BXS-4-64. The
+BXE-2-32 of the K1 (36.29.52.182) falls in `PVR_GPU_UNKNOWN` and the probe fails with `-ENODEV`, even
+though the `spacemit,k1-gpu` compatible is already documented in the binding.
 
-## O que muda
+## What changes
 
 `drivers/gpu/drm/imagination/pvr_device.c`:
 
@@ -23,21 +22,19 @@ case PVR_PACKED_BVNC(36, 29, 52, 182):
 
 `drivers/gpu/drm/imagination/pvr_drv.c`:
 
-- `MODULE_FIRMWARE("powervr/rogue_36.29.52.182_v1.fw")`, para o
-  `initramfs`/`dracut` saberem que precisam levar o firmware;
-- a BXE-2-32 MC1 entra na lista de núcleos do comentário de documentação do
-  driver, marcada como experimental.
+- `MODULE_FIRMWARE("powervr/rogue_36.29.52.182_v1.fw")`, so that `initramfs`/`dracut` know that they
+  must include the firmware;
+- the BXE-2-32 MC1 is added to the list of cores in the documentation comment of the driver, marked as
+  experimental.
 
-## Por que experimental e não suportada
+## Why experimental and not supported
 
-`PVR_GPU_EXPERIMENTAL` só faz bind com `exp_hw_support=1`. É o nível que o
-upstream usa para núcleos sem firmware público da Imagination e sem
-conformidade Vulkan no Mesa, que é a situação da BXE-2-32 hoje: o firmware
-é o aberto deste projeto e o Mesa ainda precisa de
-`PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`. Promover para `PVR_GPU_SUPPORTED`
-fica para quando os dois estiverem prontos.
+`PVR_GPU_EXPERIMENTAL` only binds with `exp_hw_support=1`. It is the level that upstream uses for cores
+without Vulkan conformance in Mesa, which is the situation of the BXE-2-32 today: the firmware is the
+free one of this project and Mesa still needs `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`. Promoting it to
+`PVR_GPU_SUPPORTED` can wait until both are ready.
 
-## Uso
+## Use
 
 ```bash
 sudo install -D -m 0644 rogue_36.29.52.182_v1.fw \
@@ -45,11 +42,9 @@ sudo install -D -m 0644 rogue_36.29.52.182_v1.fw \
 sudo modprobe powervr exp_hw_support=1
 ```
 
-## Fora deste patch
+## Not in this patch
 
-As outras mudanças do fork em `drm/imagination` (consulta
-`DRM_PVR_DEV_QUERY_FW_INFO_GET`, parâmetros `ctx_switch`/`hcs_deadline_ms`,
-limite de layers no HWRT, correções em `pvr_job.c`/`pvr_sync.c`, o
-`pm_request_idle` no IRQ) não são necessárias para a GPU fazer probe e
-rodar, por isso ficaram de fora. Cada uma deve virar um patch separado se
-for para upstream.
+The other changes to `drm/imagination` are not needed for the GPU to probe and run, so they are in
+separate folders: the `DRM_PVR_DEV_QUERY_FW_INFO_GET` query in `../../patchs-community-pvr/`, the
+`ctx_switch`/`hcs_deadline_ms` parameters in `../../patchs-experimental/`, and the fixes in
+`../../patchs-bug-fix/`.

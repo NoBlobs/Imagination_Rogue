@@ -1,27 +1,25 @@
-# 01 – Double free de `job->cmd` num stream de comando inválido
+# 01 – Double free of `job->cmd` with an invalid command stream
 
-**Arquivo:** `drivers/gpu/drm/imagination/pvr_job.c`
+**File:** `drivers/gpu/drm/imagination/pvr_job.c`
 **Fixes:** `eaf01ee5ba28` ("drm/imagination: Implement job submission and scheduling"), v6.8
-**Origem:** `verificar/linux-bugfixs/0001-drm-imagination-fix-double-free-of-job-cmd.patch`
-(testGpuFwLinuxPvr, antigo linuxfwtest, teste `submit-inval`)
+**Origin:** `0001-drm-imagination-fix-double-free-of-job-cmd.patch` of testGpuFwLinuxPvr (formerly
+linuxfwtest), test `submit-inval`
 
-## O bug
+## The bug
 
-`pvr_job_process_stream()` aloca `job->cmd` e chama `pvr_stream_process()`.
-Se o stream for rejeitado, faz `kfree(job->cmd)` mas **não zera o ponteiro**.
-O `create_job()` então solta o job, e `pvr_job_release()` faz
-`kfree(job->cmd)` de novo.
+`pvr_job_process_stream()` allocates `job->cmd` and calls `pvr_stream_process()`. If the stream is
+rejected, it calls `kfree(job->cmd)` but **does not clear the pointer**. `create_job()` then drops
+the job, and `pvr_job_release()` calls `kfree(job->cmd)` again.
 
-## Como disparar
+## How to trigger it
 
-Qualquer `DRM_IOCTL_PVR_SUBMIT_JOBS` com um stream inválido: curto demais,
-longo demais, palavra de padding diferente de zero, cabeçalho de extensão
-errado. Não precisa de privilégio, basta abrir `/dev/dri/renderD*`.
+Any `DRM_IOCTL_PVR_SUBMIT_JOBS` with an invalid stream: too short, too long, a non-zero padding word,
+a wrong extension header. No privilege is needed, only opening `/dev/dri/renderD*`.
 
-Algumas centenas dessas submissões corrompem o slab: oops em `ksoftirqd`
-("Unable to handle kernel paging request") ou a máquina trava.
+A few hundred of these submissions corrupt the slab: an oops in `ksoftirqd` ("Unable to handle kernel
+paging request"), or the machine hangs.
 
-## A correção
+## The fix
 
 ```c
 	err = pvr_stream_process(pvr_dev, cmd_defs, stream, stream_size, job->cmd);
@@ -31,4 +29,4 @@ Algumas centenas dessas submissões corrompem o slab: oops em `ksoftirqd`
 	}
 ```
 
-`kfree(NULL)` no release é inofensivo.
+The `kfree(NULL)` in the release is harmless.

@@ -30,7 +30,9 @@ Build commands
    make -C src CROSS=/usr/bin/mipsel-elf- GCC=/usr/bin/mipsel-elf-gcc
                                                     # another GCC (14 or later)
 
-Outputs in ``build/`` (git-ignored):
+Outputs in ``build/`` (git-ignored). Objects and ELF are in one directory per
+GPU, so that a build never links objects of another GPU (it did until
+2026-12-23, :exp:`E066`):
 
 .. list-table::
    :header-rows: 1
@@ -38,11 +40,11 @@ Outputs in ``build/`` (git-ignored):
 
    * - Artifact
      - Description
-   * - ``build/obj/*.o``
+   * - ``build/<b.v.n.c>/obj/*.o``
      - Compiled object files
-   * - ``build/fw.elf``
+   * - ``build/<b.v.n.c>/fw.elf``
      - Linked firmware ELF32 (four ``PT_LOAD`` segments)
-   * - ``build/fw.dis``
+   * - ``build/<b.v.n.c>/fw.dis``
      - microMIPS disassembly (``mipsel-elf-objdump -d``)
    * - ``build/free_rogue_36.29.52.182_v1.1.fw``
      - Packed firmware container (``free_rogue_<b.v.n.c>_v<FWIF>.fw``). The

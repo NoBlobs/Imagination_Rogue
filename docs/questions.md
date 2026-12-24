@@ -9,7 +9,10 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-11-28: Q44 (HCS details and context-switch profiles) is open. Q40–Q42
+**State on 2026-12-23: Q47 (state to keep over a power-off), Q46 (values missing for the
+BXM-4-64), Q45 (hang detection on the
+BXE-2-32) and Q44 (HCS details and context-switch
+profiles) are open. Q40–Q42
 (`05cfa90`) are implemented in E056 and tested in E057; Q43 (`769e2ba`) in E058.**
 - Every question below has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
@@ -27,6 +30,63 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 `BCAST[x]` the broadcast bank, as in the spec.
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
+
+#### Q47 — Power-off between a geometry and its fragment: which state must be kept? (open, 2026-12-23)
+
+The host may power the GPU off after a geometry finished and before the fragment of the same
+HWRTData is kicked, for example while the fragment waits for a fence. The fragment then fails on
+both GPUs, with a page fault at address 0 or a hang
+([E071](logRefs/36.29.52.182/E071-power-off-after-geometry.md)). "Teardown" and "Warm boot" in
+`power-management.md` do not mention this case.
+
+1. **At `POW_OFF_REQ`:** which state must the firmware write to memory, where, and in which order
+   relative to the unit power-down and the cache operations?
+2. **After the warm boot:** what must be restored, and when: at boot or at the next kick?
+3. **Both GPUs:** is the answer the same for the BXE-2-32 and the BXM-4-64?
+
+**Assumption until answered:** the SLC is flushed and nothing else is kept.
+
+#### Q46 — Values missing in the BXM-4-64 specification (open, 2026-12-23)
+
+The firmware passes the whole battery without them
+([E003](logRefs/36.56.104.183/E003-parity-with-the-bxe.md)), so none is urgent. All refer to
+`docsClean/BXM-4-64/`.
+
+1. **Power request** (`power-management.md` 2.1): how many units is `n_units` on this GPU, or which
+   register gives it?
+2. **Overallocation** (`boot-gpu-init.md` 3.1): where do `temp_overalloc` (`0x4050`) and
+   `shared_overalloc` (`0x06D8`) come from?
+3. **TPU filter mode** (4.3): only `0x17B8 |= 2` is listed. Is the value from
+   `sysinit.filter_flags` not written on this GPU?
+4. **Unit reset** (3.1): `0x6000 = 0` only, without a pulse from 1 to 0?
+5. **HWR soft reset:** `hardware-recovery.md` step 9 asserts the full value and then ORs the extra
+   bits; `power-management.md` 2.2 says that the HWR path only ORs them. Which one is right?
+6. **`0x0630`** (3.2): it only works after `0x0720 = 0x15`
+   ([E002](logRefs/36.56.104.183/E002-pds-0630-depends-on-0720.md)), but the list has it before.
+   What is the real order, and are there other dependencies?
+7. **`0x0F48`:** `kick-compute-and-3d.md` 2.1.1 c) calls it `isp_zload_base`; step 20 and
+   `partial-render-spm.md` call it `isp_zlsctl`. Is the first a mistake?
+
+**Assumption until answered:** 1: no unit bit is set; 2: not written; 3: not written; 4: no pulse;
+5: `hardware-recovery.md`; 6: `0x0630` is written last; 7: `isp_zlsctl`.
+
+#### Q45 — Hang detection on the BXE-2-32: how is lack of progress noticed before the deadline? (open, 2026-12-23)
+
+`hardware-recovery.md` (BXE-2-32) lists page faults, failed polls and "the deadlines armed at each
+kick". Our watchdog only compares the run time with `max_deadline_ms`, which the mainline host sets
+to 30 s. A job that hangs without a page fault, such as an all-zero transfer, holds the GPU for
+those 30 s ([E070](logRefs/36.29.52.182/E070-faults-and-hangs.md)). The BXM-4-64 specification
+describes a three-stage check (signatures, cycle counters, full check); we do not assume that it
+applies to this GPU.
+
+1. **Is there a progress check** on the BXE-2-32, separate from `max_deadline_ms`?
+2. **What it samples.** Which registers for each data master, and how is "no progress" decided?
+3. **When.** Sampling period, and how many samples without progress make a lockup?
+4. **Legitimate long shaders.** An endless loop also makes progress by some counters. Which case
+   goes to the progress check, and which to the deadline?
+5. **What is reported.** Reset reason and `hwr_type`: lockup or overrun?
+
+**Assumption until answered:** only the deadline is checked.
 
 #### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (open, 2026-11-28)
 

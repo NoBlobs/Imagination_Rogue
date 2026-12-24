@@ -1,60 +1,50 @@
-# Patches: correções de bugs do driver `powervr`
+# Patches: bug fixes for the `powervr` driver
 
-Bugs do driver `drivers/gpu/drm/imagination` (mainline) que encontramos
-testando a BXE-2-32 da K1. Nenhum é específico da K1 ou da BXE: todos estão
-no código comum do driver e afetam qualquer GPU PowerVR suportada (TI AM62,
-TH1520, K3…).
+Bugs in the mainline `drivers/gpu/drm/imagination` driver that we found while testing on the
+SpacemiT K1 (BXE-2-32) and K3 (BXM-4-64). None is specific to these boards: they are all in the
+common code of the driver and affect every supported PowerVR GPU (TI AM62, TH1520, K3...).
 
-Os quatro foram encontrados pela ferramenta de testes de ioctl `linuxfwtest`,
-hoje publicada como [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr)
-(time de ferramentas de teste). Os patches de origem estão em
-`../../verificar/linux-bugfixs/`. Aqui eles foram reaplicados sobre o
-v7.4-rc4, receberam um autor válido, tags `Fixes:` e mensagens quebradas em
-72 colunas. O código é idêntico.
+The first four were found by the ioctl test tool `linuxfwtest`, now published as
+[testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) (test tools team). Here its
+patches were reapplied on the mainline and got a valid author, `Fixes:` tags and messages wrapped at
+72 columns. The code is identical.
 
-| Pasta | Bug | Gravidade | Quem dispara | `Fixes:` |
+| Folder | Bug | Severity | Who can trigger it | `Fixes:` |
 |---|---|---|---|---|
-| [01-job-cmd-double-free](01-job-cmd-double-free/README.md) | `job->cmd` liberado duas vezes quando o stream de comando é inválido | corrompe o slab, oops/trava | qualquer processo com acesso ao render node | `eaf01ee5ba28` |
-| [02-sync-null-syncobj](02-sync-null-syncobj/README.md) | `drm_syncobj_put(NULL)` quando um sinal aponta para um syncobj que não existe | oops (NULL deref) | qualquer processo com acesso ao render node | `eaf01ee5ba28` |
-| [03-runtime-idle-apos-irq](03-runtime-idle-apos-irq/README.md) | GPU nunca entra em runtime suspend depois de um comando KCCB sem referência de PM | consumo/calor, sem crash | uso normal (fechar fd, destruir VM/contexto) | `cc1aeedb98ad` |
-| [04-hwrt-limite-de-layers](04-hwrt-limite-de-layers/README.md) | `CREATE_HWRT_DATASET` aceita qualquer número de layers | esgota a RAM e trava a máquina; vazamento de objetos | qualquer processo com acesso ao render node | `6eedddab733b` |
+| [01-job-cmd-double-free](01-job-cmd-double-free/README.md) | `job->cmd` freed twice when the command stream is invalid | corrupts the slab, oops/hang | any process with access to the render node | `eaf01ee5ba28` |
+| [02-sync-null-syncobj](02-sync-null-syncobj/README.md) | `drm_syncobj_put(NULL)` when a signal names a syncobj that does not exist | oops (NULL dereference) | any process with access to the render node | `eaf01ee5ba28` |
+| [03-runtime-idle-after-irq](03-runtime-idle-after-irq/README.md) | the GPU never enters runtime suspend after a KCCB command without a PM reference | power/heat, no crash | normal use (closing the fd, destroying a VM or context) | `cc1aeedb98ad` |
+| [04-hwrt-layer-limit](04-hwrt-layer-limit/README.md) | `CREATE_HWRT_DATASET` accepts any number of layers | exhausts the RAM and hangs the machine; leaks objects | any process with access to the render node | `6eedddab733b` |
+| [05-stop-gpu-before-free](05-stop-gpu-before-free/README.md) | the firmware memory is freed while the firmware still runs | corrupts kernel memory, oops/hang | root, by unloading the module or unbinding the driver | `cc1aeedb98ad` |
 
-Os bugs 01, 02 e 04 podem ser disparados por um processo sem privilégios.
-Por isso esses três levam `Cc: stable@vger.kernel.org`.
+Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why these three carry
+`Cc: stable@vger.kernel.org`.
 
-## Aplicar
+## Applying
 
-Os patches são independentes entre si e das séries de habilitação. Aplicam
-sobre o v7.4-rc4 puro e também em cima de `../patchs-enable-k1-bxe_2_32` ou
-de `../patchs-enable-k3-bxm_4_64` (testado com `git am` nos três casos).
+`../apply-patchs.py` applies them, together with the other folders, on v7.4 (branch `k1-gpu`).
 
-```bash
-cd /home/thalles/0-git/NoBlobs/Imagination_BXE-2-32/patchs/patchs-linux/linux
-git switch -c pvr-bug-fix v7.4-rc4
-git am ../patchs-bug-fix/0*/*.patch
-```
+Patches 01 to 04 do not depend on each other or on the enablement series. They also apply with
+`git am` on a clean v7.4-rc4 and on top of `../patchs-enable-k1-bxe_2_32` or
+`../patchs-enable-k3-bxm_4_64`. Patch 05 was only applied after them.
 
-O clone já tem a branch `pvr-bug-fix` com os 4 commits.
+## Verification status
 
-## Estado da verificação
+- The first four bugs were confirmed by reading the code of v7.4-rc4.
+- The results quoted in the READMEs of 01 to 04 come from the reports of testGpuFwLinuxPvr on the
+  BPI-F3.
+- All five run on the K1 and the K3 with Linux 7.4 (2026-12-23).
 
-- Confirmado lendo o código do v7.4-rc4 que os quatro bugs ainda existem.
-- `git am` limpo sobre v7.4-rc4, `k1-bxe-2-32` e `k3-bxm-4-64`.
-- Os mesmos diffs já rodam na placa: são as mudanças não commitadas do fork
-  `NoBlobs/linux` (branch `IMG-BXE-2-32`), no `powervr.ko` instalado na BPI-F3.
-  Os resultados citados em cada README vêm dos relatórios do testGpuFwLinuxPvr.
+## Not here
 
-## Fora daqui
+Two other changes to the driver are **not** bug fixes:
 
-Também não commitadas no fork, mas **não** são correções de bug:
+- `DRM_PVR_DEV_QUERY_FW_INFO_GET` and UAPI 1.1.0: the version accepted upstream (`drm-misc-next`,
+  `de30740dccd8`) is in `../patchs-community-pvr/`;
+- the `ctx_switch` and `hcs_deadline_ms` parameters: in `../patchs-experimental/`.
 
-- `DRM_PVR_DEV_QUERY_FW_INFO_GET` + UAPI 1.1.0: a versão aceita upstream
-  (`drm-misc-next`, `de30740dccd8`) está em `../patchs-community-pvr/`;
-- parâmetros `ctx_switch` e `hcs_deadline_ms`: em `../patchs-experimental/`.
+## Before sending upstream
 
-## Antes de enviar upstream
-
-Nenhum patch tem `Signed-off-by`. Adicione o seu depois de revisar. As
-mensagens já citam a ferramenta pelo nome atual, com o link público
-(<https://github.com/NoBlobs/testGpuFwLinuxPvr>), e descrevem como
-reproduzir cada bug pelo ioctl.
+All the patches carry the author's `Signed-off-by`. The messages of 01 to 04 name the tool by its
+current name, with the public link (<https://github.com/NoBlobs/testGpuFwLinuxPvr>), and describe how
+to reproduce each bug through the ioctl.

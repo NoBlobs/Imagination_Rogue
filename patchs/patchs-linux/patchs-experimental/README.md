@@ -1,54 +1,42 @@
-# Patches experimentais do driver `powervr`
+# Experimental patches for the `powervr` driver
 
-Mudanças **locais**, para experimento. Não são correções de bug nem recursos
-para upstream: os mantenedores de DRM em geral não aceitam parâmetros de
-módulo como interface de política. Ficam aqui para quem precisa reproduzir os
-experimentos do firmware aberto da BXE-2-32
-(`Imagination_BXE-2-32/docs/logRefs/E060-kernel-ctx-switch-param.md`).
+**Local** changes, for experiments. They are neither bug fixes nor features for upstream: the DRM
+maintainers do not usually accept module parameters as a policy interface. They are kept here for
+anyone who needs to reproduce the experiments of the free firmware
+([E060](../../../docs/logRefs/36.29.52.182/E060-kernel-ctx-switch-param.md)).
 
-| Pasta | Parâmetro | Escreve em | Padrão |
+| Folder | Parameter | Writes to | Default |
 |---|---|---|---|
-| [01-ctx-switch](01-ctx-switch/README.md) | `ctx_switch` | `rogue_fwif_osdata.fw_os_config_flags` | 0 (sem preempção, igual ao mainline) |
-| [02-hcs-deadline-ms](02-hcs-deadline-ms/README.md) | `hcs_deadline_ms` | `rogue_fwif_runtime_cfg.hcs_deadline_ms` | 0 (sem hard context switch, igual ao mainline) |
+| [01-ctx-switch](01-ctx-switch/README.md) | `ctx_switch` | `rogue_fwif_osdata.fw_os_config_flags` | 0 (no preemption, as in mainline) |
+| [02-hcs-deadline-ms](02-hcs-deadline-ms/README.md) | `hcs_deadline_ms` | `rogue_fwif_runtime_cfg.hcs_deadline_ms` | 0 (no hard context switch, as in mainline) |
 
-Com os dois em 0, o driver se comporta exatamente como o mainline.
+With both at 0, the driver behaves exactly like mainline.
 
-## Aplicar
+## Applying
 
-Os dois mexem só em `drivers/gpu/drm/imagination/pvr_fw.c`. A ordem importa
-(o 02 tem contexto do 01).
+`../apply-patchs.py` applies them, together with the other folders, on v7.4 (branch `k1-gpu`).
 
-```bash
-cd /home/thalles/0-git/NoBlobs/Imagination_BXE-2-32/patchs/patchs-linux/linux
-git switch -c pvr-experimental v7.4-rc4
-git am ../patchs-experimental/0*/*.patch
-```
+Both only change `drivers/gpu/drm/imagination/pvr_fw.c`. The order matters (02 has context from 01).
+They also apply on a clean v7.4-rc4 and on top of `../patchs-enable-k1-bxe_2_32`, `../patchs-bug-fix`
+and `../patchs-community-pvr`.
 
-O clone já tem a branch `pvr-experimental` com os 2 commits. O diff é
-idêntico às mudanças não commitadas do fork `NoBlobs/linux` (branch
-`IMG-BXE-2-32`), que são as do `powervr.ko` instalado na BPI-F3.
-
-Aplicam também em cima de `../patchs-enable-k1-bxe_2_32`, `../patchs-bug-fix`
-e `../patchs-community-pvr`.
-
-## Uso
+## Use
 
 ```bash
 sudo modprobe -r powervr
 sudo modprobe powervr exp_hw_support=1 ctx_switch=0x6
 ```
 
-Os valores são lidos uma vez, quando o firmware é inicializado no probe
-(permissão `0400`). Para mudar, recarregue o módulo.
+The values are read once, when the firmware is initialised in the probe (permission `0400`). To change
+them, reload the module.
 
-## Caminho para upstream, se um dia fizer sentido
+## Path to upstream, if it ever makes sense
 
-Se os testes mostrarem que a preempção de geometria e fragmento
-(`ctx_switch=0x6`) é o comportamento certo para todos os núcleos (ou para
-os que a suportam), o patch para upstream seria ligar isso **por padrão** no
-driver, sem parâmetro. O prazo de HCS só deve ser proposto depois que o
-problema do store de geometria (Q44) estiver resolvido.
+If the tests show that preemption of geometry and fragment (`ctx_switch=0x6`) is the right behaviour
+for all cores (or for those that support it), the patch for upstream would turn it on **by default**
+in the driver, without a parameter. The HCS deadline should only be proposed once the problem with the
+geometry store (Q44 in [`docs/questions.md`](../../../docs/questions.md)) is solved.
 
-## Antes de usar
+## Before using them
 
-Nenhum patch tem `Signed-off-by`, já que não são para envio.
+The patches carry the author's `Signed-off-by`, but they are not meant to be sent.

@@ -1,0 +1,443 @@
+From ec13729e13aef7173bb32d0953bfd7596b7dc6e4 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 23 Dec 2026 22:07:52 -0300
+Subject: [PATCH] drm/imagination: Report lost contexts to userspace
+
+When the GPU is reset, the firmware discards the jobs that were running
+but still executes their UFO updates, and tells the kernel with a
+ROGUE_FWIF_FWCCB_CMD_CONTEXT_RESET_NOTIFICATION. The driver only prints
+it: the fence of the discarded job signals as a success, the context
+keeps accepting jobs, and userspace takes the wrong results as good. A
+Vulkan driver has nothing to base VK_ERROR_DEVICE_LOST on.
+
+On a notification, mark the context as faulty, which already makes the
+driver refuse its new jobs with -EIO, and signal the fences of its jobs
+with -EIO. The notification is written before the UFO update, so the
+done fences are only signalled once the firmware CCB is empty: a pending
+notification raises an interrupt that processes the queue again.
+
+Add DRM_IOCTL_PVR_GET_CONTEXT_STATE, which tells whether the context
+lost work, whether one of its own jobs caused the reset, and the address
+of the page fault if there was one. The address is only reported to the
+guilty context. Bump the driver version to 1.2 so that userspace can
+detect the ioctl.
+
+Tested on the SpacemiT K1 (BXE-2-32) and K3 (BXM-4-64) with an endless
+compute shader, an endless fragment shader and an out-of-bounds access
+from each of them.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_ccb.c     |  32 ++++++-
+ drivers/gpu/drm/imagination/pvr_ccb.h     |   1 +
+ drivers/gpu/drm/imagination/pvr_context.c | 105 ++++++++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_context.h |  23 +++++
+ drivers/gpu/drm/imagination/pvr_drv.c     |  21 +++++
+ drivers/gpu/drm/imagination/pvr_drv.h     |   3 +-
+ drivers/gpu/drm/imagination/pvr_queue.c   |  20 ++++-
+ include/uapi/drm/pvr_drm.h                |  46 ++++++++++
+ 8 files changed, 247 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_ccb.c b/drivers/gpu/drm/imagination/pvr_ccb.c
+index e408df74853d..efdfd2d33161 100644
+--- a/drivers/gpu/drm/imagination/pvr_ccb.c
++++ b/drivers/gpu/drm/imagination/pvr_ccb.c
+@@ -2,6 +2,7 @@
+ /* Copyright (c) 2023 Imagination Technologies Ltd. */
+ 
+ #include "pvr_ccb.h"
++#include "pvr_context.h"
+ #include "pvr_device.h"
+ #include "pvr_drv.h"
+ #include "pvr_dump.h"
+@@ -189,7 +190,17 @@ void pvr_fwccb_process(struct pvr_device *pvr_dev)
+ 	while ((read_offset = READ_ONCE(ctrl->read_offset)) != READ_ONCE(ctrl->write_offset)) {
+ 		struct rogue_fwif_fwccb_cmd cmd = fwccb[read_offset];
+ 
+-		WRITE_ONCE(ctrl->read_offset, (read_offset + 1) & READ_ONCE(ctrl->wrap_mask));
++		/*
++		 * Mark the lost contexts before consuming the notification, so
++		 * that pvr_fwccb_is_empty() means they are all marked.
++		 */
++		if (cmd.cmd_type == ROGUE_FWIF_FWCCB_CMD_CONTEXT_RESET_NOTIFICATION)
++			pvr_context_process_reset(pvr_dev,
++						  &cmd.cmd_data.cmd_context_reset_notification);
++
++		/* Pairs with smp_load_acquire() in pvr_fwccb_is_empty(). */
++		smp_store_release(&ctrl->read_offset,
++				  (read_offset + 1) & READ_ONCE(ctrl->wrap_mask));
+ 
+ 		/* Drop FWCCB lock while we process command. */
+ 		mutex_unlock(&pvr_dev->fwccb.lock);
+@@ -202,6 +213,25 @@ void pvr_fwccb_process(struct pvr_device *pvr_dev)
+ 	mutex_unlock(&pvr_dev->fwccb.lock);
+ }
+ 
++/**
++ * pvr_fwccb_is_empty() - Check for unprocessed FWCCB commands
++ * @pvr_dev: Target PowerVR device
++ *
++ * When this returns %true, the contexts of all the reset notifications sent
++ * so far are marked.
++ *
++ * Return:
++ *  * %true if every command sent by the firmware was consumed, or
++ *  * %false otherwise.
++ */
++bool pvr_fwccb_is_empty(struct pvr_device *pvr_dev)
++{
++	struct rogue_fwif_ccb_ctl *ctrl = pvr_dev->fwccb.ctrl;
++
++	/* Pairs with smp_store_release() in pvr_fwccb_process(). */
++	return smp_load_acquire(&ctrl->read_offset) == READ_ONCE(ctrl->write_offset);
++}
++
+ /**
+  * pvr_kccb_capacity() - Returns the maximum number of usable KCCB slots.
+  * @pvr_dev: Target PowerVR device
+diff --git a/drivers/gpu/drm/imagination/pvr_ccb.h b/drivers/gpu/drm/imagination/pvr_ccb.h
+index 4c8aef31eeb0..74b6323a1db2 100644
+--- a/drivers/gpu/drm/imagination/pvr_ccb.h
++++ b/drivers/gpu/drm/imagination/pvr_ccb.h
+@@ -49,6 +49,7 @@ int pvr_fwccb_init(struct pvr_device *pvr_dev);
+ void pvr_ccb_fini(struct pvr_ccb *ccb);
+ 
+ void pvr_fwccb_process(struct pvr_device *pvr_dev);
++bool pvr_fwccb_is_empty(struct pvr_device *pvr_dev);
+ 
+ struct dma_fence *pvr_kccb_fence_alloc(void);
+ void pvr_kccb_fence_put(struct dma_fence *fence);
+diff --git a/drivers/gpu/drm/imagination/pvr_context.c b/drivers/gpu/drm/imagination/pvr_context.c
+index 406e0758e860..8c36e46444b9 100644
+--- a/drivers/gpu/drm/imagination/pvr_context.c
++++ b/drivers/gpu/drm/imagination/pvr_context.c
+@@ -433,6 +433,111 @@ pvr_context_destroy(struct pvr_file *pvr_file, u32 handle)
+ 	return 0;
+ }
+ 
++static void
++pvr_context_mark_lost(struct pvr_context *ctx,
++		      const struct rogue_fwif_fwccb_cmd_context_reset_data *data)
++{
++	lockdep_assert_held(&ctx->pvr_dev->ctx_ids.xa_lock);
++
++	switch (data->reset_reason) {
++	case ROGUE_CONTEXT_RESET_REASON_GUILTY_LOCKUP:
++	case ROGUE_CONTEXT_RESET_REASON_GUILTY_OVERRUNING:
++		ctx->lost_flags |= DRM_PVR_CONTEXT_STATE_GUILTY;
++
++		/* The address belongs to the guilty context, do not leak it to others. */
++		if ((data->flags & ROGUE_FWIF_FWCCB_CMD_CONTEXT_RESET_FLAG_PF) &&
++		    !(ctx->lost_flags & DRM_PVR_CONTEXT_STATE_PAGE_FAULT)) {
++			ctx->lost_flags |= DRM_PVR_CONTEXT_STATE_PAGE_FAULT;
++			ctx->fault_addr = data->fault_address;
++		}
++		break;
++
++	default:
++		break;
++	}
++
++	ctx->lost_flags |= DRM_PVR_CONTEXT_STATE_LOST;
++	atomic_set(&ctx->faulty, 1);
++}
++
++/**
++ * pvr_context_process_reset() - Mark the contexts that lost a job
++ * @pvr_dev: Target PowerVR device.
++ * @data: Notification sent by the firmware.
++ *
++ * The firmware discards the jobs that were running when the GPU was reset, but
++ * still executes their UFO updates, so nothing but this notification tells a
++ * lost job from a completed one. Once a context is marked, the fences of its
++ * jobs signal with an error and new jobs are refused.
++ *
++ * No context reference is taken: dropping the last one waits for the firmware,
++ * which is not possible in the interrupt thread this is called from. The
++ * ctx_ids lock is enough, since contexts leave the array before being freed.
++ */
++void
++pvr_context_process_reset(struct pvr_device *pvr_dev,
++			  const struct rogue_fwif_fwccb_cmd_context_reset_data *data)
++{
++	struct pvr_context *ctx;
++	unsigned long id;
++
++	switch (data->reset_reason) {
++	case ROGUE_CONTEXT_RESET_REASON_NONE:
++	case ROGUE_CONTEXT_RESET_REASON_GPU_ECC_OK:
++	case ROGUE_CONTEXT_RESET_REASON_FW_ECC_OK:
++		/* No work was lost. */
++		return;
++
++	default:
++		break;
++	}
++
++	xa_lock(&pvr_dev->ctx_ids);
++
++	if (data->flags & ROGUE_FWIF_FWCCB_CMD_CONTEXT_RESET_FLAG_ALL_CTXS) {
++		xa_for_each(&pvr_dev->ctx_ids, id, ctx)
++			pvr_context_mark_lost(ctx, data);
++	} else {
++		ctx = xa_load(&pvr_dev->ctx_ids, data->server_common_context_id);
++		if (ctx)
++			pvr_context_mark_lost(ctx, data);
++	}
++
++	xa_unlock(&pvr_dev->ctx_ids);
++}
++
++/**
++ * pvr_context_get_state() - Tell whether a context lost work
++ * @pvr_file: Pointer to pvr_file structure.
++ * @args: Arguments of the ioctl; the output fields are filled in.
++ *
++ * Return:
++ *  * 0 on success, or
++ *  * -%EINVAL if the context handle is invalid.
++ */
++int pvr_context_get_state(struct pvr_file *pvr_file,
++			  struct drm_pvr_ioctl_get_context_state_args *args)
++{
++	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
++	struct pvr_context *ctx = pvr_context_lookup(pvr_file, args->handle);
++
++	if (!ctx)
++		return -EINVAL;
++
++	xa_lock(&pvr_dev->ctx_ids);
++	args->flags = ctx->lost_flags;
++	args->fault_address = ctx->fault_addr;
++	xa_unlock(&pvr_dev->ctx_ids);
++
++	/* Set without a notification when the kernel reset the GPU itself. */
++	if (atomic_read(&ctx->faulty))
++		args->flags |= DRM_PVR_CONTEXT_STATE_LOST;
++
++	pvr_context_put(ctx);
++
++	return 0;
++}
++
+ /**
+  * pvr_destroy_contexts_for_file: Destroy any contexts associated with the given file
+  * @pvr_file: Pointer to pvr_file structure.
+diff --git a/drivers/gpu/drm/imagination/pvr_context.h b/drivers/gpu/drm/imagination/pvr_context.h
+index 07afa179cdf4..9c3f2452eede 100644
+--- a/drivers/gpu/drm/imagination/pvr_context.h
++++ b/drivers/gpu/drm/imagination/pvr_context.h
+@@ -20,6 +20,9 @@
+ /* Forward declaration from pvr_gem.h. */
+ struct pvr_fw_object;
+ 
++/* Forward declaration from pvr_rogue_fwif.h. */
++struct rogue_fwif_fwccb_cmd_context_reset_data;
++
+ enum pvr_context_priority {
+ 	PVR_CTX_PRIORITY_LOW = 0,
+ 	PVR_CTX_PRIORITY_MEDIUM,
+@@ -69,6 +72,19 @@ struct pvr_context {
+ 	 */
+ 	atomic_t faulty;
+ 
++	/**
++	 * @lost_flags: Why the firmware discarded a job of this context. Mask of
++	 * %DRM_PVR_CONTEXT_STATE_*, protected by the pvr_device::ctx_ids lock.
++	 */
++	u32 lost_flags;
++
++	/**
++	 * @fault_addr: Device-virtual address of the page fault that lost the
++	 * context. Protected by the pvr_device::ctx_ids lock and only valid if
++	 * @lost_flags contains %DRM_PVR_CONTEXT_STATE_PAGE_FAULT.
++	 */
++	u64 fault_addr;
++
+ 	/** @queues: Union containing all kind of queues. */
+ 	union {
+ 		struct {
+@@ -213,6 +229,13 @@ pvr_context_get_fw_addr(struct pvr_context *ctx)
+ 
+ void pvr_context_put(struct pvr_context *ctx);
+ 
++void
++pvr_context_process_reset(struct pvr_device *pvr_dev,
++			  const struct rogue_fwif_fwccb_cmd_context_reset_data *data);
++
++int pvr_context_get_state(struct pvr_file *pvr_file,
++			  struct drm_pvr_ioctl_get_context_state_args *args);
++
+ int pvr_context_create(struct pvr_file *pvr_file, struct drm_pvr_ioctl_create_context_args *args);
+ 
+ int pvr_context_destroy(struct pvr_file *pvr_file, u32 handle);
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index caad2c730cac..78c6e4a00957 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -732,6 +732,26 @@ pvr_ioctl_destroy_context(struct drm_device *drm_dev, void *raw_args,
+ 	return pvr_context_destroy(pvr_file, args->handle);
+ }
+ 
++/**
++ * pvr_ioctl_get_context_state() - IOCTL to query whether a context lost work
++ * @drm_dev: [IN] DRM device.
++ * @raw_args: [IN/OUT] Arguments passed to this IOCTL. This must be of type
++ *                     &struct drm_pvr_ioctl_get_context_state_args.
++ * @file: [IN] DRM file private data.
++ *
++ * Called from userspace with %DRM_IOCTL_PVR_GET_CONTEXT_STATE.
++ *
++ * Return:
++ *  * 0 on success, or
++ *  * -%EINVAL if context not in context list.
++ */
++static int
++pvr_ioctl_get_context_state(struct drm_device *drm_dev, void *raw_args,
++			    struct drm_file *file)
++{
++	return pvr_context_get_state(to_pvr_file(file), raw_args);
++}
++
+ /**
+  * pvr_ioctl_create_free_list() - IOCTL to create a free list
+  * @drm_dev: [IN] DRM device.
+@@ -1297,6 +1317,7 @@ static const struct drm_ioctl_desc pvr_drm_driver_ioctls[] = {
+ 	DRM_PVR_IOCTL(CREATE_HWRT_DATASET, create_hwrt_dataset, DRM_RENDER_ALLOW),
+ 	DRM_PVR_IOCTL(DESTROY_HWRT_DATASET, destroy_hwrt_dataset, DRM_RENDER_ALLOW),
+ 	DRM_PVR_IOCTL(SUBMIT_JOBS, submit_jobs, DRM_RENDER_ALLOW),
++	DRM_PVR_IOCTL(GET_CONTEXT_STATE, get_context_state, DRM_RENDER_ALLOW),
+ };
+ 
+ /* clang-format on */
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.h b/drivers/gpu/drm/imagination/pvr_drv.h
+index 4e058a6fdd5c..47ef0dead7ea 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.h
++++ b/drivers/gpu/drm/imagination/pvr_drv.h
+@@ -14,9 +14,10 @@
+  * Driver interface version:
+  *  - 1.0: Initial interface
+  *  - 1.1: Add DRM_PVR_DEV_QUERY_FW_INFO_GET query
++ *  - 1.2: Add DRM_IOCTL_PVR_GET_CONTEXT_STATE
+  */
+ #define PVR_DRIVER_MAJOR 1
+-#define PVR_DRIVER_MINOR 1
++#define PVR_DRIVER_MINOR 2
+ #define PVR_DRIVER_PATCHLEVEL 0
+ 
+ int pvr_get_uobj(u64 usr_ptr, u32 usr_size, u32 min_size, u32 obj_size, void *out);
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index 24a8645aa913..71886eb69751 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -966,7 +966,8 @@ bool pvr_queue_fence_is_native(struct dma_fence *f)
+  * @queue: Queue to check.
+  *
+  * Signal done fences of jobs whose seqno is less than the current value of
+- * the UFO object attached to the queue.
++ * the UFO object attached to the queue. The fences of a context that lost work
++ * signal with an error.
+  */
+ static void
+ pvr_queue_signal_done_fences(struct pvr_queue *queue)
+@@ -975,17 +976,32 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
+ 	u32 cur_seqno;
+ 
+ 	spin_lock(&queue->scheduler.job_list_lock);
+-	cur_seqno = *queue->timeline_ufo.value;
++	cur_seqno = READ_ONCE(*queue->timeline_ufo.value);
++
++	/*
++	 * The firmware updates the UFO of a job it discarded, after sending a
++	 * reset notification. If one may be pending, keep the queue active: the
++	 * interrupt raised for it processes the queue again.
++	 */
++	rmb();
++	if (!pvr_fwccb_is_empty(queue->ctx->pvr_dev))
++		goto out_unlock;
++
+ 	list_for_each_entry_safe(job, tmp_job, &queue->scheduler.pending_list, base.list) {
+ 		if ((int)(cur_seqno - lower_32_bits(job->done_fence->seqno)) < 0)
+ 			break;
+ 
+ 		if (!dma_fence_is_signaled(job->done_fence)) {
++			if (atomic_read(&queue->ctx->faulty))
++				dma_fence_set_error(job->done_fence, -EIO);
++
+ 			dma_fence_signal(job->done_fence);
+ 			pvr_job_release_pm_ref(job);
+ 			atomic_dec(&queue->in_flight_job_count);
+ 		}
+ 	}
++
++out_unlock:
+ 	spin_unlock(&queue->scheduler.job_list_lock);
+ }
+ 
+diff --git a/include/uapi/drm/pvr_drm.h b/include/uapi/drm/pvr_drm.h
+index 1179c1e7d92d..c4cbf9ef7a4a 100644
+--- a/include/uapi/drm/pvr_drm.h
++++ b/include/uapi/drm/pvr_drm.h
+@@ -108,6 +108,7 @@ struct drm_pvr_obj_array {
+ #define DRM_IOCTL_PVR_CREATE_HWRT_DATASET PVR_IOCTL(0x0b, DRM_IOWR, create_hwrt_dataset)
+ #define DRM_IOCTL_PVR_DESTROY_HWRT_DATASET PVR_IOCTL(0x0c, DRM_IOW, destroy_hwrt_dataset)
+ #define DRM_IOCTL_PVR_SUBMIT_JOBS PVR_IOCTL(0x0d, DRM_IOW, submit_jobs)
++#define DRM_IOCTL_PVR_GET_CONTEXT_STATE PVR_IOCTL(0x0e, DRM_IOWR, get_context_state)
+ 
+ /**
+  * DOC: PowerVR IOCTL DEV_QUERY interface
+@@ -1309,6 +1310,51 @@ struct drm_pvr_ioctl_submit_jobs_args {
+ 	struct drm_pvr_obj_array jobs;
+ };
+ 
++/**
++ * DOC: PowerVR IOCTL GET_CONTEXT_STATE interface
++ */
++
++/**
++ * DOC: Flags for GET_CONTEXT_STATE
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_LOST
++ *
++ *    A job of the context did not complete because of a GPU reset. The fences
++ *    of its jobs signal with an error, new jobs are refused with -%EIO and the
++ *    context can only be destroyed.
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_GUILTY
++ *
++ *    The reset was caused by a job of this context.
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_PAGE_FAULT
++ *
++ *    The reset was caused by an invalid memory access.
++ */
++#define DRM_PVR_CONTEXT_STATE_LOST _BITUL(0)
++#define DRM_PVR_CONTEXT_STATE_GUILTY _BITUL(1)
++#define DRM_PVR_CONTEXT_STATE_PAGE_FAULT _BITUL(2)
++
++/**
++ * struct drm_pvr_ioctl_get_context_state_args - Arguments for
++ * %DRM_IOCTL_PVR_GET_CONTEXT_STATE
++ *
++ * The state of a context is final before the fence of a lost job signals.
++ */
++struct drm_pvr_ioctl_get_context_state_args {
++	/** @handle: [IN] Handle for the context to query. */
++	__u32 handle;
++
++	/** @flags: [OUT] Mask of ``DRM_PVR_CONTEXT_STATE_*`` flags. */
++	__u32 flags;
++
++	/**
++	 * @fault_address: [OUT] Device-virtual address of the invalid memory
++	 * access, or zero unless @flags has %DRM_PVR_CONTEXT_STATE_PAGE_FAULT.
++	 */
++	__u64 fault_address;
++};
++
+ #if defined(__cplusplus)
+ }
+ #endif
+-- 
+2.47.3
+

@@ -19,11 +19,15 @@ writing ``1`` to ``*fwptr(osdata.power_sync_fw_addr)``:
   ``pow_state = FORCED_IDLE``, sync = ``1``.
 * ``FORCED_IDLE_REQ`` (cancel): clears ``g.forced_idle``, restores
   ``pow_state = IDLE``, sync = ``1``.
-* ``OFF_REQ``: traces ``POW_59`` and ``MAIN_145``/``MAIN_144``, calls
-  ``tlb_flush_dynamic()``, sets ``pow_state = OFF``, masks the CP0 timer
-  interrupt, sets ``g.powered_off = true``, sync = ``1``.
+* ``OFF_REQ``: traces ``POW_59`` and ``MAIN_145``/``MAIN_144``, flushes the
+  whole SLC (``bvnc_pow_off()``), calls ``tlb_flush_dynamic()``, sets
+  ``pow_state = OFF``, masks the CP0 timer interrupt, sets
+  ``g.powered_off = true``, sync = ``1``.
 * ``NUM_UNITS_CHANGE`` / ``APM_LATENCY_CHANGE``: acknowledges with sync =
   ``1``.
+
+A power-off between a geometry and its fragment is not handled: the fragment
+fails and its job is lost (:exp:`E071`, Q47).
 
 Per-job dust power (``POW_RASCALDUST``) is not needed because mainline
 ``powervr`` does not enable it; dusts are powered on at boot and after HWR.
@@ -38,6 +42,11 @@ Triggered by either:
 * ``hwr_watchdog()`` on the 1 ms timer tick whenever a DM has been busy for
   longer than its context's ``max_deadline_ms`` (30 s from mainline host,
   30 s fallback; :exp:`E021`).
+
+Every data master that runs at the reset loses its command. Only the one that
+caused it is reported as guilty, with the fault address; the others are
+reported as innocent (:exp:`E070`). A hang without a page fault is only found
+by the deadline (Q45).
 
 ``hwr_recover()`` executes the reset sequence (:dc:`hardware-recovery`,
 verified in :exp:`E019` at ~0.28 ms):

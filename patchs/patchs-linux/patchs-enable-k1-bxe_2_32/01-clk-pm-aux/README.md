@@ -1,41 +1,36 @@
-# 01 – clk: spacemit: auxiliary device do power domain
+# 01 – clk: spacemit: auxiliary device of the power domain
 
-**Origem:** comunidade, Yixun Lan (`dlan@kernel.org`).
-**Série:** "[PATCH 0/2] clk: spacemit: extend to support pm domain driver"
-(2026-10-08),
+**Origin:** community, Yixun Lan (`dlan@kernel.org`).
+**Series:** "[PATCH 0/2] clk: spacemit: extend to support pm domain driver" (2026-10-08),
 <https://lore.kernel.org/spacemit/20261008-04-k3-clk-pm-aux-v1-0-8372d7307694@kernel.org/>
-**Estado:** aplicada em 2026-11-26 na árvore SpacemiT, branch `clk-for-next`
-(commits `92abd348af18` e `a2aa2b526090`), prevista para o v7.5. Ainda não
-está no v7.4-rc4. Testada por Iker Pedrosa na OrangePi RV2.
+**Status:** applied on 2026-11-26 to the SpacemiT tree, branch `clk-for-next` (commits `92abd348af18`
+and `a2aa2b526090`), expected in v7.5. Not in v7.4-rc4 yet. Tested by Iker Pedrosa on the OrangePi
+RV2.
 
-## Por que é necessária
+## Why it is needed
 
-Na K1 os registradores de controle de energia dos blocos (VPU, GPU, LCD…)
-ficam dentro da APMU, a mesma região que o driver de clock `ccu-k1` já mapeia.
-Em vez de dois drivers disputando o mesmo `reg`, o CCU expõe sub-funções como
-*auxiliary devices* que compartilham o regmap. O v7.4-rc4 só faz isso para o
-reset (`k1-apmu-reset`). Sem estes patches, ninguém cria o device que o
-driver de power domain (pasta 02) procura, o domínio da GPU nunca é
-registrado e o `powervr` fica em `-EPROBE_DEFER` para sempre.
+On the K1, the power control registers of the blocks (VPU, GPU, LCD…) are inside the APMU, the same
+region that the `ccu-k1` clock driver already maps. Instead of two drivers fighting for the same
+`reg`, the CCU exposes sub-functions as *auxiliary devices* that share the regmap. v7.4-rc4 only does
+this for the reset (`k1-apmu-reset`). Without these patches nobody creates the device that the power
+domain driver (folder 02) looks for, the GPU domain is never registered and `powervr` stays in
+`-EPROBE_DEFER` forever.
 
 ## Patches
 
-1. `0001-clk-spacemit-rename-to-generic-ccu-aux-register-func.patch`:
-   renomeia `spacemit_ccu_reset_register()` para uma função genérica de
-   registro de auxiliary device (recebe o nome do device), sem mudar
-   comportamento.
-2. `0002-clk-spacemit-register-pm-domain-auxiliary-driver.patch`:
-   acrescenta `pm_name` em `struct spacemit_ccu_data`, define
-   `.pm_name = "k1-apmu-pmdomain"` na APMU da K1 (e o equivalente da K3) e
-   registra esse device no probe do CCU. O device aparece como
-   `spacemit_ccu.k1-apmu-pmdomain.N` no barramento auxiliary.
+1. `0001-clk-spacemit-rename-to-generic-ccu-aux-register-func.patch`: renames
+   `spacemit_ccu_reset_register()` to a generic function that registers an auxiliary device (it takes
+   the name of the device), with no change in behaviour.
+2. `0002-clk-spacemit-register-pm-domain-auxiliary-driver.patch`: adds `pm_name` to
+   `struct spacemit_ccu_data`, sets `.pm_name = "k1-apmu-pmdomain"` in the APMU of the K1 (and the
+   equivalent for the K3) and registers that device in the probe of the CCU. The device shows up as
+   `spacemit_ccu.k1-apmu-pmdomain.N` on the auxiliary bus.
 
-## Arquivos tocados
+## Files changed
 
 `drivers/clk/spacemit/ccu_common.{c,h}`, `ccu-k1.c`, `ccu-k3.c`.
 
-## Notas
+## Notes
 
-- Baixados do lore como foram enviados (sem os `Tested-by`/`Reviewed-by` que
-  o Iker mandou depois na thread). Quando o v7.5-rc1 sair, esta pasta
-  some: os commits já estarão no mainline.
+- Downloaded from lore as they were sent (without the `Tested-by`/`Reviewed-by` that Iker sent later
+  in the thread). When v7.5-rc1 is out, this folder goes away: the commits will be in mainline.

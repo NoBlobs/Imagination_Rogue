@@ -67,6 +67,8 @@
 #define CR_BIF_CTRL_INVAL               0x12A0
 /** MMU fault status of bank 0; the request status follows at ``+8``. */
 #define CR_BIF_FAULT_BANK0_MMU_STATUS   0x12B0
+#define MMU_STATUS_FAULT                (1u << 0)
+#define MMU_STATUS_CAT_BASE(v)          ((uint32_t)(v) >> 12 & 0xFu)
 /** SLC flush and invalidate control. */
 #define CR_SLC_CTRL_FLUSH_INVAL         0x3818
 /** SLC status. */
