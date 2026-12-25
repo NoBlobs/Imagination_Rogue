@@ -156,7 +156,7 @@ enum { CLEANUP_FWCOMMONCONTEXT = 0, CLEANUP_HWRTDATA = 1, CLEANUP_FREELIST = 2, 
 #define HWR_DM_RUNNING_OK       (1u << 4)
 /** ``hwr_state_flags``: a data master is stalling. */
 #define HWR_DM_STALLING         (1u << 5)
-/** ``hwr_state_flags``: the firmware took a fatal exception. */
+/** ``hwr_state_flags``: a recovery failed, or the firmware took a fatal exception. */
 #define HWR_FW_FAULT            (1u << 6)
 /** ``hwr_state_flags``: a GPU restart was requested. */
 #define HWR_RESTART_REQUESTED   (1u << 7)
@@ -437,6 +437,12 @@ static_assert(sizeof(struct tracebuf) == 864);
 
 /** ``sysdata.config_flags``: do not overlap data masters. */
 #define INICFG_DISABLE_DM_OVERLAP (1u << 19)
+/** Offset of ``flags`` in ``rogue_fwif_cmd_frag`` (command-structs.md). */
+#define CMD_FRAG_FLAGS                  0x1D0
+/** ``ROGUE_FRAG_FLAGS_PREVENT_CDM_OVERLAP``: no compute beside this render. */
+#define FRAG_FLAG_PREVENT_CDM_OVERLAP   (1u << 26)
+/** ``ROGUE_COMPUTE_FLAG_PREVENT_ALL_OVERLAP``: nothing beside this compute job. */
+#define COMPUTE_FLAG_PREVENT_ALL_OVERLAP (1u << 1)
 
 /* ------------------------------------------------- contexts and cCCB --- */
 /** A firmware list node (``rogue_fwif_dllist_node``); not used by this firmware. */

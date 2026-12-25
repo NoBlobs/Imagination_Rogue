@@ -57,20 +57,17 @@ void bvnc_reg_cfg_apply(void);
 bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb);
 
 /**
- * Kick admission test: may this task start now, beside the tasks the other
- * data masters run?
+ * Kick admission test: may this context run on the data master now? The
+ * overlap rules, which all of the GPUs share, are in ``sched.c``.
  *
  * Args:
  *     dm: The data master the task needs (its own is idle).
  *     ctx: The task's context.
- *     cmd_id: The command type (``CCB_CMD_*``, without the task bit).
- *     payload: The command.
  *
  * Returns:
  *     ``false`` to keep the task queued for now.
  */
-bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
-		     const void *payload);
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx);
 
 /**
  * Handle the DM0 (general-purpose) events other than the MMU page fault.

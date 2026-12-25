@@ -91,5 +91,10 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E083](E083-spilled-registers.md) | 2026-12-25 | Why do some linked pipelines have another image? | Mesa loaded all of the spilled values to one register: fixed. A fragment task takes the registers of all of the samples, at most 384; Mesa asked for more, and the GPU hung: fixed |
 | [E084](E084-progress-false-alarm.md) | 2026-12-25 | Why do two valid jobs of the CTS reset the GPU? | The progress check took too few samples of the USC slots. Fixed, both pass |
 | [E085](E085-innocent-render-and-unbind.md) | 2026-12-25 | Why is a render blank after the reset of another job? Can the driver be unbound while in use? | The firmware discarded the waiting render without telling the host: fixed. The kernel driver could not be unbound while in use: fixed |
+| [E086](E086-gpu-restart.md) | 2026-12-25 | Why do jobs never end after a GPU restart? (Q55) | The firmware forgot at the warm boot who waited: fixed. The kernel driver could wait for itself: fixed. All of the `hwr` tests pass with a firmware whose recoveries always fail |
+| [E087](E087-centroid.md) | 2026-12-25 | Why does the same render sometimes give other pixels? | With several samples, the GPU calculates a `centroid` input at the centre or at a sample, and not always at the same one. Fixed in Mesa |
+| [E088](E088-overlap-rules.md) | 2026-12-25 | Does the firmware follow the jobs that ask to run alone? | It did not: a dispatch with a barrier ran beside a render. Fixed, 18 of 18 run alone |
+| [E089](E089-4444-formats.md) | 2026-12-25 | Can `VK_EXT_4444_formats` use the hardware format of `B4G4R4A4`? | Yes, with another place in the border table for opaque black |
+| [E090](E090-fragment-preemption-suites.md) | 2026-12-25 | Does everything pass with preemption of the fragments? | Yes, all of the suites. The worst wait of an urgent render is 102 ms and not 1435 ms |
 
 The raw data is in [data/](data/).

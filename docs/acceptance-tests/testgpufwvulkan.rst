@@ -81,8 +81,10 @@ Tests
        ``second-compute``, ``second-xfer``, ``second-split``, ``second-barrier``
      - A second render after other work
    * - ``compute``
-     - ``pre-cdm``, ``resources``, ``compute-dims``, ``subgroups``, ``bda``, ``overlap``
-     - Compute jobs, alone and next to renders
+     - ``pre-cdm``, ``resources``, ``compute-dims``, ``subgroups``, ``bda``, ``overlap``,
+       ``alone``
+     - Compute jobs, alone and next to renders. ``alone``: a dispatch with a barrier runs
+       without any other job (:exp:`E088`)
    * - ``transfer``
      - ``xfer``, ``buffers``, ``ds-copy``, ``blit-mips``, ``image-copy``, ``xfer-async``,
        ``xfer-msaa``
@@ -128,13 +130,13 @@ BXE-2-32
    * - Board
      - Banana Pi BPI-F3 (SpacemiT K1)
    * - Firmware
-     - v1.2 of this repository (sha256 ``907a3bdeac7b8aa4…``)
+     - v1.2 of this repository (sha256 ``9d27b85e2fc5891f…``)
    * - Kernel
      - ``7.4.0-00022-gc83ecaf35c99``, with ``patchs/patchs-linux``
    * - Mesa
      - ``f725b21c8d5`` with all of ``patchs/patchs-mesa`` (``--exp all``)
 
-All of the 88 tests pass. ``all``: **62 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
+All of the 89 tests pass. ``all``: **63 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
 in the kernel log.
 
 .. list-table::
@@ -148,7 +150,7 @@ in the kernel log.
      - texture
    * - 22/22
      - 8/8
-     - 6/6
+     - 7/7
      - 7/7
      - 2/2
 
@@ -191,8 +193,11 @@ The other 26 are not in ``all``. They pass too:
      - The time of small and of long jobs. A small dispatch takes 0.8 ms from the submission to the
        fence, a render 2.2 ms, a copy 0.7 ms; 0.9 ms more when the GPU was powered off
    * - ``prio-3d``, ``prio-ta``, ``prio-cdm``
-     - The results are right. There is no preemption, so work of high priority waits for
+     - The results are right. There is no preemption by default, so work of high priority waits for
        the job that runs: 1.4 s at worst here
+
+All of the 89 tests also pass with preemption of the fragments (``ctx_switch=0x4``). The worst wait of
+``prio-3d`` is 0.1 s then (:exp:`E090`).
 
 BXM-4-64
 --------
@@ -201,7 +206,7 @@ Run on 2026-12-24 on the K3 Pico-ITX, with the firmware v1.2 of that day, Linux 
 Mesa (:exp:`36.56.104.183/E005`). ``all`` of version 0.4: **61 pass, 0 fail**, without a reset.
 
 The firmware, the kernel and the Mesa patches of 2026-12-25 have not run there yet, nor the
-test that was added since.
+tests that are not in ``all``, nor the two that were added since (``xfer-msaa`` and ``alone``).
 
 Older results
 -------------

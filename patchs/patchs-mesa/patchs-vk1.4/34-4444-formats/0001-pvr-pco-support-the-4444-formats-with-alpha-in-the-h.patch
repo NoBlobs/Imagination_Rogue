@@ -1,0 +1,229 @@
+From 248cac8312012e4df2876f16ebdb4332d66f0df2 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 19:25:36 -0300
+Subject: [PATCH] pvr, pco: support the 4444 formats with alpha in the high
+ bits
+
+The hardware has one format with four components of four bits. Its order
+doesn't matter for textures and attachments, which are swizzled, so
+A4R4G4B4 and A4B4G4R4 can use it too.
+
+The border color is packed for the format of the hardware and swizzled
+afterwards. Only opaque black is different for alpha in the low and in the
+high bits. The table has a free place for it, as there is no format with
+integers of four bits. The shader selects it for such an image, only if the
+device enabled one of the formats.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_iface.h          |  6 ++++++
+ src/imagination/pco/pco_data.h              |  3 ++-
+ src/imagination/pco/pco_nir_pvfio.c         |  2 ++
+ src/imagination/pco/pco_nir_tex.c           | 24 +++++++++++++++++++++
+ src/imagination/vulkan/pvr_arch_border.c    | 21 ++++++++++++++++++
+ src/imagination/vulkan/pvr_arch_formats.c   |  4 ++++
+ src/imagination/vulkan/pvr_arch_pipeline.c  |  2 ++
+ src/imagination/vulkan/pvr_arch_sampler.c   |  6 ++++++
+ src/imagination/vulkan/pvr_arch_tex_state.c |  5 +++++
+ 9 files changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/common/pvr_iface.h b/src/imagination/common/pvr_iface.h
+index 72857d79f96..4152284d3d0 100644
+--- a/src/imagination/common/pvr_iface.h
++++ b/src/imagination/common/pvr_iface.h
+@@ -154,10 +154,16 @@ enum pvr_idfwdf_sr_data {
+ #define PVR_PCK_INFO_SCALE_OFFSET 6U
+ #define PVR_PCK_INFO_ROUNDZERO_OFFSET 7U
+ #define PVR_PCK_INFO_UNORM_OFFSET 8U
++/* Same place as in PCO_SAMPLER_META_BORDER, and as the first bit of the index
++ * of the border color in the second dword of the sampler state.
++ */
++#define PVR_PCK_INFO_BORDER_ALPHA_HIGH_OFFSET 18U
+ #define PVR_PCK_INFO_SPLIT_BIT BITFIELD_BIT(PVR_PCK_INFO_SPLIT_OFFSET)
+ #define PVR_PCK_INFO_SCALE_BIT BITFIELD_BIT(PVR_PCK_INFO_SCALE_OFFSET)
+ #define PVR_PCK_INFO_ROUNDZERO_BIT BITFIELD_BIT(PVR_PCK_INFO_ROUNDZERO_OFFSET)
+ #define PVR_PCK_INFO_UNORM_BIT BITFIELD_BIT(PVR_PCK_INFO_UNORM_OFFSET)
++#define PVR_PCK_INFO_BORDER_ALPHA_HIGH_BIT \
++   BITFIELD_BIT(PVR_PCK_INFO_BORDER_ALPHA_HIGH_OFFSET)
+ 
+ /** Fragment shader metadata bit offsets. */
+ #define PVR_FS_META_ALPHA_TO_ONE_OFFSET 0U
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index a93b1fbdc4b..f20ccdc37b5 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -271,7 +271,7 @@ enum pco_sampler_meta {
+    PCO_SAMPLER_META_COMPARE_OP,
+    PCO_SAMPLER_META_REDUCTION, /** See PCO_SAMPLER_REDUCTION_*. */
+    PCO_SAMPLER_META_LOD_BIAS,
+-   PCO_SAMPLER_META_RSVD2,
++   PCO_SAMPLER_META_BORDER, /** Border color bits that depend on the image. */
+ 
+    PCO_SAMPLER_META_COUNT,
+ };
+@@ -402,6 +402,7 @@ typedef struct _pco_common_data {
+    bool image_2d_view_of_3d;
+    bool sampler_2d_view_of_3d;
+    bool sampler_filter_minmax;
++   bool formats_4444; /** Images can have their alpha in the high bits. */
+    bool image_sliced_view_of_3d;
+    bool multiview;
+ } pco_common_data;
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index d34cec10687..86fc0d021de 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -83,6 +83,8 @@ to_pbe_format(nir_builder *b, enum pipe_format format, nir_def **input)
+       return PIPE_FORMAT_R8G8B8_UNORM;
+ 
+    case PIPE_FORMAT_A4R4G4B4_UNORM:
++   case PIPE_FORMAT_B4G4R4A4_UNORM:
++   case PIPE_FORMAT_R4G4B4A4_UNORM:
+    case PIPE_FORMAT_B5G5R5A1_UNORM:
+    case PIPE_FORMAT_B8G8R8A8_UNORM:
+       return PIPE_FORMAT_R8G8B8A8_UNORM;
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index b8442aabe71..133f91df1d8 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -37,6 +37,7 @@
+  * of a sampler, zero is the point filter.
+  */
+ #define PCO_SMP_STATE_FILTERS_DWORD 1
++#define PCO_SMP_STATE_BORDER_DWORD 1
+ #define PCO_SMP_STATE_FILTERS_MASK BITFIELD_RANGE(4, 4)
+ 
+ struct state {
+@@ -545,6 +546,29 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+       tex->backend_flags &= ~PCO_TEX_POINT_SAMPLE;
+    }
+ 
++   /* The border color is packed for the format of the hardware, which is the
++    * same for alpha in the low and in the high bits. Opaque black has another
++    * entry for the latter.
++    */
++   if (data->common.formats_4444 && tex->op != nir_texop_txf &&
++       tex->op != nir_texop_txf_ms && tex->op != nir_texop_lod) {
++      nir_def *border =
++         nir_load_smp_meta_pco(b,
++                               1,
++                               smp_elem,
++                               .desc_set = smp_desc_set,
++                               .binding = smp_binding,
++                               .component = PCO_SAMPLER_META_BORDER);
++      border =
++         nir_iand(b, border, nir_channel(b, tex_meta, PCO_IMAGE_META_PCK_INFO));
++      border =
++         nir_ior(b, border, nir_channel(b, smp_state, PCO_SMP_STATE_BORDER_DWORD));
++      smp_state = nir_vector_insert_imm(b,
++                                        smp_state,
++                                        border,
++                                        PCO_SMP_STATE_BORDER_DWORD);
++   }
++
+    params.tex_state = tex_state;
+    params.smp_state = smp_state;
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_border.c b/src/imagination/vulkan/pvr_arch_border.c
+index eb80f89e500..8f45b0806db 100644
+--- a/src/imagination/vulkan/pvr_arch_border.c
++++ b/src/imagination/vulkan/pvr_arch_border.c
+@@ -489,6 +489,27 @@ VkResult pvr_arch_border_color_table_init(struct pvr_device *const device)
+                                         dev_info);
+    }
+ 
++   /* The formats with the alpha in the high bits use the same format of the
++    * hardware as the ones with it in the low bits, and swizzle what is read, the
++    * border color too. Only opaque black isn't the same for both. There is no
++    * format with integers of four bits, so its place in the entry of integers is
++    * free: shaders select it for such an image, by setting the first bit of the
++    * index.
++    */
++   static_assert(VK_BORDER_COLOR_INT_OPAQUE_BLACK ==
++                    (VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK | 1),
++                 "Only the first bit of the index may be different");
++   struct pvr_border_color_table_entry *const entries = table->table->bo->map;
++   const union pipe_color_union alpha_high = { .f = { 0.0f, 0.0f, 1.0f, 0.0f } };
++
++   pvr_border_color_table_pack_single(
++      &entries[VK_BORDER_COLOR_INT_OPAQUE_BLACK]
++          .values[ROGUE_TEXSTATE_FORMAT_A4R4G4B4],
++      &alpha_high,
++      get_tex_format_description(ROGUE_TEXSTATE_FORMAT_A4R4G4B4),
++      false,
++      dev_info);
++
+    pvr_bo_cpu_unmap(device, table->table);
+ 
+    return VK_SUCCESS;
+diff --git a/src/imagination/vulkan/pvr_arch_formats.c b/src/imagination/vulkan/pvr_arch_formats.c
+index 1d92d2c8b88..97e5156b347 100644
+--- a/src/imagination/vulkan/pvr_arch_formats.c
++++ b/src/imagination/vulkan/pvr_arch_formats.c
+@@ -86,6 +86,8 @@
+ /* clang-format off */
+ static const struct pvr_format pvr_format_table[] = {
+    FORMAT(A4R4G4B4_UNORM,      A4R4G4B4,     VTR_),
++   FORMAT(B4G4R4A4_UNORM,      A4R4G4B4,     _TR_),
++   FORMAT(R4G4B4A4_UNORM,      A4R4G4B4,     _TR_),
+    FORMAT(B5G6R5_UNORM,        R5G6B5,       VTR_),
+    FORMAT(B5G5R5A1_UNORM,      A1R5G5B5,     VTR_),
+    FORMAT(R8_UNORM,            U8,           VTRI),
+@@ -224,6 +226,8 @@ struct pvr_pbe_format {
+ 
+ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+    FORMAT(A4R4G4B4_UNORM, A4R4G4B4, U8),
++   FORMAT(B4G4R4A4_UNORM, A4R4G4B4, U8),
++   FORMAT(R4G4B4A4_UNORM, A4R4G4B4, U8),
+    FORMAT(B5G6R5_UNORM, R5G6B5, U8),
+    FORMAT(B5G5R5A1_UNORM, A1R5G5B5, U8),
+    FORMAT(R8_UNORM, U8, U8),
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index a6ebd390ef2..235625c3f99 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2478,6 +2478,8 @@ static void pvr_early_init_shader_data(pco_data *data,
+    data->common.null_descriptor = device->vk.enabled_features.nullDescriptor;
+    data->common.sampler_filter_minmax =
+       device->vk.enabled_features.samplerFilterMinmax;
++   data->common.formats_4444 = device->vk.enabled_features.formatA4R4G4B4 ||
++                               device->vk.enabled_features.formatA4B4G4R4;
+ 
+    data->common.image_2d_view_of_3d =
+       device->vk.enabled_features.image2DViewOf3D;
+diff --git a/src/imagination/vulkan/pvr_arch_sampler.c b/src/imagination/vulkan/pvr_arch_sampler.c
+index a4f3b4dd1c8..6ad29b8ac07 100644
+--- a/src/imagination/vulkan/pvr_arch_sampler.c
++++ b/src/imagination/vulkan/pvr_arch_sampler.c
+@@ -120,6 +120,12 @@ VkResult PVR_PER_ARCH(CreateSampler)(VkDevice _device,
+    sampler->descriptor.meta[PCO_SAMPLER_META_LOD_BIAS] =
+       fui(pCreateInfo->mipLodBias);
+ 
++   /* See pvr_arch_border_color_table_init(). */
++   if (sampler->vk.border_color == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK) {
++      sampler->descriptor.meta[PCO_SAMPLER_META_BORDER] =
++         PVR_PCK_INFO_BORDER_ALPHA_HIGH_BIT;
++   }
++
+    if (sampler->vk.reduction_mode !=
+        VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE) {
+       uint32_t reduction = sampler->vk.reduction_mode ==
+diff --git a/src/imagination/vulkan/pvr_arch_tex_state.c b/src/imagination/vulkan/pvr_arch_tex_state.c
+index 8233913f926..3ce0a09cde5 100644
+--- a/src/imagination/vulkan/pvr_arch_tex_state.c
++++ b/src/imagination/vulkan/pvr_arch_tex_state.c
+@@ -108,6 +108,11 @@ static uint32_t setup_pck_info(VkFormat vk_format)
+    if (util_format_is_unorm(format))
+       pck_info |= PVR_PCK_INFO_UNORM_BIT;
+ 
++   if (format == PIPE_FORMAT_B4G4R4A4_UNORM ||
++       format == PIPE_FORMAT_R4G4B4A4_UNORM) {
++      pck_info |= PVR_PCK_INFO_BORDER_ALPHA_HIGH_BIT;
++   }
++
+    return pck_info;
+ }
+ 
+-- 
+2.56.1
+

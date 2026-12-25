@@ -47,7 +47,21 @@ use, the hardware never starts the task. Mesa allowed 248 for any number of samp
 the register of the extra temporaries, has the value of the specification (`0x2000`).
 
 384 is three times the depth of the unified store of this GPU (128). That the limit grows with the depth is **a guess**; the BXM-4-64 has 256
-and wasn't measured. Q53 asks for the real rule.
+and wasn't measured.
+
+**Later (answer to Q53):** without the merging of pixels the limit is 768, set by `BCAST[0x0658]`. Our Mesa turns the merging on
+(`EXP-enable-pixel-merging`), and that halves it. Measured with the same firmware: without merging, 4 x 192 runs and 4 x 196 hangs.
+
+A Mesa with the limit of 768, which turned the merging off for the shaders that need it, gave the right images, but it is slower:
+
+| `spill`, 4 samples | up to 384, the rest in memory | up to 768, without merging |
+|---|---|---|
+| 180 values (95 registers) | 45 ms | 46–50 ms |
+| 210 values (110 registers) | 68 ms | 341–355 ms |
+| 240 values | 83 ms | 423 ms |
+| 320 values | 110 ms | 1305 ms |
+
+So 384 stays.
 
 **Fix:** `patchs-bug-fix/08-multisample-registers`. The limit of a fragment shader is 384 divided by the samples of the pipeline, and what doesn't
 fit goes to memory. If the samples aren't known (dynamic state, or a library that is linked later) it uses the most that the GPU has, 4.

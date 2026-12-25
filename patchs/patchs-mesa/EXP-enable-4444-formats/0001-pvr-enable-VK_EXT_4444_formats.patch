@@ -1,0 +1,36 @@
+From a39e2dfb62c41b31a163b3a2f5107abb0a99ea21 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 19:26:19 -0300
+Subject: [PATCH] pvr: enable VK_EXT_4444_formats
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 664c0975a25..ab6d0a23156 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -200,6 +200,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .KHR_vulkan_memory_model = true,
+       .KHR_workgroup_memory_explicit_layout = true,
+       .KHR_zero_initialize_workgroup_memory = true,
++      .EXT_4444_formats = true,
+       .EXT_border_color_swizzle = true,
+       .EXT_color_write_enable = true,
+       .EXT_custom_border_color = true,
+@@ -577,6 +578,10 @@ static void pvr_physical_device_get_supported_features(
+       .borderColorSwizzle = true,
+       .borderColorSwizzleFromImage = true,
+ 
++      /* VK_EXT_4444_formats */
++      .formatA4R4G4B4 = true,
++      .formatA4B4G4R4 = true,
++
+       /* VK_EXT_primitive_topology_list_restart */
+       .primitiveTopologyListRestart = true,
+ 
+-- 
+2.56.1
+

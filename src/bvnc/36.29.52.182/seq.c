@@ -167,18 +167,23 @@ bool bvnc_units_init(struct sysinit *si)
 	return ok;
 }
 
+/** Resets in a row before a recovery fails (``hardware-recovery.md``, Q55). */
+#define HWR_RESET_TRIES         3u
+
 /**
- * Reset part of a recovery (``hardware-recovery.md``, answer to Q29b item
+ * One reset of a recovery (``hardware-recovery.md``, answer to Q29b item
  * 4): stall the BIF and wait for it and the SLC to drain, invalidate the MMU
  * caches, disable partial renders, two-stage soft reset (every unit except
  * the MIPS and MTS wrapper, then the second-stage bits, 10 us, release),
  * re-initialise the units, unstall the BIF, TPU clean-up, SLC flush.
  *
  * Returns:
- *     ``true``: a failed poll is traced and the recovery goes on.
+ *     ``false`` when a poll failed. The sequence always runs to its end.
  */
-bool bvnc_hwr_reset(void)
+static bool hwr_reset_once(void)
 {
+	bool ok = true;
+
 	/*
 	 * 2. quiesce BIF/MMU/SLC (hardware-recovery.md "Detailed bus quiesce",
 	 * answer to Q29b item 4): stall requests, wait for the BIF and the SLC
@@ -186,14 +191,20 @@ bool bvnc_hwr_reset(void)
 	 */
 	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) | 1);
 	if (!cr_poll32(CR_BIF_PENDING_A, 0xFF, 0, 10000) ||
-	    !cr_poll32(CR_BIF_PENDING_B, 0xFFFF, 0, 10000))
+	    !cr_poll32(CR_BIF_PENDING_B, 0xFFFF, 0, 10000)) {
 		TRACE(SFID_DBG_2, 0xE0431340u);
-	if (!mmu_inval_seq(0xC, true))
+		ok = false;
+	}
+	if (!mmu_inval_seq(0xC, true)) {
 		TRACE(SFID_DBG_2, 0xE0431348u);
+		ok = false;
+	}
 	write_barrier();
 	if (!cr_poll32(CR_SLC_IDLE_A, 0x20, 0x20, 10000) ||
-	    !cr_poll32(CR_SLC_IDLE_B, 0xFF, 0xFF, 10000))
+	    !cr_poll32(CR_SLC_IDLE_B, 0xFF, 0xFF, 10000)) {
 		TRACE(SFID_DBG_2, 0xE04303C8u);
+		ok = false;
+	}
 
 	/* 3. disable partial renders */
 	cr_write32(CR_PM_PARTIAL_RENDER_ENABLE, 0);
@@ -218,11 +229,30 @@ bool bvnc_hwr_reset(void)
 	/* 5. re-initialise the units, unstall the BIF, TPU and SLC clean-up, BIF catalogue */
 	gpu_power_on();
 	gpu_units_init();
+	ok &= gpu_units_ready();
 	cr_write32(CR_BIF_STALL, cr_read32(CR_BIF_STALL) & ~1u);
 	bcast_write32(CR_TPU_FLUSH, 0x78001);
-	cr_poll32(CR_TPU_FLUSH, 1, 0, 10000);
+	ok &= cr_poll32(CR_TPU_FLUSH, 1, 0, 10000);
 	slc_flush_inval();
-	return true;
+	ok &= cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
+	return ok;
+}
+
+/**
+ * Reset part of a recovery: :c:func:`hwr_reset_once`, up to
+ * :c:macro:`HWR_RESET_TRIES` times while it fails.
+ *
+ * Returns:
+ *     ``false`` when every reset failed.
+ */
+bool bvnc_hwr_reset(void)
+{
+	for (uint32_t t = 0; t < HWR_RESET_TRIES; t++) {
+		if (hwr_reset_once())
+			return true;
+		TRACE(SFID_DBG_2, 0xE0860000u | t);
+	}
+	return false;
 }
 
 /** No register-override list in the BXE-2-32 specification (``REGCONFIG`` is "not sent by mainline"). */
@@ -250,15 +280,13 @@ bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
 }
 
 /**
- * Every task is admitted when its data master is idle: the overlap rules of
- * ``scheduler.md`` are not implemented for this GPU yet (the mainline host
- * on the K1 sets no ``DISABLE_DM_OVERLAP``; Mesa sends equal priorities).
+ * Every task is admitted when its data master is idle and the overlap rules
+ * of ``sched.c`` allow it: the specification has no other rule for this GPU.
  *
  * Returns:
  *     ``true``.
  */
-bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
-		     const void *payload)
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx)
 {
 	return true;
 }

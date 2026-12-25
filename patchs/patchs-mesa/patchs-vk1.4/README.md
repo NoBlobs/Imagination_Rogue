@@ -180,7 +180,7 @@ All of them are optional. The reasons come from the code and from the descriptio
 | 1.3-opt | `textureCompressionASTC_HDR` | The GPUs have ASTC, but nothing says that they have HDR |
 | 1.4-opt | `pipelineProtectedAccess` | Needs `protectedMemory` |
 
-The driver does not report `VK_EXT_4444_formats` and `VK_EXT_ycbcr_2plane_444_formats` either, which are optional in 1.3.
+The driver does not report `VK_EXT_ycbcr_2plane_444_formats` either, which is optional in 1.3.
 
 What works only in part:
 
@@ -314,6 +314,8 @@ that commit.
 | `31-byte-count-draws` | Bug of the driver: `vkCmdDrawIndirectByteCountEXT()` lost what was drawn before in the render, and crashed in a secondary command buffer. Found by the CTS | not run | pass | not run | pass, one case |
 | `32-null-descriptors` | Loads of a null texel buffer without a format returned (0, 0, 0, 1), and not zero. Found by the CTS | not run | pass | not run | pass, 64 cases |
 | `33-index-buffer-bounds` | Draws read indices after the end of the index buffer, which could fault the GPU. Found by the CTS | not run | pass | not run | pass, 3 cases |
+| `34-4444-formats` | `A4R4G4B4` and `A4B4G4R4` with the hardware format of `B4G4R4A4`. Opaque black borders have a place of their own in the table (`docs/logRefs/36.29.52.182/E089-4444-formats.md`) | not run | pass | not run | pass, 880 cases |
+| `../EXP-enable-4444-formats` | Turns on `VK_EXT_4444_formats` | not run | pass | not run | pass, 880 cases |
 | `../EXP-enable-buffer-device-address` | Turns on `bufferDeviceAddress` | pass | pass | pass | not run |
 | `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | pass | not run | not run |
 | `../EXP-enable-optional-features` | Turns on the features of `14-*` to `20-*` and `22-*` | no crash | pass | pass | not run |
@@ -378,10 +380,9 @@ Reading the generated code showed three other bugs, now fixed:
 - **Creation control:** with these patches alone the driver never looks pipelines up in the cache, so
   `FAIL_ON_PIPELINE_COMPILE_REQUIRED` always answers `VK_PIPELINE_COMPILE_REQUIRED`. `../patchs-performance/01-pipeline-cache`
   changes that.
-- **4444 formats: left out.** They are optional in 1.3. The hardware format is already used by
-  `B4G4R4A4`, and the border colour table (`vulkan/pvr_arch_border.c`) has one entry for each hardware
-  format. From reading the code, opaque black would come out wrong for formats with alpha in the
-  high bits.
+- **4444 formats:** the border colour table (`vulkan/pvr_arch_border.c`) has one entry for each hardware format,
+  and the swizzle comes after it. Opaque black is another value for the formats with the alpha in the high bits, so
+  `34-4444-formats` puts it in the place of opaque black for integers, which no format of four bits uses.
 - **Border colors of ASTC:** the GPU reads them as four 16-bit UNORM values, also for the sRGB formats, measured on the
   BXE-2-32 (`docs/logRefs/36.29.52.182/E082-cts-sample.md`). ETC2 has 8 bits.
 
@@ -533,7 +534,7 @@ OpenGL 4.0 needs tessellation.
 | Numbered patches | 49 pass, 0 fail, 2 skip, 0 resets | all pass, new features skipped |
 | Numbered patches and `--exp all` | 51 pass, 0 fail, 0 skip, 0 resets | all 28 pass, 0 resets |
 
-`test/vk1.4-options` tests the optional features: all of its 41 results are pass on both boards, with and
+`test/vk1.4-options` tests the optional features: all of its results are pass on both boards (41, and `formats-4444`, which only ran on the BXE), with and
 without robustness (`NOROB=1`), except `sparse-image` on the BXM, see "Known issues". `ONLY=names` chooses the tests, because all of them together need more than one
 minute on the BXE.
 

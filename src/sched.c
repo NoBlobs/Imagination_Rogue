@@ -75,6 +75,25 @@ static uint32_t ctxs_full;
 struct dm_state dms[DM_MAX];
 /** Where the next round-robin pass starts. */
 static uint32_t rr_next;
+
+/** The task and compute must not run at the same time (``PREVENT_CDM_OVERLAP`` of a render). */
+#define OVERLAP_NO_CDM  1u
+/** No other data master may run beside the task (``PREVENT_ALL_OVERLAP`` of a compute job). */
+#define OVERLAP_NONE    2u
+
+/** ``OVERLAP_*`` of the task that each data master runs. */
+static uint8_t overlap_run[DM_MAX];
+
+/**
+ * The task that waits until it may run without the others: its context
+ * (0: none), data master and ``OVERLAP_*``. Tasks that would make it wait
+ * longer don't start meanwhile, or a busy GPU could hold it back for ever.
+ */
+static struct {
+	fwaddr_t ctx;
+	uint32_t dm;
+	uint32_t flags;
+} overlap_wait;
 /** A UFO was written or a command retired: interrupt the host after the pass. */
 static bool host_notify_needed;
 
@@ -222,45 +241,37 @@ static void update_pow_state(void)
 }
 
 /**
- * Reset the scheduler: forget every context and data-master task, reset the
- * kick state and report the GPU idle.
+ * Reset the scheduler: forget every data-master task and every context, except
+ * the ones with commands left at a warm boot, reset the kick state and report
+ * the GPU idle.
  */
 void sched_init(void)
 {
 	/*
-	 * Warm boot (E064): the host restarted the firmware after a power-off
-	 * without reloading it. Contexts whose kicks were consumed but whose
-	 * commands did not all run (a runtime suspend that raced new work) are
-	 * kept and processed again from their read offsets; otherwise they would
-	 * wait for the host's next kick, which may never come. A cold boot finds
-	 * the table zero (no magic) and starts empty.
+	 * Warm boot: the host restarted the firmware after a power-off without
+	 * reloading it. The host does not kick again the contexts that still have
+	 * commands (after a GPU restart, or a suspend that raced new work), so
+	 * they are kept and run from their read offsets (Q55). Their cleanup
+	 * blocks belong to those commands and are kept too. The others are
+	 * forgotten: their next kick adds them again. A cold boot finds the table
+	 * zero (no magic) and starts empty.
 	 */
-#ifdef EXP_PERSIST_CTX
-	if (ctxs_magic == CTXS_MAGIC) {
-		uint32_t kept = 0;
+	uint32_t kept = 0;
+	bool warm = BVNC_KEEP_CTX && ctxs_magic == CTXS_MAGIC;
 
-		for (uint32_t i = 0; i < MAX_CTX; i++) {
-			struct ctx_ent *e = &ctxs[i];
+	/* ctx_find clears the rest of an entry when it takes it */
+	for (uint32_t i = 0; i < MAX_CTX; i++) {
+		struct ctx_ent *e = &ctxs[i];
 
-			if (!e->used || e->freed) {
-				memset(e, 0, sizeof(*e));
-				continue;
-			}
-			e->pending = true;
-			e->cq_head = e->cq_count = 0;   /* no task survives a power-off */
-			kept++;
-		}
-		TRACE(SFID_DBG_4, 0xE0640001u, kept, 0u);
-	} else
-#endif
-	{
-		/* ctx_find clears the rest of an entry when it takes it */
-		for (uint32_t i = 0; i < MAX_CTX; i++)
-			ctxs[i].used = false;
-		ctxs_magic = CTXS_MAGIC;
+		e->used = warm && e->used && e->pending && !e->dead && !e->freed;
+		kept += e->used;
 	}
+	if (kept)
+		TRACE(SFID_DBG_4, 0xE0640001u, kept, 0u);
+	ctxs_magic = CTXS_MAGIC;
 	ctxs_top = MAX_CTX;             /* sched_run lowers it */
 	memset(dms, 0, sizeof(dms));
+	overlap_wait.ctx = 0;
 	rr_next = 0;
 	kick_init();
 	pow_set_state(POW_STATE_IDLE);
@@ -355,6 +366,88 @@ static bool pr_fence_blocked(const struct ufo *u, uint32_t cnt)
 	return false;
 }
 
+/* ---------------------------------------------------- overlap rules */
+/**
+ * What a task command allows beside it.
+ *
+ * Args:
+ *     id: The command type (``CCB_CMD_*``).
+ *     payload: The command.
+ *
+ * Returns:
+ *     ``OVERLAP_*``, or 0 when anything may run beside it.
+ */
+static uint32_t overlap_flags(uint32_t id, const void *payload)
+{
+	if (id == CCB_CMD_CDM)
+		return ((const struct cmd_compute *)payload)->flags &
+		       COMPUTE_FLAG_PREVENT_ALL_OVERLAP ? OVERLAP_NONE : 0;
+	if (id == CCB_CMD_FRAG || id == CCB_CMD_FRAG_PR)
+		return hw_rd32(payload, CMD_FRAG_FLAGS) & FRAG_FLAG_PREVENT_CDM_OVERLAP ?
+		       OVERLAP_NO_CDM : 0;
+	return 0;
+}
+
+/** Whether a task on ``dm_a`` and one on ``dm_b`` must not run together. */
+static bool overlap_conflict(uint32_t dm_a, uint32_t a, uint32_t dm_b, uint32_t b)
+{
+	return ((a | b) & OVERLAP_NONE) || ((a & OVERLAP_NO_CDM) && dm_b == DM_CDM) ||
+	       ((b & OVERLAP_NO_CDM) && dm_a == DM_CDM);
+}
+
+/**
+ * Whether a task may start beside the ones that run (``scheduler.md``,
+ * "Inter-DM overlap rules").
+ *
+ * With ``DISABLE_DM_OVERLAP`` only one data master runs at a time. Without
+ * it the commands can ask to run without compute, or without any other task.
+ * A geometry that waits for memory does not count: the render that gives its
+ * pages back must be able to run.
+ *
+ * Args:
+ *     e: The context's table entry.
+ *     ctx: The context.
+ *     dm: The data master of the task, which is idle.
+ *     id: The command type.
+ *     payload: The command.
+ *
+ * Returns:
+ *     ``false`` to keep the task queued for now.
+ */
+static bool overlap_admit(const struct ctx_ent *e, const struct fwcommoncontext *ctx, uint32_t dm,
+			  uint32_t id, const void *payload)
+{
+	uint32_t flags = overlap_flags(id, payload);
+
+	for (uint32_t d = 0; d < DM_MAX; d++) {
+		if (d == dm || !dms[d].busy || (d == DM_GEOM && spm_active()))
+			continue;
+		if (g.config_flags & INICFG_DISABLE_DM_OVERLAP)
+			return false;
+		if (!overlap_conflict(dm, flags, d, overlap_run[d]))
+			continue;
+		if (flags && !overlap_wait.ctx) {
+			overlap_wait.ctx = e->addr;
+			overlap_wait.dm = dm;
+			overlap_wait.flags = flags;
+		}
+		return false;
+	}
+	if (overlap_wait.ctx && overlap_wait.ctx != e->addr) {
+		struct ctx_ent *w = ctx_find(overlap_wait.ctx, false);
+
+		if (!w || !w->pending || w->dead || w->freed)
+			overlap_wait.ctx = 0;   /* the context is gone */
+		else if (overlap_conflict(dm, flags, overlap_wait.dm, overlap_wait.flags) &&
+			 (int32_t)ctx->priority <= (int32_t)ctx_ptr(w)->priority)
+			return false;
+	}
+	if (overlap_wait.ctx == e->addr)
+		overlap_wait.ctx = 0;
+	overlap_run[dm] = flags;
+	return true;
+}
+
 /**
  * Kick the ``FRAG_PR`` that follows a partial-render fence.
  *
@@ -369,14 +462,16 @@ static bool pr_fence_blocked(const struct ufo *u, uint32_t cnt)
  *
  * Returns:
  *     ``true`` when the partial render was kicked; ``false`` when the command
- *     is not a ``FRAG_PR`` or the fragment DM is busy.
+ *     is not a ``FRAG_PR``, the fragment DM is busy or a task that runs
+ *     must not have a render beside it.
  */
 static bool run_partial_render(struct ctx_ent *e, struct fwcommoncontext *ctx, uint8_t *ccb,
 			       uint32_t off)
 {
 	struct ccb_cmd_header *h = (struct ccb_cmd_header *)(ccb + off);
 
-	if ((h->cmd_type & 0x7FFF) != CCB_CMD_FRAG_PR || dms[DM_FRAG].busy)
+	if ((h->cmd_type & 0x7FFF) != CCB_CMD_FRAG_PR || dms[DM_FRAG].busy || g.fault ||
+	    !overlap_admit(e, ctx, DM_FRAG, CCB_CMD_FRAG_PR, h + 1))
 		return false;
 	return kick_task(DM_FRAG, e->addr, ctx, h, h + 1, off);
 }
@@ -526,9 +621,9 @@ static bool ctx_process(struct ctx_ent *e)
 						geom_csw_yield_done();
 				}
 			}
-			/* per-BVNC admission test (overlap, priority, vetoes; seq.c) */
-			if (!g.forced_idle && !g.hold_kicks &&
-			    bvnc_kick_admit(dm, ctx, id, payload)) {
+			/* the per-BVNC admission test (priority) is in seq.c */
+			if (!g.forced_idle && !g.hold_kicks && !g.fault &&
+			    bvnc_kick_admit(dm, ctx) && overlap_admit(e, ctx, dm, id, payload)) {
 				TRACE(SFID_MTS_9, dm, ctx->ccb_fw_addr, type);
 				ctl->dep_offset = roff;
 				if (kick_task(dm, e->addr, ctx, hdr, payload, roff))

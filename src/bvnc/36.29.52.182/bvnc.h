@@ -151,6 +151,15 @@
 #endif
 
 /**
+ * After a warm boot, run the commands that the contexts still have, without
+ * a new kick from the host (power-management.md "Contexts with work left").
+ * ``EXP="-DBVNC_KEEP_CTX=<0 or 1>"`` overrides it.
+ */
+#ifndef BVNC_KEEP_CTX
+#define BVNC_KEEP_CTX                   1
+#endif
+
+/**
  * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
  * invalidates the MMU caches, in microseconds (0: does not wait).
  * This GPU never showed the fault that needs it (E004 of the BXM-4-64).

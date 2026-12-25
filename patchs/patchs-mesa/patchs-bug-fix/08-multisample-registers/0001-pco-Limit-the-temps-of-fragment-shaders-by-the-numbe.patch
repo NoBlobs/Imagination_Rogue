@@ -9,24 +9,25 @@ don't fit in the part of the unified store that it can use, the hardware
 never starts the task and the GPU hangs. The limit was 248 for any number
 of samples.
 
-On a BXE-2-32, 2 x 192 and 4 x 96 temps run, 2 x 196 and 4 x 100 hang, and
-so did shaders that need 110 temps with 4 samples. Limit the total to 384.
+With the merging of pixels a BXE-2-32 runs 2 x 192 and 4 x 96 temps, and 2 x
+196 and 4 x 100 hang, so limit the total to 384. Without it the limit is 768,
+but a shader with 110 temps and 4 samples took five times as long that way.
 What doesn't fit is spilled. If the number of samples isn't known when the
 shader is compiled, use the most that the GPU supports.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- .../include/hwdef/rogue_hw_utils.h            | 25 +++++++++++++++++++
+ .../include/hwdef/rogue_hw_utils.h            | 26 +++++++++++++++++++
  src/imagination/pco/pco_data.h                |  2 +-
  src/imagination/pco/pco_ra.c                  |  9 +++++++
  src/imagination/vulkan/pvr_arch_pipeline.c    |  6 +++++
- 4 files changed, 41 insertions(+), 1 deletion(-)
+ 4 files changed, 42 insertions(+), 1 deletion(-)
 
 diff --git a/src/imagination/include/hwdef/rogue_hw_utils.h b/src/imagination/include/hwdef/rogue_hw_utils.h
 index a859059e9b6..d132e2bee23 100644
 --- a/src/imagination/include/hwdef/rogue_hw_utils.h
 +++ b/src/imagination/include/hwdef/rogue_hw_utils.h
-@@ -436,6 +436,31 @@ static inline uint32_t rogue_get_temps(const struct pvr_device_info *dev_info)
+@@ -436,6 +436,32 @@ static inline uint32_t rogue_get_temps(const struct pvr_device_info *dev_info)
     return MIN2(temps, 248U);
  }
  
@@ -34,8 +35,9 @@ index a859059e9b6..d132e2bee23 100644
 + * don't fit in the part of the unified store that it can use, the task never
 + * starts, and the GPU hangs. Zero means that the number of samples isn't known.
 + *
-+ * Measured on a BXE-2-32 (depth of 128): 2 x 192 and 4 x 96 temps run, 2 x 196
-+ * and 4 x 100 hang. A larger store isn't used until it's measured too.
++ * Measured on a BXE-2-32 (depth of 128) with the merging of pixels: 2 x 192 and
++ * 4 x 96 temps run, 2 x 196 and 4 x 100 hang. Without it twice as many run, but
++ * spilling is faster. A larger store isn't used until it's measured too.
 + */
 +static inline uint32_t
 +rogue_get_fragment_temps(const struct pvr_device_info *dev_info,

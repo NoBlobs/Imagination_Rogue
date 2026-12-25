@@ -85,6 +85,7 @@ bytes of payload; next offset ``(roff + 0x28 + cmd_size) & wrap_mask``):
        bad magic                    -> trace MAIN_171, mark context dead
        TASK:
            DM busy or forced idle   -> stop (retry later)
+           overlap rules forbid it  -> stop (retry later)
            kick_task() == running   -> stop (command stays at read_offset)
            kick_task() == done      -> retire now (pop cleanup FIFO), continue
        FENCE / FENCE_PR             -> all UFOs satisfied? else stop & record last_failed_ufo
@@ -106,6 +107,20 @@ UFO semantics:
 ``sched_run()`` walks pending contexts round-robin for up to 8 passes while
 progress is made, updates ``pow_state``, and notifies the host once if any
 visible state changed.
+
+Jobs that must run alone
+------------------------
+
+``overlap_admit()`` decides if a task may start beside the ones that run (:exp:`E088`):
+
+* a compute job with ``PREVENT_ALL_OVERLAP`` runs without any other data master. Mesa sets it for shaders
+  with a workgroup barrier;
+* a render with ``PREVENT_CDM_OVERLAP`` runs without compute. Mesa sets it for renders with many varyings;
+* with ``DISABLE_DM_OVERLAP`` of the host, only one data master runs at a time;
+* a geometry that waits for memory does not count, because the partial render has to run beside it.
+
+The first task that has to wait is remembered in ``overlap_wait``. Tasks of the same or of a lower priority that
+would exclude it don't start until it has run, so it cannot wait for ever.
 
 Completion and cleanup
 ----------------------

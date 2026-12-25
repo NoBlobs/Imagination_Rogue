@@ -2541,13 +2541,63 @@ static void t_link(void) {
   buf_free(&vb), buf_free(&tab), buf_free(&pb);
 }
 
+// ---- the same render with several samples gives the same pixels, also at the centroid
+static void t_centroid(void) {
+  enum { NV = 24, R = 400 };
+  Img ms = image(VK_FORMAT_R32G32B32A32_SFLOAT, 4, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
+  Img im = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0);
+  Buf vb = buf(NV * 64), pb = buf(SZ * SZ * 16);
+  static uint8_t ref[SZ * SZ * 16];
+  float* v = vb.p;
+  srand(3);
+  for (int i = 0; i < NV; i++)
+    for (int c = 0; c < 16; c++) v[i * 16 + c] = c < 2 ? rand() % 2000 / 1000.f - 1 : c < 4 ? 0.5f : rand() % 1000 / 1000.f;
+  Pso* p = pso(lvs[0].c, lvs[0].s, lfs[4].c, lfs[4].s);
+  p->vb[0].stride = 64;
+  p->va[0] = (VkVertexInputAttributeDescription){0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
+  p->va[1] = (VkVertexInputAttributeDescription){2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16};
+  p->va[2] = (VkVertexInputAttributeDescription){3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32};
+  p->va[3] = (VkVertexInputAttributeDescription){5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 48};
+  p->f[0] = VK_FORMAT_R32G32B32A32_SFLOAT;
+  p->ms.rasterizationSamples = 4;
+  VkPipeline g = pipe_(p);
+  free(p);
+  int bad = 0;
+  for (int r = 0; r < R; r++) {
+    begin();
+    general(ms.i), general(im.i);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = ms.v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT, .resolveImageView = im.v,
+                                    .resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    vkCmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, {{0, 0}, {SZ, SZ}}, 1, 0, 1, &ca});
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g);
+    vkCmdBindVertexBuffers(cb, 0, 1, &vb.b, &(VkDeviceSize){0});
+    vkCmdPushConstants(cb, pl0, VK_SHADER_STAGE_ALL, 0, 16, (float[4]){0.3f, 0.2f});
+    vkCmdDraw(cb, NV, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    barrier();
+    vkCmdCopyImageToBuffer(cb, im.i, VK_IMAGE_LAYOUT_GENERAL, pb.b, 1,
+                           &(VkBufferImageCopy){.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {SZ, SZ, 1}});
+    end();
+    if (!r) memcpy(ref, pb.p, sizeof ref);
+    bad += !!memcmp(ref, pb.p, sizeof ref);
+  }
+  char d[100];
+  snprintf(d, sizeof d, "4 samples: %d of %d renders differ from the first", bad, R - 1);
+  res("centroid", !nogpu && bad, d);
+  vkDestroyPipeline(dev, g, 0);
+  buf_free(&vb), buf_free(&pb);
+}
+
 static const struct {
   const char* n;
   void (*f)(void);
 } tests[] = {{"pcache", t_pcache}, {"cached", t_cached}, {"multi", t_multi}, {"order", t_order},
              {"dynamic", t_dyn},   {"range", t_clip},   {"libs", t_libs},   {"msrtss", t_ms},
              {"levels", t_lvl}, {"attributes", t_attr}, {"merge", t_merge},
-             {"half", t_half},   {"spill", t_spill}, {"masked", t_masked}, {"link", t_link}};
+             {"half", t_half},   {"spill", t_spill}, {"masked", t_masked}, {"link", t_link},
+             {"centroid", t_centroid}};
 
 int main(int ac, char** av) {
   nogpu = !!getenv("NOGPU");

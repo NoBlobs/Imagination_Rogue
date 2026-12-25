@@ -65,7 +65,7 @@ firmware asks for a restart only when its own recovery fails.
 
 ## Open
 
-- `hwr-storm` with the firmware that asks for a restart, see above.
-- Whether the reference also tells the host in this case is not known (Q54).
+- `hwr-storm` with the firmware that asks for a restart: fixed in [E086](E086-gpu-restart.md).
+- The reference does not tell the host in this case (Q54). We keep it as an improvement.
 - Nothing of this ran on the BXM-4-64.
 - The tests of the driver ran without `CONFIG_PROVE_LOCKING`.

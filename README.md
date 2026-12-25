@@ -12,7 +12,7 @@ are in [patchs/](#patches).
 
 | GPU | BVNC | SoC | Board | State |
 |---|---|---|---|---|
-| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 62 of 62 |
+| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 63 of 63 |
 | **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan, 61 of 61 tests with an older firmware |
 
 The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan), on Linux 7.4 and Mesa
@@ -20,10 +20,10 @@ The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/t
 
 | Suite | BXE-2-32 (2026-12-25) | BXM-4-64 (2026-12-24) |
 |---|---|---|
-| testGpuFwVulkan, `all` | 62 of 62 | 61 of 61 |
+| testGpuFwVulkan, `all` | 63 of 63 | 61 of 61 |
 | testGpuFwVulkan, recovery, priority, load and benchmarks | 26 of 26 | not run with this version |
 | [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | not run with this version |
-| Vulkan CTS, a sample of 10046 cases | 1932 of the 1941 supported ones; the other 9 are fixed since then | not run |
+| Vulkan CTS, a sample of 10046 cases | all of the 1964 supported ones pass | not run |
 
 **The BXM-4-64 has not run the firmware and the patches of 2026-12-25 yet.** The details are in
 [docs/acceptance-tests/](docs/acceptance-tests/index.rst).
@@ -45,7 +45,7 @@ Both GPUs, unless noted:
 | Hardware recovery (HWR) | works: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
 | Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
-| Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental` |
+| Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental`. With fragments only (`ctx_switch=0x4`), all of the suites pass on the BXE-2-32 |
 
 Known problems:
 

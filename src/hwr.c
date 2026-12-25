@@ -55,6 +55,8 @@ static uint32_t running_job_ref(const struct dm_state *s)
 	return ((struct ccb_cmd_header *)(ccb + s->cmd_off))->ext_job_ref;
 }
 
+static void hwr_request_restart(void);
+
 /**
  * Recover the GPU.
  *
@@ -68,7 +70,8 @@ static uint32_t running_job_ref(const struct dm_state *s)
  *    ask the host to rebuild the free lists of the HWRTData in use.
  * 6. Discard the running commands (their updates still run).
  * 7. Write the HWR log entry and send a context-reset notification per lost
- *    job, then resume scheduling.
+ *    job, then resume scheduling, or ask the host for a restart if the reset
+ *    failed (:c:func:`hwr_request_restart`).
  *
  * Args:
  *     reason: ``HWR_REASON_MMU_FAULT``, ``HWR_REASON_LOCKUP`` or
@@ -123,14 +126,8 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 	TRACE(SFID_HWR_61, hwr_counter);
 
 	/* 2-5. quiesce, soft reset and re-initialise the GPU (per BVNC, seq.c) */
-	if (!bvnc_hwr_reset()) {
-		struct fwccb_cmd c;
-
-		/* the reset failed: ask the host for a full GPU restart */
-		memset(&c, 0, sizeof(c));
-		c.cmd_type = ROGUE_CMD_MAGIC(FWCCB_REQUEST_GPU_RESTART);
-		fwccb_send(&c);
-	}
+	if (!bvnc_hwr_reset())
+		g.fault = true;         /* the host is asked for a restart at the end (Q55) */
 	bif_rebuild();
 
 	/* PM allocation and deallocation unpaused */
@@ -215,8 +212,37 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 
 	/* 7. resume */
 	if (g.sysdata)
-		g.sysdata->hwr_state_flags = HWR_HARDWARE_OK | HWR_DM_RUNNING_OK;
+		g.sysdata->hwr_state_flags = HWR_HARDWARE_OK | HWR_DM_RUNNING_OK |
+			(g.fault ? HWR_FW_FAULT : 0) |
+			(g.restart_requested ? HWR_RESTART_REQUESTED : 0);
 	sched_run();
+	hwr_request_restart();
+}
+
+/**
+ * Ask the host to restart the GPU after a recovery that failed
+ * (``hardware-recovery.md`` "When the recovery fails", Q55).
+ *
+ * Sent once, when no data master is busy. Nothing starts meanwhile
+ * (``g.fault``); the commands that wait stay in their queues and run after the
+ * warm boot, which clears both flags.
+ */
+static void hwr_request_restart(void)
+{
+	struct fwccb_cmd c;
+
+	if (!g.fault || g.restart_requested)
+		return;
+	for (uint32_t d = 0; d < DM_MAX; d++)
+		if (dms[d].busy)
+			return;
+	memset(&c, 0, sizeof(c));
+	c.cmd_type = ROGUE_CMD_MAGIC(FWCCB_REQUEST_GPU_RESTART);
+	if (!fwccb_send(&c))
+		return;
+	g.restart_requested = true;
+	if (g.sysdata)
+		g.sysdata->hwr_state_flags |= HWR_RESTART_REQUESTED;
 }
 
 /* ----------------------------------------- hard context switch (HCS) */

@@ -80,30 +80,35 @@ run.
 BXE-2-32
 --------
 
-A sample of 2026-12-25 with the firmware v1.2, Linux ``7.4.0-00022-gc83ecaf35c99`` with the
-patches of this repository, and Mesa ``f725b21c8d5`` with all of the patches (``--exp all``).
-VK-GL-CTS 1.4.7.2, one case of each 320 of ``vk-default``. The first run stopped early and
-found three bugs of Mesa, which were fixed before this one (:exp:`E082`).
+A sample of 2026-12-25 with the firmware v1.2 (sha256 ``9d27b85e2fc5891f…``), Linux
+``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository, and Mesa ``f725b21c8d5`` with all of
+the patches (``--exp all``). VK-GL-CTS 1.4.7.2, one case of each 320 of ``vk-default``. The preemption of
+fragments was on (``ctx_switch=0x4``, :exp:`E090`).
 
 .. list-table::
    :header-rows: 1
-   :widths: 16 16 22 16 16 14
+   :widths: 20 20 24 18 18
 
    * - Cases
      - Pass
      - Not supported
      - Fail
-     - GPU reset
-     - Crash
+     - Crash or reset
    * - 10046
-     - 1932
-     - 8105
-     - 4
-     - 3
-     - 2
+     - 1964
+     - 8082
+     - 0
+     - 0
 
-Of the 1941 cases that the driver supports, 1932 pass (99.5 %). The other 9 failed again when they ran
-alone. All of them are fixed now, and pass:
+Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were supported passed.
+
+Other cases that ran on the same day:
+
+* 1490 cases with the 4444 formats: 880 pass, 610 are not supported (:exp:`E089`);
+* 271 cases of interpolation with several samples: 99 pass, 172 are not supported. 7 of them failed before
+  ``11-centroid`` (:exp:`E087`).
+
+The first complete run of the sample (:exp:`E082`) passed 1932 of 1941. The other 9 are fixed:
 
 .. list-table::
    :header-rows: 1
@@ -131,5 +136,3 @@ alone. All of them are fixed now, and pass:
    * - 1 fail, ``sampler.*.astc_12x12_srgb_block.*.all_mode_clamp_to_border_*``
      - The border color of ASTC textures has 16 bits for each component, not 8
      - ``15-astc-and-host-copy``
-
-The table counts the run before the fixes. The sample has not run again as a whole with them.

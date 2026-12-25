@@ -1,0 +1,61 @@
+From 58adb9a41d034994ec0037ed8cc50ff569ace6ba Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 18:46:55 -0300
+Subject: [PATCH] pco: Interpolate centroid inputs at the sample
+
+With more than one sample, fragment shaders always have an instance for each
+sample. In the centroid mode, the hardware then gives an instance the value
+at the centre of the pixel, or at the position of a sample. Which one can
+change from one render to the next, when small triangles overlap, so the same
+commands gave images with small differences.
+
+An instance only has one sample, which the primitive covers, so its position
+is a valid centroid. Use it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_trans_nir.c | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index 079851517de..84538d2b8d4 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -492,13 +492,17 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+ 
+    enum glsl_interp_mode interp_mode = var->data.interpolation;
+ 
+-   /* Setup iteration mode. */
++   /* Setup iteration mode.
++    *
++    * With several samples there is always an instance for each sample. The
++    * centroid mode of the hardware then gives the centre of the pixel or the
++    * position of a sample, and which one can change from one render to the next.
++    * The sample of the instance is covered, so it's a valid centroid too.
++    */
+    enum pco_itr_mode itr_mode = PCO_ITR_MODE_PIXEL;
+    assert(!(var->data.sample && var->data.centroid));
+-   if (var->data.sample)
++   if (var->data.sample || var->data.centroid)
+       itr_mode = PCO_ITR_MODE_SAMPLE;
+-   else if (var->data.centroid)
+-      itr_mode = PCO_ITR_MODE_CENTROID;
+ 
+    /* Override if load_input_interpolated. */
+    if (interp) {
+@@ -513,11 +517,8 @@ static pco_instr *trans_load_input_fs(trans_ctx *tctx,
+          break;
+ 
+       case nir_intrinsic_load_barycentric_sample:
+-         itr_mode = PCO_ITR_MODE_SAMPLE;
+-         break;
+-
+       case nir_intrinsic_load_barycentric_centroid:
+-         itr_mode = PCO_ITR_MODE_CENTROID;
++         itr_mode = PCO_ITR_MODE_SAMPLE;
+          break;
+ 
+       default:
+-- 
+2.56.1
+

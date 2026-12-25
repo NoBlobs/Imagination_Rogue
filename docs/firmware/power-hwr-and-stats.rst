@@ -62,7 +62,7 @@ the deadline ends it. The BXM-4-64 has only the deadline.
 A render that only waits can be lost too: its geometry is done, and the reset loses
 the pages. When the host marks its HWRTData as ``HWR``, ``hwrt_discard()`` retires the
 fragment job without running it (Q42) and reports its context as innocent
-(:exp:`E085`; whether the reference reports it is Q54).
+(:exp:`E085`). The reference does not report it (Q54).
 
 A context store is never forced: ``hcs_deadline_ms`` is ignored, as in the
 reference (Q44). ``EXP="-DEXP_HCS_MS=n"`` forces it after ``n`` ms.
@@ -84,6 +84,12 @@ verified in :exp:`E019` at ~0.28 ms):
    ``CONTEXT_RESET_NOTIFICATION`` for each discarded command (:exp:`E025`).
 8. Restore ``HARDWARE_OK | DM_RUNNING_OK``, increment ``CR_DBG_HWR_COUNT``,
    and reschedule.
+
+If the reset fails three times (:exp:`E086`), the recovery still ends like this, but sets
+``FW_FAULT`` and starts no new work. When no data master is busy it asks the host for a
+restart (``REQUEST_GPU_RESTART``), once. After the warm boot, ``sched_init()`` keeps the contexts
+that still have commands and runs them, because the host does not kick them again. This was only
+tested with a firmware that counts good resets as failed.
 
 Traces emitted during recovery: ``HWR_32``, ``HWR_28``, ``HWR_61``,
 ``MAIN_27``, ``HWR_14``, ``HWR_25`` and ``HWR_62``.

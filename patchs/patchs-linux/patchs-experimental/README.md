@@ -30,6 +30,9 @@ sudo modprobe powervr exp_hw_support=1 ctx_switch=0x6
 The values are read once, when the firmware is initialised in the probe (permission `0400`). To change
 them, reload the module.
 
+With `ctx_switch=0x4` (only fragments), all of the suites pass on the BXE-2-32, and an urgent render waits for 0.1 s at worst instead of 1.4 s
+([E090](../../../docs/logRefs/36.29.52.182/E090-fragment-preemption-suites.md)). The BXM-4-64 has not run it.
+
 ## Path to upstream, if it ever makes sense
 
 If the tests show that preemption of geometry and fragment (`ctx_switch=0x6`) is the right behaviour

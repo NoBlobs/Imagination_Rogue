@@ -31,11 +31,11 @@ What works
      - :exp:`E041`, :exp:`E048`, :exp:`E068`, :exp:`E073`
    * - Hardware recovery (HWR), reset notifications
      - :exp:`E019`, :exp:`E043`, :exp:`E070`, :exp:`E074`, :exp:`E084`,
-       :exp:`E085`
+       :exp:`E085`, :exp:`E086`
    * - Statistics, HWR log, time correlation, timestamps
      - :exp:`E025`, :exp:`E072`
    * - ``testGpuFwVulkan all``
-     - Version 0.4: 62 of 62 on the BXE-2-32, 61 of 61 on the BXM-4-64 (:doc:`/acceptance-tests/testgpufwvulkan`)
+     - Version 0.4: 63 of 63 on the BXE-2-32, 61 of 61 on the BXM-4-64 (:doc:`/acceptance-tests/testgpufwvulkan`)
    * - ``testGpuFwLinuxPvr``
      - 112 of 113 on the BXE-2-32; ``sys-suspend`` cannot run there (:doc:`/acceptance-tests/testgpufwlinuxpvr`)
 
@@ -44,10 +44,7 @@ Open items and next steps
 
 Waiting for an answer about the GPU (``docs/questions.md``):
 
-* values that the specification of the BXM-4-64 does not have (Q46);
-* whether the host is told about a render that is discarded after a reset (Q54);
-* how many registers a fragment task with several samples can use (Q53). On the
-  BXE-2-32 it is 384 (:exp:`E083`), and Mesa uses the same on the BXM-4-64.
+* values that the specification of the BXM-4-64 does not have (Q46).
 
 Implemented from the answers and tested on the BXE-2-32, but **not run on the
 BXM-4-64 yet**:
@@ -60,6 +57,9 @@ BXM-4-64 yet**:
 * the sample positions, written to ``0x0FA8`` only (Q52, :exp:`E076`).
 
 Still different on the BXM-4-64:
+
+* a warm boot forgets the commands that wait (``BVNC_KEEP_CTX``, Q55,
+  :exp:`E086`);
 
 * an MMU cache invalidation waits for the running tasks (``drain_tasks()`` in
   ``src/mmu.c``, never run on a board). The answer to Q48 says that this is not

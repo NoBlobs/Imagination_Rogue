@@ -181,6 +181,10 @@ struct fw_state {
 	bool forced_idle;
 	/** No new task starts while an MMU invalidation waits for the running ones. */
 	bool hold_kicks;
+	/** A recovery failed: no new task starts until the host restarts the GPU (Q55). */
+	bool fault;
+	/** The host was asked to restart the GPU. */
+	bool restart_requested;
 	/** Powered off: interrupts do nothing until the next boot. */
 	bool powered_off;
 	/** Set by the background or interrupt task: work for the scheduler (not used). */

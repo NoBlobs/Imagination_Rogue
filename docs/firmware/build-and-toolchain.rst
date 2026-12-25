@@ -122,8 +122,8 @@ Its ``seq.c`` follows its own specification in:
   ``0x1470``/``0x1478``, the wrapper barrier for every data master), the
   ``MMUCACHE`` order (SLC ``0x10``, MMU caches, ``0x1348``, each polled; a
   timeout returns ``POLL_FAILURE``), ``POW_OFF`` (dusts down, SLC drained);
-* the kick admission test (``scheduler.md`` 5: ``DISABLE_DM_OVERLAP``,
-  strict priority, ``PREVENT_CDM_OVERLAP``, ``PREVENT_ALL_OVERLAP``);
+* the kick admission test by strict priority (``scheduler.md`` 5). The overlap rules are common to
+  both GPUs (:doc:`scheduler-and-kicks`);
 * the TQ_3D launch order (``0x0F00`` before ``ISP_RENDER``), the
   ``ISP_ZLS_END`` wait, ``USC_TRIGGER`` forwarded to the host, the multicore
   compute control, and no ``0x0258`` at the first geometry kick.

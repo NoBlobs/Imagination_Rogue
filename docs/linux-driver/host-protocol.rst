@@ -166,7 +166,8 @@ Once ``OFF_REQ`` completes, the kernel powers off ``K1_PD_GPU`` in the APMU.
 When new work arrives, it powers the domain back on, rewrites ``BOOT_DATA``
 without reloading the firmware image, and releases the MIPS reset vector. The
 firmware executes a complete cold boot and rebuilds all state from
-``sysinit``/``osinit`` (:exp:`E005`).
+``sysinit``/``osinit`` (:exp:`E005`). On the BXE-2-32 it also runs the commands that the
+contexts still have (:exp:`E086`).
 
 Statistics, HWR log and debugfs trace
 =====================================

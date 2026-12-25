@@ -178,6 +178,16 @@
 #endif
 
 /**
+ * After a warm boot, run the commands that the contexts still have, without
+ * a new kick from the host. Off: Q55 was answered for the BXE-2-32, and this
+ * was not tried on this GPU.
+ * ``EXP="-DBVNC_KEEP_CTX=<0 or 1>"`` overrides it.
+ */
+#ifndef BVNC_KEEP_CTX
+#define BVNC_KEEP_CTX                   0
+#endif
+
+/**
  * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
  * invalidates the MMU caches, in microseconds (0: does not wait).
  * A workaround until Q48 is answered (E004): not in the specification.

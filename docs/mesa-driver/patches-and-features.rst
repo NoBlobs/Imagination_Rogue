@@ -70,6 +70,9 @@ What ``EXP-*`` turns on
    * - ``EXP-enable-optional-features``
      - 64-bit integers, ASTC, host image copies, descriptor indexing, viewports, lines, and others
      - K1, K3
+   * - ``EXP-enable-4444-formats``
+     - ``VK_EXT_4444_formats``: 4-bit colors with the alpha in the high bits (:exp:`E089`)
+     - K1
    * - ``EXP-enable-sparse``
      - Sparse buffers and images
      - K1, K3

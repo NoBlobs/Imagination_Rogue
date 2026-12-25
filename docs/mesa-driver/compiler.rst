@@ -73,8 +73,16 @@ starts and the GPU hangs:
      - 96
      - 100
 
-``patchs-bug-fix/08-multisample-registers`` limits them. The BXM-4-64 uses the same limits, which
-were not measured there (Q53, :exp:`E083`).
+``patchs-bug-fix/08-multisample-registers`` limits them. Without the merging of pixels
+(``EXP-enable-pixel-merging``) twice as many run, but that is slower than using memory. The BXM-4-64
+uses the same limits, which were not measured there (Q53, :exp:`E083`).
+
+Inputs with several samples
+===========================
+
+If the render has more than one sample, the fragment shader always runs once for each sample. Inputs
+are calculated at the centre of the pixel, and those with ``sample`` or ``centroid`` at the sample. The
+hardware also has a mode for ``centroid``, but it does not always take the same position (:exp:`E087`).
 
 Small types
 ===========

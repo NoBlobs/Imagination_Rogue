@@ -35,9 +35,11 @@ Results
 BXE-2-32
 --------
 
-Run on 2026-12-25 with the firmware v1.2 (sha256 ``907a3bdeac7b8aa4…``) and Linux
+Run on 2026-12-25 with the firmware v1.2 (sha256 ``9d27b85e2fc5891f…``) and Linux
 ``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository and the two test patches of the
 suite. The recordings were made on the board, of ``testGpuFwVulkan`` ``multiframe`` and ``pre-cdm``.
+The preemption of fragments was on (``ctx_switch=0x4``, :exp:`E090`). Without it, the suite had the same result
+with the firmware before the overlap rules (:exp:`E086`).
 
 **112 of the 113 tests pass**, without a warning in the kernel log. ``sys-suspend`` did not run: the board
 has no alarm that wakes it up.
@@ -81,11 +83,10 @@ has no alarm that wakes it up.
      - ``fuzz-stream``, 40 runs: 800 replays with mutated registers
    * - ``stress``
      - 1/1
-     - ``soak``: 600 s, 7674 rounds, 88541 checks, no leak
+     - ``soak``: 600 s, 7678 rounds, 90535 checks, no leak
 
-**Open:** with the test firmware that asks for a GPU restart before each recovery (``TEST_FW_GPU_RESTART_ON_HWR``),
-the last part of ``hwr-storm``, two guilty data masters at once, does not end: the jobs stay in the driver. The
-normal firmware passes it.
+The group ``hwr`` also passes with the test firmware whose recoveries all fail and end in a GPU restart
+(``TEST_FW_GPU_RESTART_ON_HWR``, :exp:`E086`).
 
 BXM-4-64
 --------
@@ -112,6 +113,12 @@ Tests of 2026-12-25 that found something
    * - ``null-threads``, with a firmware that asks for a restart
      - The driver gave up the hard reset of a GPU that hangs, and the device was lost
      - ``patchs-bug-fix/09-hard-reset-of-a-hung-gpu``
+   * - ``hwr-storm``, with the same firmware
+     - After the restart, the firmware forgot the jobs that waited, and they never ended
+     - ``src/sched.c`` (:exp:`E086`)
+   * - ``hwr-pm``, with the same firmware
+     - The IRQ handler of the driver and a runtime suspend waited for each other
+     - ``patchs-bug-fix/10-irq-handler-waits-for-suspend``
 
 Older bugs that it found
 ------------------------

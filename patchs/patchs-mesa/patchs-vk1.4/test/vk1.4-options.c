@@ -252,7 +252,9 @@ static float half2f(uint16_t h) {
   return h >> 15 ? -v : v;
 }
 #include "opt/sh.h"
-static VkPhysicalDeviceVulkan14Features v14 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
+static VkPhysicalDevice4444FormatsFeaturesEXT f44 = {
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT};
+static VkPhysicalDeviceVulkan14Features v14 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, &f44};
 static VkPhysicalDeviceVulkan13Features v13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &v14};
 static VkPhysicalDeviceVulkan12Features v12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13};
 static VkPhysicalDeviceVulkan11Features v11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &v12};
@@ -4520,7 +4522,135 @@ static void t_fbt(void) {
     res("fb-time", 0, d);
   }
 }
+// VK_EXT_4444_formats: what the shader reads, also from the border, and clears and blits. The format with the
+// alpha in the low bits uses the same format of the hardware and is the control.
+static void t_f4444(void) {
+  static const VkFormat FM[3] = {VK_FORMAT_A4R4G4B4_UNORM_PACK16, VK_FORMAT_A4B4G4R4_UNORM_PACK16,
+                                 VK_FORMAT_B4G4R4A4_UNORM_PACK16};
+  static const int SH[3][4] = {{8, 4, 0, 12}, {0, 4, 8, 12}, {4, 8, 12, 0}};
+  static const float BC[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 1}, {1, 1, 1, 1}};
+  enum { N = 16, NQ = 256 };
+  VkDescriptorType ty[5] = {1, 7, 7, 2, 0};
+  VkDescriptorSetLayout l = dsl(5, ty, 0, 0, 0);
+  VkPipelineLayout p = play(1, &l);
+  VkPipeline pi = cpipe(p, f4_comp, sizeof f4_comp);
+  Buf in = buf(NQ * 16, 0, 0), o = buf(NQ * 16, 0, 0), up = buf(N * N * 4, 0, 0), back = buf(N * N * 4, 0, 0);
+  VkBufferImageCopy bc = {0, 0, 0, {1, 0, 0, 1}, {0}, {N, N, 1}};
+  int inside = 0, border = 0, sw = 0, clear = 0, blit = 0;
+  for (int f = 0; f < 3; f++) {
+    VkImageView v[2], v8;
+    VkImage im = image((VkImageCreateInfo){.format = FM[f], .extent = {N, N}, .usage = 0x17}, 1, &v[0]);
+    VkImage i8 = image((VkImageCreateInfo){.format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {N, N}, .usage = 7}, 1, &v8);
+    CK(vkCreateImageView(
+        dev,
+        &(VkImageViewCreateInfo){VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im, .viewType = 1, .format = FM[f],
+                                 .components = {VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_A,
+                                                VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_R},
+                                 .subresourceRange = {1, 0, 1, 0, 1}},
+        0, &v[1]));
+    uint16_t *tx = (uint16_t*)up.p, *bk = (uint16_t*)back.p;
+    for (int i = 0; i < N * N; i++) tx[i] = rnd() >> 8;
+    open_();
+    general(im, 1), general(i8, 1);
+    vkCmdCopyBufferToImage(cb, up.b, im, 1, 1, &bc);
+    end();
+    for (int b = 0; b < 3; b++)
+      for (int lin = 0; lin < 2; lin++)
+        for (int mode = 0; mode < 3; mode++)
+          for (int z = 0; z < 2; z++) {
+            VkSampler sa = samp((VkSamplerCreateInfo){.magFilter = lin, .minFilter = lin, .addressModeU = 3,
+                                                      .addressModeV = 3, .addressModeW = 3, .borderColor = b * 2});
+            VkDescriptorPool P = dipool(0, 16);
+            VkDescriptorSet s = dset2(P, l, -1);
+            wbuf(s, 1, 0, 7, in.b, 0, 0), wbuf(s, 2, 0, 7, o.b, 0, 0);
+            wimg(s, 0, 0, 1, sa, v[z]), wimg(s, 3, 0, 2, 0, v[z]), wimg(s, 4, 0, 0, sa, 0);
+            float *Q = (float*)in.p, *R = (float*)o.p;
+            static int X[NQ], Y[NQ];
+            for (int i = 0; i < NQ; i++) {  // from two texels outside to two texels outside
+              X[i] = (rnd() >> 4) % (N + 4) - 2, Y[i] = (rnd() >> 4) % (N + 4) - 2;
+              // the linear filter: halfway between two texels; gather: the middle of four
+              Q[i * 4] = (X[i] + (lin || mode == 2 ? 1 : 0.5f)) / N;
+              Q[i * 4 + 1] = (Y[i] + (mode == 2 ? 1 : 0.5f)) / N;
+            }
+            drun(p, pi, 1, &s, (int[32]){mode}, NQ / 64);
+            for (int i = 0; i < NQ; i++) {
+              float t[4][4], w[4];
+              int out = 0;
+              for (int k = 0; k < 4; k++) {
+                int x = X[i] + (k & 1), y = Y[i] + (k >> 1), e = x < 0 || y < 0 || x >= N || y >= N;
+                if (mode == 2 || !k || (lin && k == 1)) out |= e;
+                for (int c = 0; c < 4; c++) t[k][c] = e ? BC[b][c] : (tx[y * N + x] >> SH[f][c] & 15) / 15.f;
+              }
+              if (z && out) continue;
+              for (int c = 0; c < 4; c++) {
+                static const int G[4] = {2, 3, 1, 0};  // x, y, z and w of a gather
+                int from = z ? (int[]){2, 3, -1, 0}[c] : c;
+                w[c] = from < 0 ? 1 : mode == 2 ? t[G[c]][from] : lin ? (t[0][from] + t[1][from]) / 2 : t[0][from];
+              }
+              int bad = 0;
+              for (int c = 0; c < 4; c++) bad |= !(fabsf(R[i * 4 + c] - w[c]) < 0.004f);
+              if (bad) {
+                static int np;
+                if (np++ < 6)
+                  printf("   f4444 format %d border %d linear %d mode %d view %d (%d,%d): %g %g %g %g want %g %g %g %g\n",
+                         f, b, lin, mode, z, X[i], Y[i], R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3], w[0],
+                         w[1], w[2], w[3]);
+              }
+              if (z) sw += bad;
+              else if (out) border += bad;
+              else inside += bad;
+            }
+            vkDestroyDescriptorPool(dev, P, 0);
+          }
+    // blits from and to RGBA8, whose bytes are the same numbers times 17
+    open_();
+    VkImageBlit bl = {{1, 0, 0, 1}, {{0}, {N, N, 1}}, {1, 0, 0, 1}, {{0}, {N, N, 1}}};
+    vkCmdBlitImage(cb, im, 1, i8, 1, 1, &bl, 0);
+    bar();
+    vkCmdCopyImageToBuffer(cb, i8, 1, back.b, 1, &bc);
+    end();
+    for (int i = 0; i < N * N; i++)
+      for (int c = 0; c < 4; c++) blit += (back.p[i] >> c * 8 & 255) != (tx[i] >> SH[f][c] & 15) * 17u;
+    for (int i = 0; i < N * N; i++) {
+      up.p[i] = 0;
+      for (int c = 0; c < 4; c++) up.p[i] |= ((rnd() >> 8) & 15) * 17u << c * 8;
+    }
+    open_();
+    vkCmdCopyBufferToImage(cb, up.b, i8, 1, 1, &bc);
+    bar();
+    vkCmdBlitImage(cb, i8, 1, im, 1, 1, &bl, 0);
+    bar();
+    vkCmdCopyImageToBuffer(cb, im, 1, back.b, 1, &bc);
+    end();
+    for (int i = 0; i < N * N; i++)
+      for (int c = 0; c < 4; c++) blit += (up.p[i] >> c * 8 & 255) != (bk[i] >> SH[f][c] & 15) * 17u;
+    // a clear command and the clear of a render
+    for (int k = 0; k < 2; k++) {
+      VkClearValue cv = {{{3 / 15.f, 7 / 15.f, 12 / 15.f, 9 / 15.f}}};
+      uint16_t want_ = 3 << SH[f][0] | 7 << SH[f][1] | 12 << SH[f][2] | 9 << SH[f][3];
+      open_();
+      if (k) {
+        VkRenderingAttachmentInfo at = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v[0],
+                                        .imageLayout = 1, .loadOp = 1, .clearValue = cv};
+        vkCmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0}, {N, N}},
+                                                   .layerCount = 1, .colorAttachmentCount = 1,
+                                                   .pColorAttachments = &at});
+        vkCmdEndRendering(cb);
+      } else {
+        vkCmdClearColorImage(cb, im, 1, &cv.color, 1, &(VkImageSubresourceRange){1, 0, 1, 0, 1});
+      }
+      bar();
+      vkCmdCopyImageToBuffer(cb, im, 1, back.b, 1, &bc);
+      end();
+      for (int i = 0; i < N * N; i++) clear += bk[i] != want_;
+    }
+  }
+  sprintf(d, "3 formats: %d texels, %d borders, %d with a swizzle, %d clears and %d blits wrong", inside, border, sw,
+          clear, blit);
+  res("formats-4444", inside + border + sw + clear + blit, d);
+}
 static void tests14(void) {
+  if (want("formats-4444", f44.formatA4R4G4B4 && f44.formatA4B4G4R4)) t_f4444();
   if (want("fb-time", v13.dynamicRendering)) t_fbt();
   if (want("half-ops", v12.shaderFloat16 && v11.storageBuffer16BitAccess)) t_half();
   if (want("fb-comp", v13.dynamicRendering)) t_fbc();
@@ -4542,7 +4672,7 @@ int main(int ac, char** av) {
 #define X(n) n = (PFN_##n)gi(in, #n);
   FN(X)
 #undef X
-  uint32_t n = 1;
+  uint32_t n = 1, nxn = 0;
   vkEnumeratePhysicalDevices(in, &n, &pd);
   vkGetPhysicalDeviceProperties(pd, &props.properties);
   vkGetPhysicalDeviceMemoryProperties(pd, &mp);
@@ -4551,12 +4681,19 @@ int main(int ac, char** av) {
   if (getenv("NOROB")) F.robustBufferAccess = v13.robustImageAccess = 0;
   printf("DEV %s\n", props.properties.deviceName);
   fflush(stdout);
-  const char* xn[1] = {"VK_EXT_transform_feedback"};
+  const char* xn[2] = {"VK_EXT_transform_feedback"};
   {
     static VkExtensionProperties ep[400];
     uint32_t ne = 400;
     vkEnumerateDeviceExtensionProperties(pd, 0, &ne, ep);
-    for (uint32_t i = 0; i < ne; i++) xfb_on |= !strcmp(ep[i].extensionName, xn[0]);
+    int f4 = 0;
+    for (uint32_t i = 0; i < ne; i++) {
+      xfb_on |= !strcmp(ep[i].extensionName, xn[0]);
+      f4 |= !strcmp(ep[i].extensionName, "VK_EXT_4444_formats");
+    }
+    nxn = xfb_on;
+    if (f4) xn[nxn++] = "VK_EXT_4444_formats";
+    v14.pNext = f4 ? &f44 : 0;
   }
   VkPhysicalDeviceTransformFeedbackFeaturesEXT xf_ = {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT, &v10, 1};
@@ -4566,7 +4703,7 @@ int main(int ac, char** av) {
   CK(vkCreateDevice(pd,
                     &(VkDeviceCreateInfo){VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, xfb_on ? (void*)&xf_ : &v10,
                                           .queueCreateInfoCount = 1, .pQueueCreateInfos = &qi,
-                                          .enabledExtensionCount = xfb_on, .ppEnabledExtensionNames = xn},
+                                          .enabledExtensionCount = nxn, .ppEnabledExtensionNames = xn},
                     0, &dev));
 #define X(n) n = (PFN_##n)vkGetDeviceProcAddr(dev, #n);
   FD(X)

@@ -20,6 +20,7 @@ patches were reapplied on the mainline and got a valid author, `Fixes:` tags and
 | [07-mmu-flush-race](07-mmu-flush-race/README.md) | pages are freed, or a job starts, before an MMU flush that another thread sends | can corrupt kernel memory | several processes, if one ends while its job still runs | not looked up |
 | [08-unbind-while-in-use](08-unbind-while-in-use/README.md) | the removal of the driver frees what open files still use | oops, or programs that wait forever | root, by unbinding the driver; a device that disappears | not looked up |
 | [09-hard-reset-of-a-hung-gpu](09-hard-reset-of-a-hung-gpu/README.md) | the hard reset gives up when the GPU hangs | the GPU is lost until the module is loaded again | a firmware that stalls while the GPU hangs | not looked up |
+| [10-irq-handler-waits-for-suspend](10-irq-handler-waits-for-suspend/README.md) | the IRQ handler and a runtime suspend wait for each other | the driver stops until a reboot | a request of the firmware that arrives when a suspend starts | not looked up |
 
 Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why these three carry
 `Cc: stable@vger.kernel.org`.
@@ -31,7 +32,7 @@ Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why thes
 Patches 01 to 04 do not depend on each other or on the enablement series. They also apply with
 `git am` on a clean v7.4-rc4 and on top of `../patchs-enable-k1-bxe_2_32` or
 `../patchs-enable-k3-bxm_4_64`. Patch 05 was only applied after them,
-and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 and 09 come last, after
+and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 to 10 come last, after
 `../patchs-vk1.4`, because 08 also changes code of its `05-vm-bind`.
 
 ## Verification status
@@ -43,7 +44,7 @@ and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 and 09 come la
 - 06: its cases (`geom-hold`, `rec-gap`) pass on the K1 (2026-12-25). Not run on the K3.
 - 07: tested in a model on a PC. On the K1 it runs with all of the suites (2026-12-25), but the race was never seen there. Not
   run on the K3, where it was suspected.
-- 08 and 09 were tested on the K1 (2026-12-25), not on the K3.
+- 08, 09 and 10 were tested on the K1 (2026-12-25), not on the K3.
 
 ## Not here
 

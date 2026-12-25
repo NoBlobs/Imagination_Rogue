@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2D a;
+layout(std430, set = 0, binding = 1) buffer I { vec4 q[]; };
+layout(std430, set = 0, binding = 2) buffer O { vec4 o[]; };
+layout(set = 0, binding = 3) uniform texture2D t;
+layout(set = 0, binding = 4) uniform sampler s;
+layout(push_constant) uniform P { int mode; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  vec2 p = q[i].xy;
+  if (mode == 0)
+    o[i] = textureLod(a, p, 0);
+  else if (mode == 1)
+    o[i] = textureLod(sampler2D(t, s), p, 0);
+  else
+    o[i] = vec4(textureGather(a, p, 0).x, textureGather(a, p, 1).y, textureGather(a, p, 2).z, textureGather(a, p, 3).w);
+}

@@ -473,30 +473,11 @@ bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
 	return ok;
 }
 
-/** ``ROGUE_FWIF_INICFG_DISABLE_DM_OVERLAP`` (sysdata.config_flags bit 19). */
-#define INICFG_DISABLE_DM_OVERLAP_BIT (1u << 19)
-/** ``ROGUE_FRAG_FLAGS_PREVENT_CDM_OVERLAP`` (pvr_rogue_fwif_client.h). */
-#define FRAG_FLAG_PREVENT_CDM_OVERLAP (1u << 26)
 /**
- * ``ROGUE_COMPUTE_FLAG_PREVENT_ALL_OVERLAP`` (pvr_rogue_fwif_client.h): the
- * public flag mapped to the compute exclusivity bits of scheduler.md 5.3.
- */
-#define COMPUTE_FLAG_PREVENT_ALL_OVERLAP (1u << 2)
-/** Offset of ``flags`` in ``rogue_fwif_cmd_frag``. */
-#define CMD_FRAG_FLAGS          0x1D0
-
-/** The running 3D task asked to keep compute out (``PREVENT_CDM_OVERLAP``). */
-static bool frag_prevents_cdm;
-
-/**
- * Kick admission test (``scheduler.md`` section 5).
- *
- * - Serialised mode (``DISABLE_DM_OVERLAP``): no other data master may run,
- *   except a geometry held by an out-of-memory (SPM).
- * - Overlapped mode: on one core every data master shares the core, so a
- *   task waits while another data master runs a context of strictly higher
- *   priority; a 3D task with ``PREVENT_CDM_OVERLAP`` keeps compute out, and
- *   a compute task with ``PREVENT_ALL_OVERLAP`` runs alone.
+ * Kick admission test (``scheduler.md`` section 5): on one core every data
+ * master shares the core, so a task waits while another data master runs a
+ * context of strictly higher priority, except a geometry held by an
+ * out-of-memory (SPM). The other rules of the section are in ``sched.c``.
  *
  * Not implemented: the core partitioning of several cores and the global
  * parameter-buffer check of geometry (one core, one buffer on the K3).
@@ -504,42 +485,21 @@ static bool frag_prevents_cdm;
  * Args:
  *     dm: The data master the task needs (its own is idle).
  *     ctx: The task's context.
- *     cmd_id: The command type.
- *     payload: The command.
  *
  * Returns:
  *     ``false`` to keep the task queued for now.
  */
-bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx, uint32_t cmd_id,
-		     const void *payload)
+bool bvnc_kick_admit(uint32_t dm, const struct fwcommoncontext *ctx)
 {
-	bool others = false;
-
 	for (uint32_t d = 0; d < DM_MAX; d++) {
 		const struct fwcommoncontext *run;
 
-		if (d == dm || !dms[d].busy)
+		if (d == dm || !dms[d].busy || (d == DM_GEOM && spm_active()))
 			continue;
-		if (d == DM_GEOM && spm_active())
-			continue;               /* held by an out-of-memory: does not block */
-		others = true;
-		if (g.config_flags & INICFG_DISABLE_DM_OVERLAP_BIT)
-			return false;
 		run = fwptr(dms[d].ctx);
 		if (run && (int32_t)ctx->priority < (int32_t)run->priority)
 			return false;
 	}
-	if (dm == DM_CDM) {
-		const struct cmd_compute *c = payload;
-
-		if (frag_prevents_cdm && dms[DM_FRAG].busy)
-			return false;
-		if ((c->flags & COMPUTE_FLAG_PREVENT_ALL_OVERLAP) && others)
-			return false;
-	}
-	if (dm == DM_FRAG)
-		frag_prevents_cdm = (cmd_id == CCB_CMD_FRAG || cmd_id == CCB_CMD_FRAG_PR) &&
-				    (hw_rd32(payload, CMD_FRAG_FLAGS) & FRAG_FLAG_PREVENT_CDM_OVERLAP);
 	return true;
 }
 

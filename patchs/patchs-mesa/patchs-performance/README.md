@@ -134,6 +134,7 @@ MERGEFILE=/tmp/m test/perf-test merge   # first with one driver, which writes th
 | `dynamic`, `range` | Each dynamic state against a pipeline without it, depth range | no crash | pass | pass |
 | `libs` | Pipelines made of libraries against whole ones | no crash | pass | pass |
 | `link` | Random shaders, attribute formats, blending, samples and depth: linked against compiled whole, and how long each one takes. `SEED=n` makes other pipelines | no crash | not run | pass, also with `SEED=2` to `8` |
+| `centroid` | The same render with 4 samples, 400 times, gives the same pixels. For `../patchs-bug-fix/11-centroid` | not run | not run | pass |
 | the others with `SPLIT=1`, `3` and `5` | The same results, with linked pipelines | no crash | not run | pass |
 | `msrtss`, `levels` | 20 groups of renders against explicit multisampling and a resolve; depth of each level | no crash | pass | pass |
 | `attributes` | 64 random layouts with and without grouping | no crash | pass | pass |
