@@ -9,8 +9,8 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-25: Q46 (values missing for the BXM-4-64), Q53 (registers of multisampled fragment tasks) and Q54 (notice of a
-discarded 3D) are open.** Q44, Q45, Q47–Q52 were answered in
+**State on 2026-12-25: Q46 (values missing for the BXM-4-64), Q53 (registers of multisampled fragment tasks), Q54 (notice of a
+discarded 3D), Q55 (GPU restart) and Q56 (reads of the progress check) are open.** All but Q46 are about the BXE-2-32. Q44, Q45, Q47–Q52 were answered in
 `6007b5e`, in the specification of the BXE-2-32. Q45, Q47, Q48, Q51 and Q52 are implemented and tested on the BXE-2-32 (E074–E076);
 nothing of it ran on the BXM-4-64 yet.
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
@@ -30,10 +30,38 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 
+#### Q56 — Progress check: how many times is the state of a USC slot read? (open, 2026-12-25)
+
+`hardware-recovery.md` ("Progress check") says that `0x41D8 + 8 * slot` "is read several times in a row, and a difference between two
+reads is progress". With 4 reads of each slot, two valid jobs of the Vulkan CTS were taken for a hang and reset, because their slots
+changed in only 10 % of the reads ([E084](logRefs/36.29.52.182/E084-progress-false-alarm.md)).
+
+1. **How many reads** does the reference make, and is there a delay between them?
+2. Is the state compared only between these reads, or also with the value of the previous check?
+
+**Assumption until answered:** rounds over all of the slots, up to 32, that end at the first change. Both jobs pass.
+
+#### Q55 — `REQUEST_GPU_RESTART`: when is it sent, and what happens to the work that is left? (open, 2026-12-25)
+
+`firmware-ccb.md` lists the command 109 and `hardware-recovery.md` the flag `RESTART_REQUESTED` (bit 7 of `hwr_state_flags`), but not
+their use. Our firmware sends the command when the soft reset of a recovery fails, and goes on. The mainline host then asks for a
+power-off and starts the firmware again without loading it (a warm boot).
+
+With a test build that sends it before every recovery, jobs of two data masters that fault at once never end after the restart
+([E085](logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)). A possible cause, not proven: our warm boot forgets the contexts that
+still have commands, and the host does not kick them again.
+
+1. **When** does the reference send the command, and when does it set and clear `RESTART_REQUESTED`?
+2. **After sending it**, does it finish the recovery, or stop scheduling and wait for the host?
+3. **Jobs that ran or waited:** are they retired before the restart, with which reset reason, or run again after it?
+4. **Warm boot:** does the reference keep the list of contexts with commands left, or build it again? From what?
+
+**Assumption until answered:** the recovery goes on as if it had worked, and a warm boot starts with no contexts.
+
 #### Q54 — Is the host told when a waiting 3D is discarded after an HWR? (open, 2026-12-25)
 
 An HWR marks every HWRTData that uses the rebuilt free lists as `HWR`. A 3D command that only waited, of another context, is then
-discarded (Q42) and its fences are updated. Without a message, the application gets a blank image and no error.
+discarded and its fences are updated. The answer to Q42 describes this, but does not say if the host is told. Without a message, the application gets a blank image and no error.
 
 **Does the reference send a `CONTEXT_RESET_NOTIFICATION` for the context of the discarded command? With which reason and flags?**
 
