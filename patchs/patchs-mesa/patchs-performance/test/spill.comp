@@ -1,0 +1,7 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 32) in;
+#include "spill.glsl"
+void main() { o[gl_GlobalInvocationID.x] = spill(gl_GlobalInvocationID.x); }

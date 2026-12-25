@@ -1,0 +1,1432 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 06:39:27 -0300
+Subject: [PATCH] pco: use F16SOP for the arithmetic with 16-bit floats
+
+shaderFloat16 was done with 32-bit operations and a conversion after each
+one, so it was slower than 32-bit floats.
+
+F16SOP calculates two sums of two products of 16 bits in one group, and
+takes as long as one 32-bit operation. Add the instruction, and a pass that
+puts two operations that don't depend on each other in one F16SOP. Values
+that stay in a loop or come from an if are kept in the two halves of one
+register, and the operands read the halves directly.
+
+Each product and each sum is rounded, like the operations of NIR, so no
+result changes. ffma has only one rounding and still uses 32 bits. So do
+shaders that ask for 16-bit denormals or rounding towards zero.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_divergence_analysis.c |   2 +
+ src/compiler/nir/nir_intrinsics.py         |  13 +
+ src/imagination/pco/meson.build            |   1 +
+ src/imagination/pco/pco_internal.h         |   6 +-
+ src/imagination/pco/pco_isa.py             |  36 +-
+ src/imagination/pco/pco_map.h.py           |  11 +-
+ src/imagination/pco/pco_map.py             |  35 +
+ src/imagination/pco/pco_nir.c              |   9 +-
+ src/imagination/pco/pco_nir_f16.c          | 987 +++++++++++++++++++++
+ src/imagination/pco/pco_nir_io.c           |  35 +-
+ src/imagination/pco/pco_ops.py             |   5 +
+ src/imagination/pco/pco_trans_nir.c        |  33 +
+ 12 files changed, 1160 insertions(+), 13 deletions(-)
+ create mode 100644 src/imagination/pco/pco_nir_f16.c
+
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+index c4135625a73..b13b70ecf89 100644
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -952,6 +952,8 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_smp_raw_pco:
+    case nir_intrinsic_pack_pco:
+    case nir_intrinsic_pck_prog_pco:
++   case nir_intrinsic_f16sop_pco:
++   case nir_intrinsic_unpack_half_pco:
+    case nir_intrinsic_unpack_pco:
+    case nir_intrinsic_is_null_descriptor: {
+       unsigned num_srcs = nir_intrinsic_infos[instr->intrinsic].num_srcs;
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index be1b9168926..6827ae9f681 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3386,6 +3386,17 @@ intrinsic("smp_write_pco", src_comp=[16, 4, 4], indices=[SMP_FLAGS_PCO, RANGE, A
+ # Performs an alpha test on the given parameters, returning float 0/1 depending on the comparison result.
+ intrinsic("alphatst_pco", src_comp=[1, 1, 1], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+ 
++# The words of an F16SOP: the selectors, the control bits and the modifiers.
++index("unsigned", "sop_sel_pco")
++index("unsigned", "sop_ctl_pco")
++index("unsigned", "sop_mods_pco")
++
++# f16sop_pco(s0, s1, s2, s3, s4, s5)
++# Calculates two sums of products of 16-bit floats, (a * e) op (b * f) and
++# (c * g) op (d * h). Each of a-h is one half of any of the sources. The
++# results are the halves of the destination.
++intrinsic("f16sop_pco", src_comp=[1, 1, 1, 1, 1, 1], dest_comp=1, indices=[SOP_SEL_PCO, SOP_CTL_PCO, SOP_MODS_PCO], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
++
+ # Load the current instance's number/id within its slot.
+ intrinsic("load_instance_num_pco", dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+ 
+@@ -3436,6 +3447,8 @@ index("bool", "scale")
+ index("bool", "roundzero")
+ intrinsic("pack_pco", src_comp=[0], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[FORMAT], bit_sizes=[32])
+ intrinsic("unpack_pco", src_comp=[1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[FORMAT], bit_sizes=[32])
++# unpack_half_pco(data): one half of a register, converted to a 32-bit float.
++intrinsic("unpack_half_pco", src_comp=[1], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[COMPONENT], bit_sizes=[32])
+ intrinsic("pck_prog_pco", src_comp=[0, 1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[SCALE, ROUNDZERO], bit_sizes=[32])
+ 
+ # uvsw_write_pco(offset/address, data)
+diff --git a/src/imagination/pco/meson.build b/src/imagination/pco/meson.build
+index f858be9acd2..73a2748e051 100644
+--- a/src/imagination/pco/meson.build
++++ b/src/imagination/pco/meson.build
+@@ -19,6 +19,7 @@ libpowervr_compiler_files = files(
+   'pco_nir_alu.c',
+   'pco_nir_compute.c',
+   'pco_nir_descriptors.c',
++  'pco_nir_f16.c',
+   'pco_nir_io.c',
+   'pco_nir_lower_null_descriptors.c',
+   'pco_nir_preamble.c',
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index d208ec7db81..ba732ba3c30 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1860,7 +1860,11 @@ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+ bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
+ bool pco_nir_lower_small_access(nir_shader *shader);
+ 
+-bool pco_nir_lower_small_ints(nir_shader *shader);
++bool pco_nir_lower_small_ints(nir_shader *shader, bool late);
++bool pco_nir_has_native_f16(const nir_shader *shader);
++bool pco_nir_is_native_f16_alu(const nir_alu_instr *alu);
++bool pco_nir_opt_f16sop(nir_shader *shader);
++unsigned pco_f16sop_srcs_used(uint32_t sel, uint32_t mods);
+ 
+ bool pco_nir_widen_small_io_vars(nir_shader *shader);
+ 
+diff --git a/src/imagination/pco/pco_isa.py b/src/imagination/pco/pco_isa.py
+index d8e90778e64..1311881d9d4 100644
+--- a/src/imagination/pco/pco_isa.py
++++ b/src/imagination/pco/pco_isa.py
+@@ -127,6 +127,7 @@ F_UINT7 = field_type('uint7', BaseType.uint, 7)
+ F_UINT8 = field_type('uint8', BaseType.uint, 8)
+ F_UINT11 = field_type('uint11', BaseType.uint, 11)
+ F_UINT16 = field_type('uint16', BaseType.uint, 16)
++F_UINT30 = field_type('uint30', BaseType.uint, 30)
+ F_UINT32 = field_type('uint32', BaseType.uint, 32)
+ 
+ ## [1..4] -> [0..3]
+@@ -1125,6 +1126,19 @@ pieces=[
+    ('s0neg_sngl', (1, '1')),
+    ('s0abs_sngl', (1, '0')),
+ 
++   ## F16SOP
++   ('sop_b1', (1, '7:0')),
++   ('sop_b2', (2, '7:0')),
++   ('sop_b3', (3, '7:0')),
++   ('sop_b4', (4, '7:0')),
++   ('sop_form', (5, '7:6')),
++   ('sop_b5', (5, '5:0')),
++   ('sop_b6', (6, '7:0')),
++   ('sop_b7', (7, '7:0')),
++   ('sop_b8', (8, '7:0')),
++   ('sop_b9', (9, '7:0')),
++   ('sop_b10', (10, '7:0')),
++
+    ## PCK/UPCK
+    ('upck_elem', (1, '7:6')),
+    ('scale_rtz', (1, '5')),
+@@ -1270,6 +1284,12 @@ fields=[
+    ('s2flr_fma', (F_BOOL, ['s2flr_fma'])),
+    ('s2abs_fma', (F_BOOL, ['s2abs_fma'])),
+ 
++   # f16sop, see enum pco_sop_*
++   ('sop_sel', (F_UINT32, ['sop_b7', 'sop_b6', 'sop_b2', 'sop_b1'])),
++   ('sop_ctl', (F_UINT30, ['sop_b8', 'sop_b5', 'sop_b4', 'sop_b3'])),
++   ('sop_form', (F_UINT2, ['sop_form'])),
++   ('sop_mods', (F_UINT16, ['sop_b10', 'sop_b9'])),
++
+    # int32_64
+    ('s_i3264', (F_BOOL, ['s_i3264'])),
+    ('s2neg_i3264', (F_BOOL, ['s2neg_i3264'])),
+@@ -1380,8 +1400,20 @@ field_mappings=[
+    ('s0abs', 's0abs_sngl'),
+ ])
+ 
+-# F16SOP
+-# TODO
++# F16SOP, full sum of products form.
++I_F16SOP = bit_struct(
++name='f16sop',
++bit_set=I_MAIN,
++field_mappings=[
++   ('main_op', 'main_op', 'sngl'),
++   ('ext0', 'ext0', 1),
++   ('sngl_op', 'sngl_op', 'f16sop'),
++
++   ('sel', 'sop_sel'),
++   ('ctl', 'sop_ctl'),
++   ('form', 'sop_form', 3),
++   ('mods', 'sop_mods'),
++])
+ 
+ # GCMP
+ I_GCMP = bit_struct(
+diff --git a/src/imagination/pco/pco_map.h.py b/src/imagination/pco/pco_map.h.py
+index 818ac4b8792..a8834936364 100644
+--- a/src/imagination/pco/pco_map.h.py
++++ b/src/imagination/pco/pco_map.h.py
+@@ -204,10 +204,15 @@ enum pco_src_variant pco_igrp_src_variant(const pco_igrp *igrp,
+ static inline
+ enum pco_iss_variant pco_igrp_iss_variant(const pco_igrp *igrp)
+ {
+-   if (igrp->hdr.alutype == PCO_ALUTYPE_MAIN)
+-      return PCO_ISS_ISS;
++   if (igrp->hdr.alutype != PCO_ALUTYPE_MAIN)
++      return PCO_ISS_NONE;
+ 
+-   return PCO_ISS_NONE;
++   /* F16SOP writes W0 itself, and its groups don't have an ISS. */
++   const pco_instr *instr = igrp->instrs[PCO_OP_PHASE_0];
++   if (instr && instr->op == PCO_OP_F16SOP)
++      return PCO_ISS_NONE;
++
++   return PCO_ISS_ISS;
+ }
+ 
+ static inline
+diff --git a/src/imagination/pco/pco_map.py b/src/imagination/pco/pco_map.py
+index c383d67debe..881eda4ac28 100644
+--- a/src/imagination/pco/pco_map.py
++++ b/src/imagination/pco/pco_map.py
+@@ -926,6 +926,17 @@ encode_map(O_FMAD,
+    ]
+ )
+ 
++encode_map(O_F16SOP,
++   encodings=[
++      (I_F16SOP, [
++         ('sel', OM_SOP_SEL),
++         ('ctl', OM_SOP_CTL),
++         ('mods', OM_SOP_MODS)
++      ])
++   ],
++   op_ref_maps=[('0', ['w0'], ['s0', ['s1', '_'], ['s2', '_'], ['s3', '_'], ['s4', '_'], ['s5', '_']])]
++)
++
+ encode_map(O_FRCP,
+    encodings=[
+       (I_SNGL_EXT, [
+@@ -1965,6 +1976,30 @@ group_map(O_FMAD,
+    dests=[('w[0]', ('0', DEST(0)), 'ft0')]
+ )
+ 
++# This has no ISS, see pco_igrp_iss_variant().
++group_map(O_F16SOP,
++   hdr=(I_IGRP_HDR_MAIN, [
++      ('oporg', 'p0'),
++      ('olchk', OM_OLCHK),
++      ('w1p', False),
++      ('w0p', True),
++      ('cc', OM_EXEC_CND),
++      ('end', OM_END),
++      ('atom', OM_ATOM),
++      ('rpt', OM_RPT)
++   ]),
++   enc_ops=[('0', O_F16SOP)],
++   srcs=[
++      ('s[0]', ('0', SRC(0)), 's0'),
++      ('s[1]', ('0', SRC(1)), 's1'),
++      ('s[2]', ('0', SRC(2)), 's2'),
++      ('s[3]', ('0', SRC(3)), 's3'),
++      ('s[4]', ('0', SRC(4)), 's4'),
++      ('s[5]', ('0', SRC(5)), 's5')
++   ],
++   dests=[('w[0]', ('0', DEST(0)), 'w0')]
++)
++
+ group_map(O_FRCP,
+    hdr=(I_IGRP_HDR_MAIN, [
+       ('oporg', 'p0'),
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index f686018ffd3..0f877a15236 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -685,7 +685,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       NIR_PASS(_, nir, pco_nir_16bit_xfb);
+ 
+    if (!internal)
+-      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++      NIR_PASS(_, nir, pco_nir_lower_small_ints, false);
+ 
+    /* Splits the subgroup operations that can be done in two halves. */
+    NIR_PASS(_, nir, nir_lower_int64);
+@@ -1157,7 +1157,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    if (!internal) {
+       /* After the robustness, which has to check the size of the access. */
+       NIR_PASS(_, nir, pco_nir_lower_small_access);
+-      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++      NIR_PASS(_, nir, pco_nir_lower_small_ints, false);
+    }
+ 
+    NIR_PASS(_,
+@@ -1458,7 +1458,10 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+     * before it is used, so this has to come after them.
+     */
+    if (!internal) {
+-      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++      NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
++      NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
++      NIR_PASS(_, nir, pco_nir_opt_f16sop);
++      NIR_PASS(_, nir, pco_nir_lower_small_ints, true);
+       NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
+       NIR_PASS(_, nir, nir_opt_constant_folding);
+       NIR_PASS(_, nir, nir_opt_copy_prop);
+diff --git a/src/imagination/pco/pco_nir_f16.c b/src/imagination/pco/pco_nir_f16.c
+new file mode 100644
+index 00000000000..11c80620bcf
+--- /dev/null
++++ b/src/imagination/pco/pco_nir_f16.c
+@@ -0,0 +1,987 @@
++/*
++ * Copyright (C) 2026 Thalles Campagnani
++ * SPDX-License-Identifier: MIT
++ */
++
++/**
++ * \file pco_nir_f16.c
++ *
++ * \brief Uses F16SOP for the arithmetic with 16-bit floats.
++ *
++ * An F16SOP calculates two sums of products, j = (a * e) op (b * f) and
++ * k = (c * g) op (d * h), and takes as long as a 32-bit FMAD. The operands are
++ * halves of up to six registers, and the results are the halves of one. Each
++ * product and each sum is rounded to 16 bits, like the separate operations, so
++ * nothing here depends on whether the operations are exact.
++ *
++ * The 16-bit values are in the low half of a register everywhere else. The pass
++ * looks for two operations that can be done at the same time, then for the phis
++ * whose sources are the two halves of a register, and at last makes the
++ * operands use the halves directly.
++ */
++
++#include "nir.h"
++#include "nir_builder.h"
++#include "pco_internal.h"
++#include "util/half_float.h"
++#include "util/macros.h"
++#include "util/u_dynarray.h"
++
++#include <assert.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++#define SOP_NUM_SRCS 6
++
++/** How many of the next operations are tried as the second half. */
++#define SOP_WINDOW 24
++
++/** The operands, in the order of the bits of the modifiers. */
++enum sop_operand {
++   SOP_A,
++   SOP_B,
++   SOP_C,
++   SOP_D,
++   SOP_E,
++   SOP_F,
++   SOP_G,
++   SOP_H,
++   SOP_NUM_OPERANDS,
++};
++
++enum sop_op {
++   SOP_OP_ADD = 0,
++   SOP_OP_MIN = 2,
++   SOP_OP_MAX = 3,
++};
++
++/** What a result is. */
++enum sop_result {
++   SOP_RESULT_PASS = 0,
++   SOP_RESULT_OP = 2,
++   SOP_RESULT_OP_SAT = 3,
++};
++
++enum operand_kind {
++   OPERAND_ZERO, /** Also skips the product, if it is one of e-h. */
++   OPERAND_ONE, /** Only for e-h. */
++   OPERAND_CONST,
++   OPERAND_REG,
++};
++
++struct operand {
++   enum operand_kind kind;
++
++   uint16_t value; /** Of a constant. */
++
++   nir_scalar s; /** Of a register: 16 bits, or 32 bits. */
++   bool f32; /** The register has a 32-bit float. */
++   unsigned half; /** Of a 32-bit register that has two 16-bit floats. */
++
++   bool neg; /** Only for a-d. */
++   bool abs;
++
++   unsigned slot; /** Source of the instruction, once there is one. */
++};
++
++/** One of the two results. */
++struct sop_half {
++   struct operand p0, q0; /** The first product. */
++   struct operand p1, q1; /** The second product. */
++   enum sop_op op;
++   enum sop_result result;
++};
++
++struct sop {
++   nir_intrinsic_instr *intr;
++   struct operand operands[SOP_NUM_OPERANDS];
++   enum sop_op op[2];
++   enum sop_result result[2];
++};
++
++/* Selectors of each source. */
++static const uint8_t sel_half[SOP_NUM_SRCS][2] = {
++   { 0x00, 0x01 }, { 0x0a, 0x0b }, { 0x03, 0x04 },
++   { 0x05, 0x06 }, { 0x0c, 0x0d }, { 0x10, 0x11 },
++};
++static const uint8_t sel_f32[SOP_NUM_SRCS] = {
++   0x12, 0x02, 0x13, 0x14, 0x07, 0x08,
++};
++#define SOP_SEL_ZERO 0x09
++
++/* First bit of the low bits of the selector of each operand. */
++static const uint8_t sel_shift[SOP_NUM_OPERANDS] = {
++   16, 20, 24, 28, 0, 4, 8, 12,
++};
++
++/**
++ * \brief Returns the sources that an F16SOP uses.
++ *
++ * \param[in] sel Low bits of the selectors.
++ * \param[in] mods Modifiers, with the high bits of the selectors.
++ * \return Mask of the sources.
++ */
++unsigned pco_f16sop_srcs_used(uint32_t sel, uint32_t mods)
++{
++   unsigned used = 0;
++
++   for (unsigned o = 0; o < SOP_NUM_OPERANDS; o++) {
++      const unsigned code = ((sel >> sel_shift[o]) & 0xf) |
++                            (mods & BITFIELD_BIT(8 + o) ? 0x10 : 0);
++
++      for (unsigned s = 0; s < SOP_NUM_SRCS; s++) {
++         if (code == sel_half[s][0] || code == sel_half[s][1] ||
++             code == sel_f32[s]) {
++            used |= BITFIELD_BIT(s);
++         }
++      }
++   }
++
++   return used;
++}
++
++/**
++ * \brief Whether the shader can use the 16-bit float arithmetic of the hardware.
++ *
++ * It flushes denormals and rounds to the nearest even.
++ *
++ * \param[in] shader NIR shader.
++ * \return True if it can.
++ */
++bool pco_nir_has_native_f16(const nir_shader *shader)
++{
++   return !shader->info.internal &&
++          !(shader->info.float_controls_execution_mode &
++            (FLOAT_CONTROLS_DENORM_PRESERVE_FP16 |
++             FLOAT_CONTROLS_ROUNDING_MODE_RTZ_FP16));
++}
++
++/**
++ * \brief Whether an instruction is one that pco_nir_opt_f16sop() handles.
++ *
++ * It isn't for ffma, which can't round the product.
++ *
++ * \param[in] alu ALU instruction.
++ * \return True if it is.
++ */
++bool pco_nir_is_native_f16_alu(const nir_alu_instr *alu)
++{
++   if (alu->def.bit_size != 16)
++      return false;
++
++   switch (alu->op) {
++   case nir_op_fabs:
++   case nir_op_fadd:
++   case nir_op_fmax:
++   case nir_op_fmin:
++   case nir_op_fmul:
++   case nir_op_fneg:
++   case nir_op_fsat:
++      return true;
++
++   default:
++      return false;
++   }
++}
++
++static nir_alu_instr *native_alu(nir_instr *instr)
++{
++   if (instr->type != nir_instr_type_alu)
++      return NULL;
++
++   nir_alu_instr *alu = nir_instr_as_alu(instr);
++
++   return pco_nir_is_native_f16_alu(alu) && alu->def.num_components == 1 ? alu
++                                                                         : NULL;
++}
++
++/* The only instruction that uses alu, if it can be done together with it. */
++static nir_alu_instr *get_only_user(const nir_alu_instr *alu)
++{
++   if (!list_is_singular(&alu->def.uses))
++      return NULL;
++
++   nir_src *use = list_first_entry(&alu->def.uses, nir_src, use_link);
++   if (nir_src_is_if(use))
++      return NULL;
++
++   nir_instr *instr = nir_src_use_instr(use);
++   return instr->block == alu->instr.block ? native_alu(instr) : NULL;
++}
++
++/* The instruction that alu becomes a part of, or NULL. */
++static nir_alu_instr *get_parent_op(const nir_alu_instr *alu)
++{
++   nir_alu_instr *user = get_only_user(alu);
++
++   switch (alu->op) {
++   case nir_op_fmul:
++      if (user && user->op == nir_op_fsat)
++         return user;
++
++      while (user && user->op == nir_op_fneg)
++         user = get_only_user(user);
++
++      return user && user->op == nir_op_fadd ? user : NULL;
++
++   case nir_op_fadd:
++   case nir_op_fmax:
++   case nir_op_fmin:
++      return user && user->op == nir_op_fsat ? user : NULL;
++
++   default:
++      return NULL;
++   }
++}
++
++/* Whether other instructions do all of the work of alu. */
++static bool is_part_of_others(const nir_alu_instr *alu)
++{
++   if (alu->op != nir_op_fneg && alu->op != nir_op_fabs)
++      return get_parent_op(alu) != NULL;
++
++   nir_foreach_use_including_if (src, &alu->def) {
++      if (nir_src_is_if(src) || !native_alu(nir_src_use_instr(src)))
++         return false;
++   }
++
++   return true;
++}
++
++/* Finds the register that has a 16-bit value in one of its halves. */
++static void chase_half(struct operand *o)
++{
++   nir_scalar s = nir_scalar_chase_movs(o->s);
++
++   assert(o->kind == OPERAND_REG && !o->f32);
++
++   o->s = s;
++   if (s.def->bit_size != 16 || !nir_scalar_is_alu(s))
++      return;
++
++   if (nir_scalar_alu_op(s) != nir_op_u2u16)
++      return;
++
++   s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
++   if (s.def->bit_size != 32)
++      return;
++
++   o->s = s;
++   o->half = 0;
++
++   if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_ushr) {
++      const nir_scalar shift =
++         nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 1));
++
++      if (nir_scalar_is_const(shift) && nir_scalar_as_uint(shift) == 16) {
++         o->s = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, 0));
++         o->half = 1;
++      }
++   }
++}
++
++/* Makes an operand of a 16-bit value, without looking at its modifiers. */
++static struct operand get_plain_operand(nir_scalar s)
++{
++   struct operand o = {
++      .kind = OPERAND_REG,
++      .s = nir_scalar_chase_movs(s),
++   };
++
++   if (nir_scalar_is_const(o.s)) {
++      o.kind = OPERAND_CONST;
++      o.value = nir_scalar_as_uint(o.s);
++      return o;
++   }
++
++   if (nir_scalar_is_alu(o.s) && (nir_scalar_alu_op(o.s) == nir_op_f2f16 ||
++                                  nir_scalar_alu_op(o.s) == nir_op_f2f16_rtne)) {
++      const nir_scalar src =
++         nir_scalar_chase_movs(nir_scalar_chase_alu_src(o.s, 0));
++
++      if (src.def->bit_size == 32) {
++         o.s = src;
++         o.f32 = true;
++         return o;
++      }
++   }
++
++   chase_half(&o);
++
++   return o;
++}
++
++static nir_scalar strip_modifiers(nir_scalar s, bool *neg, bool *abs)
++{
++   *neg = false;
++   *abs = false;
++
++   while (true) {
++      s = nir_scalar_chase_movs(s);
++
++      if (!nir_scalar_is_alu(s))
++         return s;
++
++      if (nir_scalar_alu_op(s) == nir_op_fneg) {
++         /* The hardware does the absolute value first. */
++         *neg ^= !*abs;
++      } else if (nir_scalar_alu_op(s) == nir_op_fabs) {
++         *abs = true;
++      } else {
++         return s;
++      }
++
++      s = nir_scalar_chase_alu_src(s, 0);
++   }
++}
++
++static struct operand get_operand(nir_scalar s)
++{
++   bool neg, abs;
++
++   s = strip_modifiers(s, &neg, &abs);
++
++   struct operand o = get_plain_operand(s);
++   o.neg = neg;
++   o.abs = abs;
++
++   return o;
++}
++
++static nir_scalar get_alu_src(nir_alu_instr *alu, unsigned src)
++{
++   return nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, 0), src);
++}
++
++static void
++get_product(nir_alu_instr *mul, bool neg, struct operand *p, struct operand *q)
++{
++   *p = get_operand(get_alu_src(mul, 0));
++   *q = get_operand(get_alu_src(mul, 1));
++
++   /* The second factor can't be negated. */
++   p->neg ^= q->neg ^ neg;
++   q->neg = false;
++}
++
++/* Gets a term of a sum: a product, or a value times one. */
++static void get_term(nir_alu_instr *add,
++                     unsigned src,
++                     struct operand *p,
++                     struct operand *q)
++{
++   bool neg, abs;
++   const nir_scalar s = strip_modifiers(get_alu_src(add, src), &neg, &abs);
++
++   if (!abs && nir_scalar_is_alu(s)) {
++      nir_alu_instr *mul = nir_def_as_alu(s.def);
++
++      if (native_alu(&mul->instr) && mul->op == nir_op_fmul &&
++          get_parent_op(mul) == add) {
++         get_product(mul, neg, p, q);
++         return;
++      }
++   }
++
++   *p = get_operand(get_alu_src(add, src));
++   *q = (struct operand){ .kind = OPERAND_ONE };
++}
++
++static struct sop_half get_half(nir_alu_instr *alu)
++{
++   struct sop_half half = {
++      .op = SOP_OP_ADD,
++      .result = SOP_RESULT_OP,
++   };
++
++   if (alu->op == nir_op_fsat) {
++      const nir_scalar s = nir_scalar_chase_movs(get_alu_src(alu, 0));
++
++      half.result = SOP_RESULT_OP_SAT;
++
++      nir_alu_instr *src =
++         nir_scalar_is_alu(s) ? native_alu(nir_def_instr(s.def)) : NULL;
++      if (src && get_parent_op(src) == alu) {
++         alu = src;
++      } else {
++         half.p0 = get_operand(s);
++         half.q0.kind = OPERAND_ONE;
++         return half;
++      }
++   }
++
++   switch (alu->op) {
++   case nir_op_fabs:
++   case nir_op_fneg:
++      half.p0 = get_operand(nir_get_scalar(&alu->def, 0));
++      half.q0.kind = OPERAND_ONE;
++      break;
++
++   case nir_op_fmul:
++      get_product(alu, false, &half.p0, &half.q0);
++      break;
++
++   case nir_op_fadd:
++      get_term(alu, 0, &half.p0, &half.q0);
++      get_term(alu, 1, &half.p1, &half.q1);
++      break;
++
++   case nir_op_fmin:
++   case nir_op_fmax:
++      half.op = alu->op == nir_op_fmin ? SOP_OP_MIN : SOP_OP_MAX;
++      half.p0 = get_operand(get_alu_src(alu, 0));
++      half.q0.kind = OPERAND_ONE;
++      half.p1 = get_operand(get_alu_src(alu, 1));
++      half.q1.kind = OPERAND_ONE;
++      break;
++
++   default:
++      UNREACHABLE("");
++   }
++
++   return half;
++}
++
++static void
++set_halves(struct sop *sop, const struct sop_half *j, const struct sop_half *k)
++{
++   /* Without the second result, its half is zero. */
++   const struct sop_half none = { .result = SOP_RESULT_PASS };
++
++   if (!k)
++      k = &none;
++
++   *sop = (struct sop){
++      .operands = {
++         [SOP_A] = j->p0,
++         [SOP_B] = j->p1,
++         [SOP_C] = k->p0,
++         [SOP_D] = k->p1,
++         [SOP_E] = j->q0,
++         [SOP_F] = j->q1,
++         [SOP_G] = k->q0,
++         [SOP_H] = k->q1,
++      },
++      .op = { j->op, k->op },
++      .result = { j->result, k->result },
++   };
++}
++
++static bool is_same_source(const struct operand *a, const struct operand *b)
++{
++   if (a->kind != b->kind)
++      return false;
++
++   if (a->kind == OPERAND_CONST)
++      return a->value == b->value;
++
++   return a->kind == OPERAND_REG && nir_scalar_equal(a->s, b->s);
++}
++
++/**
++ * \brief Gives a source of the instruction to each operand.
++ *
++ * \param[in,out] sop The operation.
++ * \return False if there aren't enough sources.
++ */
++static bool assign_slots(struct sop *sop)
++{
++   const struct operand *slots[SOP_NUM_SRCS] = { 0 };
++
++   /* The registers for constants can only be S1, S2 or S4. */
++   for (unsigned pass = 0; pass < 2; pass++) {
++      const enum operand_kind kind = pass ? OPERAND_REG : OPERAND_CONST;
++
++      for (unsigned i = 0; i < SOP_NUM_OPERANDS; i++) {
++         struct operand *o = &sop->operands[i];
++         int slot = -1;
++
++         if (o->kind != kind)
++            continue;
++
++         for (unsigned s = 0; s < SOP_NUM_SRCS; s++) {
++            if (slots[s] && is_same_source(slots[s], o))
++               slot = s;
++         }
++
++         if (slot < 0 && kind == OPERAND_CONST) {
++            slot = !slots[1] ? 1 : !slots[2] ? 2 : -1;
++         }
++
++         for (unsigned s = 0; s < SOP_NUM_SRCS && slot < 0; s++) {
++            if (!slots[s])
++               slot = s;
++         }
++
++         if (slot < 0)
++            return false;
++
++         slots[slot] = o;
++         o->slot = slot;
++      }
++   }
++
++   return true;
++}
++
++/* Writes the sources and the words of the instruction. */
++static void write_instr(nir_builder *b, struct sop *sop)
++{
++   nir_def *srcs[SOP_NUM_SRCS] = { 0 };
++   uint32_t sel = 0, ctl = 0, mods = 0;
++   nir_def *first = NULL;
++
++   ASSERTED const bool ok = assign_slots(sop);
++   assert(ok);
++
++   for (unsigned i = 0; i < SOP_NUM_OPERANDS; i++) {
++      const struct operand *o = &sop->operands[i];
++      unsigned code = SOP_SEL_ZERO;
++
++      switch (o->kind) {
++      case OPERAND_ZERO:
++         break;
++
++      case OPERAND_ONE:
++         assert(i >= SOP_E);
++         ctl |= BITFIELD_BIT(i - SOP_E);
++         break;
++
++      case OPERAND_CONST:
++         code = sel_f32[o->slot];
++         if (!srcs[o->slot])
++            srcs[o->slot] = nir_imm_float(b, _mesa_half_to_float(o->value));
++         break;
++
++      case OPERAND_REG:
++         code = o->f32 ? sel_f32[o->slot] : sel_half[o->slot][o->half];
++         if (!srcs[o->slot])
++            srcs[o->slot] = nir_mov_scalar(b, o->s);
++         break;
++      }
++
++      sel |= (code & 0xf) << sel_shift[i];
++      mods |= code & 0x10 ? BITFIELD_BIT(8 + i) : 0;
++      mods |= o->abs ? BITFIELD_BIT(i) : 0;
++
++      assert(!o->neg || i <= SOP_D);
++      ctl |= o->neg ? BITFIELD_BIT(22 + i) : 0;
++   }
++
++   ctl |= sop->result[0] << 4 | sop->result[1] << 6;
++   ctl |= sop->op[0] << 8 | sop->op[1] << 11;
++
++   for (unsigned s = 0; s < SOP_NUM_SRCS && !first; s++)
++      first = srcs[s];
++
++   if (!first)
++      first = nir_imm_int(b, 0);
++
++   for (unsigned s = 0; s < SOP_NUM_SRCS; s++) {
++      nir_def *src = srcs[s] ? srcs[s] : first;
++
++      if (sop->intr->src[s].ssa)
++         nir_src_rewrite(&sop->intr->src[s], src);
++      else
++         sop->intr->src[s] = nir_src_for_ssa(src);
++   }
++
++   nir_intrinsic_set_sop_sel_pco(sop->intr, sel);
++   nir_intrinsic_set_sop_ctl_pco(sop->intr, ctl);
++   nir_intrinsic_set_sop_mods_pco(sop->intr, mods);
++}
++
++static nir_def *
++build_sop(nir_builder *b, struct sop *sop, struct util_dynarray *sops)
++{
++   sop->intr =
++      nir_intrinsic_instr_create(b->shader, nir_intrinsic_f16sop_pco);
++   nir_def_init(&sop->intr->instr, &sop->intr->def, 1, 32);
++
++   write_instr(b, sop);
++   nir_builder_instr_insert(b, &sop->intr->instr);
++
++   util_dynarray_append(sops, *sop);
++
++   return &sop->intr->def;
++}
++
++static nir_def *build_get_half(nir_builder *b, nir_def *def, unsigned half)
++{
++   return nir_u2u16(b, half ? nir_ushr_imm(b, def, 16) : def);
++}
++
++/* Whether first can be done where second is. */
++static bool can_move_down(nir_alu_instr *first, nir_alu_instr *second)
++{
++   nir_foreach_use_including_if (src, &first->def) {
++      if (nir_src_is_if(src))
++         continue;
++
++      const nir_instr *use = nir_src_use_instr(src);
++
++      if (use->type != nir_instr_type_phi &&
++          use->block == first->instr.block &&
++          use->index <= second->instr.index) {
++         return false;
++      }
++   }
++
++   return true;
++}
++
++/* Whether the operands of second are known where first is. */
++static bool can_move_up(nir_alu_instr *first, const struct sop_half *second)
++{
++   const struct operand *operands[] = {
++      &second->p0,
++      &second->q0,
++      &second->p1,
++      &second->q1,
++   };
++
++   for (unsigned i = 0; i < ARRAY_SIZE(operands); i++) {
++      if (operands[i]->kind != OPERAND_REG)
++         continue;
++
++      const nir_instr *def = nir_def_instr(operands[i]->s.def);
++
++      if (def->type != nir_instr_type_phi && def->block == first->instr.block &&
++          def->index >= first->instr.index) {
++         return false;
++      }
++   }
++
++   return true;
++}
++
++/* Replaces one or two instructions of a block. */
++static void replace_alus(nir_builder *b,
++                         nir_alu_instr *first,
++                         nir_alu_instr *second,
++                         struct sop *sop,
++                         nir_instr *where,
++                         struct util_dynarray *sops)
++{
++   nir_block *block = where->block;
++   const unsigned index = where->index;
++   nir_instr *prev = nir_instr_prev(where);
++
++   b->cursor = nir_before_instr(where);
++
++   nir_def *def = build_sop(b, sop, sops);
++   nir_def *half0 = build_get_half(b, def, 0);
++   nir_def *half1 = second ? build_get_half(b, def, 1) : NULL;
++
++   /* Keep the order of the indices. */
++   for (nir_instr *instr = prev ? nir_instr_next(prev)
++                                : nir_block_first_instr(block);
++        instr != where;
++        instr = nir_instr_next(instr)) {
++      instr->index = index;
++   }
++
++   nir_def_rewrite_uses(&first->def, half0);
++   if (second)
++      nir_def_rewrite_uses(&second->def, half1);
++
++   /* Also removes what is now a part of the new instruction. */
++   nir_instr_free_and_dce(&first->instr);
++   if (second)
++      nir_instr_free_and_dce(&second->instr);
++}
++
++static bool
++opt_block(nir_builder *b, nir_block *block, struct util_dynarray *sops)
++{
++   struct util_dynarray alus;
++   bool progress = false;
++
++   util_dynarray_init(&alus, NULL);
++
++   nir_foreach_instr (instr, block) {
++      nir_alu_instr *alu = native_alu(instr);
++
++      if (alu && !nir_def_is_unused(&alu->def) && !is_part_of_others(alu))
++         util_dynarray_append(&alus, alu);
++   }
++
++   nir_alu_instr **list = util_dynarray_begin(&alus);
++   const unsigned count = util_dynarray_num_elements(&alus, nir_alu_instr *);
++
++   for (unsigned i = 0; i < count; i++) {
++      nir_alu_instr *first = list[i];
++      if (!first)
++         continue;
++
++      const struct sop_half j = get_half(first);
++      nir_alu_instr *second = NULL;
++      nir_instr *where = &first->instr;
++      struct sop sop;
++
++      /* Prefer the same operation, which is likely to be the next component of
++       * a vector.
++       */
++      for (unsigned pass = 0; pass < 2 && !second; pass++) {
++         for (unsigned n = i + 1; n < MIN2(count, i + 1 + SOP_WINDOW); n++) {
++            nir_alu_instr *alu = list[n];
++
++            if (!alu || (alu->op == first->op) != (pass == 0))
++               continue;
++
++            const struct sop_half k = get_half(alu);
++            const bool down = can_move_down(first, alu);
++
++            if (!down && !can_move_up(first, &k))
++               continue;
++
++            set_halves(&sop, &j, &k);
++            if (!assign_slots(&sop))
++               continue;
++
++            second = alu;
++            where = down ? &alu->instr : &first->instr;
++            list[n] = NULL;
++            break;
++         }
++      }
++
++      if (!second)
++         set_halves(&sop, &j, NULL);
++
++      replace_alus(b, first, second, &sop, where, sops);
++      progress = true;
++   }
++
++   util_dynarray_fini(&alus);
++
++   return progress;
++}
++
++/* Finds the half of an F16SOP that a phi gets from a block. */
++static bool get_phi_half(nir_phi_instr *phi,
++                         nir_block *pred,
++                         nir_def **def_out,
++                         unsigned *half_out)
++{
++   nir_phi_src *src = nir_phi_get_src_from_block(phi, pred);
++   const struct operand o = get_plain_operand(nir_get_scalar(src->src.ssa, 0));
++
++   if (o.kind != OPERAND_REG || o.f32 || o.s.def->bit_size != 32)
++      return false;
++
++   nir_instr *instr = nir_def_instr(o.s.def);
++   if (instr->type != nir_instr_type_intrinsic ||
++       nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_f16sop_pco) {
++      return false;
++   }
++
++   *def_out = o.s.def;
++   *half_out = o.half;
++
++   return true;
++}
++
++static bool is_f16_phi(const nir_phi_instr *phi)
++{
++   return phi->def.bit_size == 16 && phi->def.num_components == 1;
++}
++
++/* Finds the phi that gets the other half of the same F16SOP. */
++static nir_phi_instr *find_other_phi(nir_phi_instr *phi, unsigned *half_out)
++{
++   nir_foreach_phi_src (src, phi) {
++      nir_def *def;
++      unsigned half;
++
++      if (!get_phi_half(phi, src->pred, &def, &half))
++         continue;
++
++      nir_foreach_phi (other, phi->instr.block) {
++         nir_def *other_def;
++         unsigned other_half;
++
++         if (other == phi || !is_f16_phi(other) ||
++             !get_phi_half(other, src->pred, &other_def, &other_half)) {
++            continue;
++         }
++
++         if (other_def == def && other_half != half) {
++            *half_out = half;
++            return other;
++         }
++      }
++   }
++
++   return NULL;
++}
++
++/* Makes one 32-bit phi of two 16-bit ones. */
++static void merge_phis(nir_builder *b,
++                       nir_phi_instr *lo,
++                       nir_phi_instr *hi,
++                       struct util_dynarray *sops)
++{
++   nir_block *block = lo->instr.block;
++   nir_phi_instr *phi = nir_phi_instr_create(b->shader);
++
++   nir_def_init(&phi->instr, &phi->def, 1, 32);
++
++   nir_foreach_phi_src (src, lo) {
++      nir_phi_src *hi_src = nir_phi_get_src_from_block(hi, src->pred);
++      const struct sop_half j = {
++         .p0 = get_plain_operand(nir_get_scalar(src->src.ssa, 0)),
++         .result = SOP_RESULT_PASS,
++      };
++      const struct sop_half k = {
++         .p0 = get_plain_operand(nir_get_scalar(hi_src->src.ssa, 0)),
++         .result = SOP_RESULT_PASS,
++      };
++      nir_def *def;
++
++      b->cursor = nir_after_block_before_jump(src->pred);
++
++      if (j.p0.kind == OPERAND_CONST && k.p0.kind == OPERAND_CONST) {
++         def = nir_imm_int(b, j.p0.value | (uint32_t)k.p0.value << 16);
++      } else if (is_same_source(&j.p0, &k.p0) &&
++                 j.p0.s.def->bit_size == 32 && !j.p0.f32 && !k.p0.f32 &&
++                 j.p0.half == 0 && k.p0.half == 1) {
++         def = nir_mov_scalar(b, j.p0.s);
++      } else {
++         struct sop sop;
++
++         set_halves(&sop, &j, &k);
++         def = build_sop(b, &sop, sops);
++      }
++
++      nir_phi_instr_add_src(phi, src->pred, def);
++   }
++
++   b->cursor = nir_before_block(block);
++   nir_builder_instr_insert(b, &phi->instr);
++
++   b->cursor = nir_after_phis(block);
++   nir_def_rewrite_uses(&lo->def, build_get_half(b, &phi->def, 0));
++   nir_def_rewrite_uses(&hi->def, build_get_half(b, &phi->def, 1));
++
++   nir_instr_remove(&lo->instr);
++   nir_instr_remove(&hi->instr);
++}
++
++static void
++opt_phis(nir_builder *b, nir_block *block, struct util_dynarray *sops)
++{
++   bool progress;
++
++   do {
++      progress = false;
++
++      nir_foreach_phi (phi, block) {
++         unsigned half;
++
++         if (!is_f16_phi(phi))
++            continue;
++
++         nir_phi_instr *other = find_other_phi(phi, &half);
++         if (!other)
++            continue;
++
++         merge_phis(b, half ? other : phi, half ? phi : other, sops);
++         progress = true;
++         break;
++      }
++   } while (progress);
++}
++
++/* Uses the halves of the merged phis directly. */
++static void update_operands(nir_builder *b, struct sop *sop)
++{
++   for (unsigned i = 0; i < SOP_NUM_OPERANDS; i++) {
++      struct operand *o = &sop->operands[i];
++
++      if (o->kind != OPERAND_REG)
++         continue;
++
++      /* What it was before could have been replaced. */
++      o->s = nir_get_scalar(sop->intr->src[o->slot].ssa, 0);
++
++      if (!o->f32 && o->s.def->bit_size == 16)
++         chase_half(o);
++   }
++
++   b->cursor = nir_before_instr(&sop->intr->instr);
++   write_instr(b, sop);
++}
++
++/* Extends a half to 32 bits without a shift. */
++static bool
++opt_f2f32(nir_builder *b, nir_alu_instr *alu, UNUSED void *cb_data)
++{
++   if (alu->op != nir_op_f2f32 || alu->def.num_components != 1 ||
++       nir_src_bit_size(alu->src[0].src) != 16) {
++      return false;
++   }
++
++   struct operand o = {
++      .kind = OPERAND_REG,
++      .s = get_alu_src(alu, 0),
++   };
++
++   chase_half(&o);
++   if (o.s.def->bit_size != 32)
++      return false;
++
++   b->cursor = nir_before_instr(&alu->instr);
++
++   nir_def *src = nir_mov_scalar(b, o.s);
++   nir_def_replace(&alu->def,
++                   nir_unpack_half_pco(b, src, .component = o.half));
++
++   return true;
++}
++
++/**
++ * \brief Uses F16SOP for the arithmetic with 16-bit floats.
++ *
++ * The arithmetic and the phis have to be scalar.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_opt_f16sop(nir_shader *shader)
++{
++   bool progress = false;
++
++   if (!pco_nir_has_native_f16(shader))
++      return false;
++
++   nir_foreach_function_impl (impl, shader) {
++      nir_builder b = nir_builder_create(impl);
++      struct util_dynarray sops;
++      bool impl_progress = false;
++
++      util_dynarray_init(&sops, NULL);
++      nir_metadata_require(impl, nir_metadata_instr_index);
++
++      nir_foreach_block (block, impl)
++         impl_progress |= opt_block(&b, block, &sops);
++
++      if (impl_progress) {
++         nir_foreach_block (block, impl)
++            opt_phis(&b, block, &sops);
++
++         util_dynarray_foreach (&sops, struct sop, sop)
++            update_operands(&b, sop);
++      }
++
++      util_dynarray_fini(&sops);
++
++      progress |= nir_progress(impl_progress, impl, nir_metadata_control_flow);
++   }
++
++   if (progress) {
++      nir_shader_alu_pass(shader, opt_f2f32, nir_metadata_control_flow, NULL);
++   }
++
++   return progress;
++}
+diff --git a/src/imagination/pco/pco_nir_io.c b/src/imagination/pco/pco_nir_io.c
+index 8f091359697..8453cea3dcd 100644
+--- a/src/imagination/pco/pco_nir_io.c
++++ b/src/imagination/pco/pco_nir_io.c
+@@ -318,7 +318,8 @@ bool pco_nir_prop_access(nir_shader *shader)
+ 
+ /* 8 and 16-bit support.
+  *
+- * The arithmetic is only done in 32 bits, for the floats too. The variables in
++ * The arithmetic is only done in 32 bits, except for the 16-bit floats that
++ * pco_nir_opt_f16sop() handles. The variables in
+  * shared and in scratch memory and the ones between stages have 32 bits for
+  * each component, so only the buffers and the push constants have small types.
+  */
+@@ -328,8 +329,15 @@ static bool is_small(unsigned bit_size)
+    return bit_size == 8 || bit_size == 16;
+ }
+ 
+-static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
++struct small_int_state {
++   bool late;
++   bool native_f16;
++};
++
++static unsigned small_int_bit_size(const nir_instr *instr, void *cb_data)
+ {
++   const struct small_int_state *state = cb_data;
++
+    switch (instr->type) {
+    case nir_instr_type_alu: {
+       const nir_alu_instr *alu = nir_instr_as_alu(instr);
+@@ -360,6 +368,10 @@ static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
+          break;
+       }
+ 
++      /* Done by pco_nir_opt_f16sop(). */
++      if (state->native_f16 && !state->late && pco_nir_is_native_f16_alu(alu))
++         return 0;
++
+       if (nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type) == 0 &&
+           is_small(alu->def.bit_size)) {
+          return 32;
+@@ -377,6 +389,12 @@ static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
+    }
+ 
+    case nir_instr_type_phi:
++      /* pco_nir_opt_f16sop() puts two of these in one register. */
++      if (state->native_f16 && !state->late &&
++          nir_instr_as_phi(instr)->def.bit_size == 16) {
++         return 0;
++      }
++
+       return is_small(nir_instr_as_phi(instr)->def.bit_size) ? 32 : 0;
+ 
+    case nir_instr_type_intrinsic: {
+@@ -409,12 +427,21 @@ static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
+ /**
+  * \brief Lowers the arithmetic with 8 and 16-bit types to 32 bits.
+  *
++ * The 16-bit floats that the hardware can do are only lowered by the last call,
++ * which comes after pco_nir_opt_f16sop().
++ *
+  * \param[in,out] shader NIR shader.
++ * \param[in] late Whether this is the last call.
+  * \return True if the pass made progress.
+  */
+-bool pco_nir_lower_small_ints(nir_shader *shader)
++bool pco_nir_lower_small_ints(nir_shader *shader, bool late)
+ {
+-   return nir_lower_bit_size(shader, small_int_bit_size, NULL);
++   struct small_int_state state = {
++      .late = late,
++      .native_f16 = pco_nir_has_native_f16(shader),
++   };
++
++   return nir_lower_bit_size(shader, small_int_bit_size, &state);
+ }
+ 
+ static const struct glsl_type *widen_type(const struct glsl_type *type)
+diff --git a/src/imagination/pco/pco_ops.py b/src/imagination/pco/pco_ops.py
+index 6b6a91b3994..c0c5312bea2 100644
+--- a/src/imagination/pco/pco_ops.py
++++ b/src/imagination/pco/pco_ops.py
+@@ -353,6 +353,10 @@ OM_OFFSET_SD = op_mod_enum('offset_sd', [
+ 
+ OM_IDF = op_mod('idf', BaseType.bool)
+ 
++OM_SOP_SEL = op_mod('sop_sel', BaseType.uint)
++OM_SOP_CTL = op_mod('sop_ctl', BaseType.uint)
++OM_SOP_MODS = op_mod('sop_mods', BaseType.uint)
++
+ # Ops.
+ 
+ OM_ALU = [OM_OLCHK, OM_EXEC_CND, OM_END, OM_ATOM, OM_RPT]
+@@ -368,6 +372,7 @@ OM_VOTE_OP = op_mod_enum('vote_op', [
+ O_FADD = hw_op('fadd', OM_ALU + [OM_SAT], 1, 2, [], [[RM_ABS, RM_NEG, RM_FLR], [RM_ABS]])
+ O_FMUL = hw_op('fmul', OM_ALU + [OM_SAT], 1, 2, [], [[RM_ABS, RM_NEG, RM_FLR], [RM_ABS]])
+ O_FMAD = hw_op('fmad', OM_ALU + [OM_SAT, OM_LP], 1, 3, [], [[RM_ABS, RM_NEG], [RM_ABS, RM_NEG], [RM_ABS, RM_NEG, RM_FLR]])
++O_F16SOP = hw_op('f16sop', OM_ALU + [OM_SOP_SEL, OM_SOP_CTL, OM_SOP_MODS], 1, 6)
+ O_FRCP = hw_op('frcp', OM_ALU, 1, 1, [], [[RM_ABS, RM_NEG]])
+ O_FRSQ = hw_op('frsq', OM_ALU, 1, 1, [], [[RM_ABS, RM_NEG]])
+ O_FLOG = hw_op('flog', OM_ALU, 1, 1, [], [[RM_ABS, RM_NEG]])
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index d09549ab63e..079851517de 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -3092,6 +3092,31 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+       instr = lower_alphatst(tctx, dest, src[0], src[1], src[2]);
+       break;
+ 
++   case nir_intrinsic_f16sop_pco: {
++      const uint32_t sel = nir_intrinsic_sop_sel_pco(intr);
++      const uint32_t mods = nir_intrinsic_sop_mods_pco(intr);
++      const unsigned used = pco_f16sop_srcs_used(sel, mods);
++
++      for (unsigned u = 0; u < nir_intrinsic_infos[intr->intrinsic].num_srcs;
++           u++) {
++         src[u] = used & BITFIELD_BIT(u) ? pco_ref_bits(src[u], 32)
++                                         : pco_ref_null();
++      }
++
++      instr = pco_f16sop(&tctx->b,
++                         dest,
++                         src[0],
++                         src[1],
++                         src[2],
++                         src[3],
++                         src[4],
++                         src[5],
++                         .sop_sel = sel,
++                         .sop_ctl = nir_intrinsic_sop_ctl_pco(intr),
++                         .sop_mods = mods);
++      break;
++   }
++
+    case nir_intrinsic_isp_feedback_pco:
+       instr = lower_isp_feedback(tctx, intr, src[0], src[1]);
+       break;
+@@ -3230,6 +3255,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+       break;
+    }
+ 
++   case nir_intrinsic_unpack_half_pco:
++      instr = pco_unpck(&tctx->b,
++                        dest,
++                        pco_ref_elem(src[0],
++                                     BITFIELD_BIT(nir_intrinsic_component(intr))),
++                        .pck_fmt = PCO_PCK_FMT_F16F16);
++      break;
++
+    case nir_intrinsic_as_uniform:
+       instr = pco_mov(&tctx->b, dest, src[0]);
+       break;

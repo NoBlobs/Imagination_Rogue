@@ -53,6 +53,11 @@ Scripts in ``tools/``
    * - ``deqp.sh <pattern> [timeout] [lines]``
      - Board
      - Run ``deqp-vk`` cases against Mesa ``pvr`` and print pass/fail counts
+   * - ``cts-run.py <deqp-vk> <list dir> <out> [options]``
+     - Board
+     - Run the Vulkan CTS, or one case of each ``--step N``. Starts
+       ``deqp-vk`` again after a crash or a stall, and goes on where the last
+       run stopped (:doc:`../acceptance-tests/mesa-cts`)
    * - ``cab-run.sh``
      - Board
      - Run ``api.copy_and_blit.core`` subgroups sequentially (summary in

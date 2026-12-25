@@ -1,0 +1,264 @@
+From 83ab508e4309ea092ef2e017c26ba32a106eab9a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 11:38:34 -0300
+Subject: [PATCH] pco: Spill the components of vectors
+
+A vector is one node of the register allocation, and lives for as long as
+any of its uses. A shader that uses many addresses that are made of two
+words, such as push constants or the pointers of a large block, could need
+more than the registers with vectors only. These can't be spilled, and the
+compiler aborted.
+
+If there is nothing left to spill, make a new vector right before each use.
+Then only the scalars that they are made of live for long, and these can be
+spilled. PCO_DEBUG=ra_no_coalesce always allocates the components on their
+own, to test it.
+
+Fixes dEQP-VK.ssbo.phys.layout.2_level_array.std140.row_major_mat4 and
+dEQP-VK.ssbo.phys.layout.basic_unsized_array.scalar.row_major_mat3.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_debug.c    |   3 +
+ src/imagination/pco/pco_internal.h |   1 +
+ src/imagination/pco/pco_ra.c       | 149 ++++++++++++++++++++++++++++-
+ 3 files changed, 150 insertions(+), 3 deletions(-)
+
+diff --git a/src/imagination/pco/pco_debug.c b/src/imagination/pco/pco_debug.c
+index 0da01774eb1..2eacd368ee5 100644
+--- a/src/imagination/pco/pco_debug.c
++++ b/src/imagination/pco/pco_debug.c
+@@ -43,6 +43,9 @@ static const struct debug_named_value pco_debug_options[] = {
+      "Skip attempting to allocate temps with the optimal amount during RA." },
+    { "no_dma_cache", PCO_DEBUG_NO_DMA_CACHE, "Disable DMA cache." },
+    { "preamble", PCO_DEBUG_PREAMBLE, "Enable preamble shader." },
++   { "ra_no_coalesce",
++     PCO_DEBUG_RA_NO_COALESCE,
++     "Copy the components of vectors during register allocation." },
+    DEBUG_NAMED_VALUE_END,
+ };
+ 
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index efcdb49ab3b..6bc17af1a07 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -71,6 +71,7 @@ enum pco_debug {
+    PCO_DEBUG_RA_SKIP_OPT = BITFIELD64_BIT(7),
+    PCO_DEBUG_NO_DMA_CACHE = BITFIELD64_BIT(8),
+    PCO_DEBUG_PREAMBLE = BITFIELD64_BIT(9),
++   PCO_DEBUG_RA_NO_COALESCE = BITFIELD64_BIT(10),
+ };
+ 
+ extern uint64_t pco_debug;
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index c0955e10853..5024ebac906 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -65,6 +65,11 @@ typedef struct _pco_ra_ctx {
+    pco_ref spill_data;
+    pco_ref spill_addr;
+    pco_ref spill_addr_data;
++
++   /** The components of vectors have their own registers, so that they can be
++    * spilled.
++    */
++   bool no_coalesce;
+ } pco_ra_ctx;
+ 
+ /**
+@@ -233,6 +238,111 @@ static bool preproc_vecs(pco_func *func)
+    return progress;
+ }
+ 
++/** \brief Checks if a source of a vec has the same value until the end. */
++static bool vec_src_is_constant(pco_ref src)
++{
++   if (pco_ref_get_chans(src) != 1)
++      return false;
++
++   if (pco_ref_is_ssa(src) || pco_ref_is_imm(src))
++      return true;
++
++   return pco_ref_is_hwreg(src) && !pco_ref_is_temp(src) &&
++          pco_ref_get_reg_class(src) != PCO_REG_CLASS_VTXIN;
++}
++
++/**
++ * \brief Makes a new vec right before each use of a vec.
++ *
++ * Only the sources of the vec live for long then, and these can be spilled.
++ */
++static void split_vecs(pco_func *func)
++{
++   const unsigned num_ssas = func->next_ssa;
++   void *mem_ctx = ralloc_context(NULL);
++   pco_instr **vecs = rzalloc_array_size(mem_ctx, sizeof(*vecs), num_ssas);
++   bool *used = rzalloc_array_size(mem_ctx, sizeof(*used), num_ssas);
++
++   pco_foreach_instr_in_func (instr, func) {
++      if (instr->op != PCO_OP_VEC || !pco_ref_is_ssa(instr->dest[0]))
++         continue;
++
++      bool constant = true;
++      pco_foreach_instr_src (psrc, instr)
++         constant &= vec_src_is_constant(*psrc);
++
++      if (constant)
++         vecs[instr->dest[0].val] = instr;
++   }
++
++   pco_foreach_instr_in_func_safe (instr, func) {
++      if (instr->op == PCO_OP_VEC) {
++         pco_foreach_instr_src_ssa (psrc, instr)
++            if (psrc->val < num_ssas)
++               used[psrc->val] = true;
++
++         continue;
++      }
++
++      pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
++
++      if (instr->op == PCO_OP_COMP) {
++         pco_ref src = instr->src[0];
++
++         if (!pco_ref_is_ssa(instr->dest[0]) || !pco_ref_is_ssa(src))
++            continue;
++
++         pco_instr *vec = vecs[src.val];
++         if (!vec) {
++            used[src.val] = true;
++            continue;
++         }
++
++         pco_mbyp(&b,
++                  instr->dest[0],
++                  vec->src[pco_ref_get_imm(instr->src[1])],
++                  .exec_cnd = pco_instr_get_exec_cnd(vec));
++         pco_instr_delete(instr);
++         continue;
++      }
++
++      pco_foreach_instr_src_ssa (psrc, instr) {
++         const unsigned val = psrc->val;
++
++         /* The new ones. */
++         if (val >= num_ssas)
++            continue;
++
++         pco_instr *vec = vecs[val];
++         if (!vec) {
++            used[val] = true;
++            continue;
++         }
++
++         pco_instr *new_vec = pco_instr_create(func, 1, vec->num_srcs);
++         new_vec->op = PCO_OP_VEC;
++         new_vec->dest[0] = pco_ref_new_ssa_clone(func, vec->dest[0]);
++         for (unsigned s = 0; s < vec->num_srcs; ++s)
++            new_vec->src[s] = vec->src[s];
++
++         pco_instr_set_exec_cnd(new_vec, pco_instr_get_exec_cnd(vec));
++         pco_builder_insert_instr(&b, new_vec);
++
++         pco_foreach_instr_src_ssa (psrc_same, instr)
++            if (psrc_same->val == val)
++               psrc_same->val = new_vec->dest[0].val;
++      }
++   }
++
++   for (unsigned u = 0; u < num_ssas; ++u)
++      if (vecs[u] && !used[u])
++         pco_instr_delete(vecs[u]);
++
++   ralloc_free(mem_ctx);
++
++   pco_index(func->parent_shader, false);
++}
++
+ typedef struct _pco_copy {
+    pco_ref src;
+    pco_ref dest;
+@@ -515,7 +625,7 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+    /* Overrides for vector coalescing. */
+    struct hash_table_u64 *overrides = _mesa_hash_table_u64_create(ra_regs);
+    pco_foreach_instr_in_func_rev (instr, func) {
+-      if (instr->op != PCO_OP_VEC)
++      if (instr->op != PCO_OP_VEC || ctx->no_coalesce)
+          continue;
+ 
+       /* Can't override vec ssa sources if they're referenced more than once. */
+@@ -564,7 +674,7 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+ 
+    /* Overrides for vector component uses. */
+    pco_foreach_instr_in_func (instr, func) {
+-      if (instr->op != PCO_OP_COMP)
++      if (instr->op != PCO_OP_COMP || ctx->no_coalesce)
+          continue;
+ 
+       pco_ref dest = instr->dest[0];
+@@ -735,7 +845,7 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+ 
+    /* Extend lifetimes of non-overriden vecs that have comp instructions. */
+    pco_foreach_instr_in_func (instr, func) {
+-      if (instr->op != PCO_OP_COMP)
++      if (instr->op != PCO_OP_COMP || ctx->no_coalesce)
+          continue;
+ 
+       pco_ref dest = instr->dest[0];
+@@ -877,6 +987,16 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+          ra_set_node_spill_cost(ra_graph, u, (float)uses[u]);
+ 
+       unsigned spill_index = ra_get_best_spill_node(ra_graph);
++      if (spill_index == ~0 && !ctx->no_coalesce) {
++         /* What is left are vectors, which live for as long as any of their
++          * components, and can't be spilled.
++          */
++         ctx->no_coalesce = true;
++         ralloc_free(ra_regs);
++         split_vecs(func);
++         return false;
++      }
++
+       if (spill_index == ~0) {
+          fprintf(stderr, "FATAL: Failed to get best spill node.\n");
+          abort();
+@@ -1042,6 +1162,27 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+          continue;
+       } else if (instr->op == PCO_OP_COMP) {
+          if (pco_ref_is_ssa(instr->dest[0])) {
++            if (ctx->no_coalesce) {
++               assert(!ctx->allocable_vtxins);
++
++               pco_builder b =
++                  pco_builder_create(func, pco_cursor_before_instr(instr));
++               const unsigned dest_temp =
++                  ra_get_node_reg(ra_graph, instr->dest[0].val) +
++                  ctx->temp_alloc_offset;
++               const unsigned src_temp =
++                  ra_get_node_reg(ra_graph, instr->src[0].val) +
++                  pco_ref_get_imm(instr->src[1]) + ctx->temp_alloc_offset;
++
++               if (dest_temp != src_temp) {
++                  pco_mbyp(&b,
++                           pco_ref_hwreg(dest_temp, PCO_REG_CLASS_TEMP),
++                           pco_ref_hwreg(src_temp, PCO_REG_CLASS_TEMP));
++               }
++
++               temps = MAX2(temps, dest_temp + 1);
++            }
++
+             pco_instr_delete(instr);
+             continue;
+          }
+@@ -1208,6 +1349,8 @@ bool pco_ra(pco_shader *shader)
+          alloc_max |= true;
+    }
+ 
++   ctx.no_coalesce = PCO_DEBUG(RA_NO_COALESCE);
++
+    bool progress = false;
+ 
+    /* Perform register allocation for the preamble function, if present. */
+-- 
+2.56.1
+

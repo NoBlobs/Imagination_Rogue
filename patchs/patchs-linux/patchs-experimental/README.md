@@ -34,8 +34,8 @@ them, reload the module.
 
 If the tests show that preemption of geometry and fragment (`ctx_switch=0x6`) is the right behaviour
 for all cores (or for those that support it), the patch for upstream would turn it on **by default**
-in the driver, without a parameter. The HCS deadline should only be proposed once the problem with the
-geometry store (Q44 in [`docs/questions.md`](../../../docs/questions.md)) is solved.
+in the driver, without a parameter. The HCS deadline should not be proposed: the firmware ignores it
+(Q44 in [`docs/questions.md`](../../../docs/questions.md)).
 
 ## Before using them
 

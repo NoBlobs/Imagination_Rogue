@@ -29,5 +29,4 @@ from the comments in ``src/``, is in :doc:`/firmware-source/index`.
    boot-and-runtime
    scheduler-and-kicks
    power-hwr-and-stats
-   test-harness
    status-and-experiments

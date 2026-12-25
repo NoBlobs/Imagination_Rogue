@@ -11,8 +11,9 @@ Order:
   4. patchs-enable-k3-bxm_4_64  (only 04, 05 and 07: powervr BXM-4-64, K3 GPU and UFS DT)
   5. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
   6. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
-  7. patchs-bug-fix             (powervr driver fixes)
+  7. patchs-bug-fix             (powervr driver fixes, 01 to 07)
   8. patchs-vk1.4               (UAPI needed by Vulkan 1.4, UAPI 1.2.0)
+  9. patchs-bug-fix             (08 and 09, which come after 8: 08 also fixes its code)
 
 The kernel is changed only through patches in these folders, never by hand in
 the tree. Every run recreates the branch from the original base (v7.4)
@@ -68,8 +69,13 @@ GROUPS = [
                                    "07-k3-ufs-dts"]),
     ("patchs-community-pvr", None),
     ("patchs-experimental", None),
-    ("patchs-bug-fix", None),
+    ("patchs-bug-fix", ["01-job-cmd-double-free", "02-sync-null-syncobj",
+                        "03-runtime-idle-after-irq", "04-hwrt-layer-limit",
+                        "05-stop-gpu-before-free",
+                        "06-power-between-geometry-and-fragment",
+                        "07-mmu-flush-race"]),
     ("patchs-vk1.4", None),
+    ("patchs-bug-fix", ["08-unbind-while-in-use", "09-hard-reset-of-a-hung-gpu"]),
 ]
 
 

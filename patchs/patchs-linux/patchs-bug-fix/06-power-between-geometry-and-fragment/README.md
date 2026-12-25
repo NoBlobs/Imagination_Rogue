@@ -2,8 +2,10 @@
 
 **Files:** `pvr_hwrt.c`, `pvr_hwrt.h`, `pvr_queue.c`
 
-Unlike the other folders, this is a **workaround for the free firmware**, not a proven bug of the
-driver: whether the firmware can keep the state of a geometry across a power-off is asked in Q47.
+Unlike the other folders, this is a **workaround for the free firmware**, not a bug of the driver. The firmware
+now keeps the state of a geometry across a power-off, and on the K1 it does not need this patch any more
+([E075](../../../../docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md)). The patch stays for older firmware,
+and until the same is tested on the K3.
 
 ## The problem
 
@@ -34,14 +36,14 @@ The HWRT data holds one power reference of its own:
 
 ## Verification
 
-- It compiles in a 7.4 tree (riscv64, GCC 14). **Not run on a board yet.**
+- On the K1, 2026-12-25: `geom-hold` and `rec-gap` pass, and the GPU stays on in all of the pauses. **Not run on the K3.**
 - It applies on v7.4 after 04 and 05, and the patches of `../../patchs-vk1.4` that change
   `pvr_queue.c` apply after it.
 - The new functions and `pvr_queue_run_job()` were compiled with stubs and run through the cases of
   the table, a failed `pvr_power_get()` and four threads on one HWRT data: the count of references
   always returns to zero.
 
-To test on a board, with `testGpuFwLinuxPvr`:
+The tests, in `testGpuFwLinuxPvr`:
 
 - `geom-hold`: the reference is taken by a geometry alone, and dropped by the fragment, by destroying
   the dataset and by closing the fd;

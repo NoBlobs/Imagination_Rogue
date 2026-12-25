@@ -1,0 +1,113 @@
+From 310c1b78378575b408d46e19ceb5a76603884163 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 10:31:28 -0300
+Subject: [PATCH] pco: Limit the temps of fragment shaders by the number of
+ samples
+
+A fragment task allocates the temps of all of the samples at once. If they
+don't fit in the part of the unified store that it can use, the hardware
+never starts the task and the GPU hangs. The limit was 248 for any number
+of samples.
+
+On a BXE-2-32, 2 x 192 and 4 x 96 temps run, 2 x 196 and 4 x 100 hang, and
+so did shaders that need 110 temps with 4 samples. Limit the total to 384.
+What doesn't fit is spilled. If the number of samples isn't known when the
+shader is compiled, use the most that the GPU supports.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ .../include/hwdef/rogue_hw_utils.h            | 25 +++++++++++++++++++
+ src/imagination/pco/pco_data.h                |  2 +-
+ src/imagination/pco/pco_ra.c                  |  9 +++++++
+ src/imagination/vulkan/pvr_arch_pipeline.c    |  6 +++++
+ 4 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/include/hwdef/rogue_hw_utils.h b/src/imagination/include/hwdef/rogue_hw_utils.h
+index a859059e9b6..d132e2bee23 100644
+--- a/src/imagination/include/hwdef/rogue_hw_utils.h
++++ b/src/imagination/include/hwdef/rogue_hw_utils.h
+@@ -436,6 +436,31 @@ static inline uint32_t rogue_get_temps(const struct pvr_device_info *dev_info)
+    return MIN2(temps, 248U);
+ }
+ 
++/* A fragment task allocates the temps of all of the samples at once. If they
++ * don't fit in the part of the unified store that it can use, the task never
++ * starts, and the GPU hangs. Zero means that the number of samples isn't known.
++ *
++ * Measured on a BXE-2-32 (depth of 128): 2 x 192 and 4 x 96 temps run, 2 x 196
++ * and 4 x 100 hang. A larger store isn't used until it's measured too.
++ */
++static inline uint32_t
++rogue_get_fragment_temps(const struct pvr_device_info *dev_info,
++                         uint32_t samples)
++{
++   const uint32_t unified_store_depth =
++      PVR_GET_FEATURE_VALUE(dev_info, unified_store_depth, 0U);
++   assert(unified_store_depth);
++
++   if (!samples)
++      samples = PVR_GET_FEATURE_VALUE(dev_info, max_multisample, 4U);
++
++   uint32_t temps = rogue_get_temps(dev_info);
++   if (samples > 1U)
++      temps = MIN2(temps, MIN2(unified_store_depth, 128U) * 3U / samples);
++
++   return temps & ~(ROGUE_PDS_US_TEMP_ALLOCATION_GRANULARITY - 1);
++}
++
+ static inline uint32_t
+ rogue_max_wg_temps(const struct pvr_device_info *dev_info,
+                    unsigned temps,
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 1722e133cad..97c5071fa3c 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -103,7 +103,7 @@ typedef struct _pco_fs_data {
+    pco_range blend_consts;
+    uint8_t blend_consts_needed;
+ 
+-   uint16_t rasterization_samples;
++   uint16_t rasterization_samples; /** Zero if it isn't known. */
+ 
+    pco_range tile_buffers;
+ 
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index 8fc77199d3e..c0955e10853 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -1230,6 +1230,15 @@ bool pco_ra(pco_shader *shader)
+       assert(!preamble->vtxins);
+    }
+ 
++   /* The preamble doesn't run for each sample. */
++   if (shader->stage == MESA_SHADER_FRAGMENT && !shader->is_internal) {
++      max_temps =
++         rogue_get_fragment_temps(shader->ctx->dev_info,
++                                  shader->data.fs.rasterization_samples);
++      if (max_temps <= opt_temps)
++         alloc_max = true;
++   }
++
+    /* Perform register allocation for each function. */
+    pco_foreach_func_in_shader (func, shader) {
+       /* Skip preamble, has its own temps. */
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 9cbf4136a8d..d1952a80f32 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2154,6 +2154,12 @@ pvr_preprocess_shader_data(pco_data *data,
+       if (state->ms)
+          data->fs.uses.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
+ 
++      /* This limits the temps, see rogue_get_fragment_temps(). */
++      data->fs.rasterization_samples = 0;
++      if (state->ms &&
++          !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES))
++         data->fs.rasterization_samples = state->ms->rasterization_samples;
++
+       if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
+           (state->cb && state->cb->color_write_enables !=
+                            BITFIELD_MASK(MESA_VK_MAX_COLOR_ATTACHMENTS))) {
+-- 
+2.56.1
+

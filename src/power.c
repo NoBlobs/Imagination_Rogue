@@ -155,6 +155,7 @@ void pow_handle(const struct kccb_cmd *cmd)
 	case POW_OFF_REQ:
 		pow_flags |= PF_OFF_PENDING | (arg ? PF_FORCED_REQ : 0);
 		TRACE(SFID_POW_59, arg, pow_flags);
+		pm_power_off_save();    /* while the units still have power (Q47) */
 		bvnc_pow_off();         /* per BVNC: units down, SLC drained (seq.c) */
 		gpu_teardown();
 		stats_set_state(GPU_UTIL_STATE_IDLE);

@@ -29,14 +29,16 @@
 /** PM trigger of the first geometry kick (no public name, E043). */
 #define CR_TA_CACHE_INIT_FIRST  0x0258
 
-/** ``CR_SOFT_RESET`` low word, first stage of the HWR reset: every GPU unit except the MIPS and MTS wrapper. */
-#define SOFT_RESET_HWR_LO       0x13FFFC1Du
-/** ``CR_SOFT_RESET`` high word, first stage. */
-#define SOFT_RESET_HWR_HI       0xFFEFFE00u
-/** Low-word bits added in the second stage. */
-#define SOFT_RESET_HWR_LO2      0x10610000u
-/** High-word bits added in the second stage. */
-#define SOFT_RESET_HWR_HI2      0x00080004u
+/** ``CR_SOFT_RESET`` low word, asserted: every GPU unit except the MIPS and MTS wrapper. */
+#define SOFT_RESET_HWR_LO       0xF3FFFC1Du
+/** ``CR_SOFT_RESET`` high word, asserted. */
+#define SOFT_RESET_HWR_HI       0xFFEFFFF8u
+/** High-word bit added in the second stage (bit 34). */
+#define SOFT_RESET_HWR_HI2      0x00000004u
+/** First write of the release, low word; then 0. */
+#define SOFT_RESET_RELEASE_LO   0x13FFFC1Du
+/** First write of the release, high word; then 0. */
+#define SOFT_RESET_RELEASE_HI   0xFFEFFE00u
 
 /*
  * Per-job cache flush on completion, before the command is retired
@@ -186,7 +188,8 @@ bool bvnc_hwr_reset(void)
 	if (!cr_poll32(CR_BIF_PENDING_A, 0xFF, 0, 10000) ||
 	    !cr_poll32(CR_BIF_PENDING_B, 0xFFFF, 0, 10000))
 		TRACE(SFID_DBG_2, 0xE0431340u);
-	cr_write32(CR_BIF_CTRL_INVAL, 0x1C);
+	if (!mmu_inval_seq(0xC, true))
+		TRACE(SFID_DBG_2, 0xE0431348u);
 	write_barrier();
 	if (!cr_poll32(CR_SLC_IDLE_A, 0x20, 0x20, 10000) ||
 	    !cr_poll32(CR_SLC_IDLE_B, 0xFF, 0xFF, 10000))
@@ -198,11 +201,15 @@ bool bvnc_hwr_reset(void)
 	/* 4. two-stage soft reset of the GPU units (not the MIPS / MTS wrapper) */
 	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
 	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI);
+	(void)cr_read32(CR_SOFT_RESET);
+	(void)cr_read32(CR_SOFT_RESET + 4);
 	write_barrier();
-	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO | SOFT_RESET_HWR_LO2);
+	bcast_write32(CR_SOFT_RESET, SOFT_RESET_HWR_LO);
 	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_HWR_HI | SOFT_RESET_HWR_HI2);
 	(void)cr_read32(CR_SOFT_RESET);
-	udelay(10);
+	bcast_write32(CR_SOFT_RESET, SOFT_RESET_RELEASE_LO);
+	bcast_write32(CR_SOFT_RESET + 4, SOFT_RESET_RELEASE_HI);
+	(void)cr_read32(CR_SOFT_RESET);
 	bcast_write32(CR_SOFT_RESET, 0);
 	bcast_write32(CR_SOFT_RESET + 4, 0);
 	(void)cr_read32(CR_SOFT_RESET);
@@ -224,24 +231,22 @@ void bvnc_reg_cfg_apply(void)
 }
 
 /**
- * ``MMUCACHE`` (E015): flush and invalidate the SLC first, so that the MMU
- * does not walk stale lines, then the MMU caches, then the PM TLB.
+ * ``MMUCACHE`` (``kernel-ccb.md`` Q48): :c:func:`mmu_inval_seq` and a write
+ * barrier. The running jobs are not waited for.
  *
  * Args:
  *     bif_bits: ``CR_BIF_CTRL_INVAL`` bits.
  *     pm_tlb: Also invalidate the PM TLB.
  *
  * Returns:
- *     ``true``: failed polls are only traced.
+ *     ``false`` when a poll timed out.
  */
 bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
 {
-	if (bif_bits || pm_tlb)
-		slc_flush_inval();
-	bif_inval(bif_bits);
-	if (pm_tlb)
-		cr_write32(CR_PM_TLB_INVAL, 1);
-	return true;
+	bool ok = mmu_inval_seq(bif_bits, pm_tlb);
+
+	write_barrier();
+	return ok;
 }
 
 /**
@@ -276,6 +281,7 @@ void bvnc_gp_events(uint32_t ev)
 void bvnc_pow_off(void)
 {
 	slc_flush_inval();
+	bif_inval(4);
 }
 
 /**

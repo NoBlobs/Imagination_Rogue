@@ -32,8 +32,37 @@ points at a different place:
      - The Khronos Vulkan conformance suite, run the way Mesa's CI runs it
 
 All of them run on the board with the clean-room firmware only. The host stack
-is the kernel built from ``patchs/linux/`` and Mesa built from
-``patchs/mesa/`` (see :doc:`/firmware/build-and-toolchain`).
+is the kernel with the patches of ``patchs/patchs-linux/`` and Mesa with the ones
+of ``patchs/patchs-mesa/`` (:doc:`/linux-driver/index`, :doc:`/mesa-driver/index`).
+
+State on 2026-12-25
+===================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 37 37
+
+   * - Suite
+     - BXE-2-32 (K1)
+     - BXM-4-64 (K3)
+   * - testGpuFwVulkan
+     - 88 of 88 pass, 62 of them in ``all``
+     - 61 of 61 pass, with version 0.4 and an older firmware
+   * - testGpuFwLinuxPvr
+     - 112 of 113 pass; ``sys-suspend`` cannot run on this board
+     - Not run with the newest version
+   * - IGT GPU Tools
+     - Not run
+     - Not run
+   * - Vulkan CTS
+     - A sample of 10046 cases: 9 do not pass
+     - Not run
+
+The BXM-4-64 has not run the firmware, the kernel and the Mesa patches of this day yet
+(:doc:`/firmware/status-and-experiments`).
+
+Mesa has more tests of its own, for the features that the patches add: see
+:doc:`/mesa-driver/build-and-debug`.
 
 .. toctree::
    :maxdepth: 1

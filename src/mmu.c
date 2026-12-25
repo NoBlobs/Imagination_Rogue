@@ -52,6 +52,42 @@ void bif_inval(uint32_t bits)
 		TRACE(SFID_DBG_2, 0xE0630001u);
 }
 
+/**
+ * Invalidate the MMU caches of the GPU, in the order of the specification
+ * (``data-masters.md`` Q51, ``kernel-ccb.md`` Q48): the MMU's lines of the
+ * SLC, the BIF caches, then the PM TLB. Every write is a broadcast and every
+ * step is polled. The running tasks are not waited for.
+ *
+ * Args:
+ *     bits: ``CR_BIF_CTRL_INVAL`` bits (PT 0x1, PD 0x2, PC 0x4, TLB 0x8).
+ *     pm_tlb: Also invalidate the PM TLB.
+ *
+ * Returns:
+ *     ``false`` when a poll timed out (traced as ``0xE074xxxx``).
+ */
+bool mmu_inval_seq(uint32_t bits, bool pm_tlb)
+{
+	uint32_t failed = 0;
+
+	bits &= 0xFu;
+	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, 0x10);
+	if (!cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000))
+		failed |= 1;
+	if (bits) {
+		bcast_write32(CR_BIF_CTRL_INVAL, bits);
+		if (!cr_poll32(CR_BIF_CTRL_INVAL, bits, 0, 10000))
+			failed |= 2;
+	}
+	if (pm_tlb) {
+		bcast_write32(CR_PM_TLB_INVAL, 1);
+		if (!cr_poll32(CR_PM_TLB_INVAL, 1, 0, 10000))
+			failed |= 4;
+	}
+	if (failed)
+		TRACE(SFID_DBG_2, 0xE0740000u | failed);
+	return !failed;
+}
+
 #if BVNC_MMU_INVAL_WAIT_US > 0
 /** How often the wait looks for completed tasks, in microseconds. */
 #define DRAIN_STEP_US      20u

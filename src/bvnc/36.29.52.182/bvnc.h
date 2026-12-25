@@ -142,6 +142,15 @@
 #define BVNC_UNIT_ZERO_COUNT     16
 
 /**
+ * Detect a lockup from the lack of progress (hardware-recovery.md
+ * "Progress check", Q45).
+ * ``EXP="-DBVNC_PROGRESS_CHECK=<0 or 1>"`` overrides it.
+ */
+#ifndef BVNC_PROGRESS_CHECK
+#define BVNC_PROGRESS_CHECK             1
+#endif
+
+/**
  * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
  * invalidates the MMU caches, in microseconds (0: does not wait).
  * This GPU never showed the fault that needs it (E004 of the BXM-4-64).

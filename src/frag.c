@@ -71,8 +71,7 @@
 #define CR_ISP_AA                0x0F30
 #define CR_ISP_CTL               0x0F38
 #define CR_ISP_TILES_IN_FLIGHT   0x0FD8
-#define CR_ISP_MSCTL             0x0FA0
-#define CR_ISP_MSCTL_FLIPPED     0x0FA8
+#define CR_ISP_MSCTL             0x0FA8   /* msctl or flipped msctl */
 #define CR_ISP_ZLSCTL            0x0F48
 #define CR_ISP_ZLOAD_BASE        0x0F50
 #define CR_ISP_ZSTORE_BASE       0x0F58
@@ -102,6 +101,7 @@
 #define ISP_CTL_BIT17            (1u << 17)
 
 /* rogue_fwif_cmd_frag flags (public ROGUE_FRAG_FLAGS_*, and Q30 answer) */
+#define FRAG_FLAGS_FLIP          0x1u     /* FLIP_SAMPLE_POSITIONS */
 #define FRAG_FLAGS_DEPTH         0x80u
 #define FRAG_FLAGS_STENCIL       0x100u
 #define FRAG_FLAGS_8000          0x8000u
@@ -579,6 +579,8 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	/* A. preconditions */
 	bcast_write32(CR_FRAG_CTRL_COMMON, 1);          /* single core */
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_FRAG);
+	if (!slot)
+		return false;
 	bif_set_index(DM_FRAG, slot);
 	if (partial)
 		frag_pm_load_pr(hwrt_fw, hwrt);
@@ -618,8 +620,9 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	bcast_write64(CR_ISP_SCISSOR_BASE, rd64(r, FR_ISP_SCISSOR_BASE));
 	bcast_write64(CR_ISP_DBIAS_BASE, rd64(r, FR_ISP_DBIAS_BASE));
 	bcast_write32(CR_ISP_AA, rd32(r, FR_ISP_AA));
-	bcast_write64(CR_ISP_MSCTL, rd64(common, COMMON_MSCTL));
-	bcast_write64(CR_ISP_MSCTL_FLIPPED, rd64(common, COMMON_MSCTL_FLIPPED));
+	/* one register for 2 samples or more; 0x0FA0 (one sample) is a unit default (Q52) */
+	bcast_write64(CR_ISP_MSCTL, rd32(r, FR_ISP_AA) && (rd32(cmd, FRAG_FLAGS) & FRAG_FLAGS_FLIP) ?
+		      rd64(common, COMMON_MSCTL_FLIPPED) : rd64(common, COMMON_MSCTL));
 	bcast_write64(CR_ISP_ZLOAD_BASE, rd64(r, FR_ISP_ZLOAD_STORE_BASE));
 	bcast_write64(CR_ISP_ZSTORE_BASE, rd64(r, FR_ISP_ZLOAD_STORE_BASE));
 	bcast_write64(CR_ISP_STENCIL_LOAD_BASE, rd64(r, FR_ISP_STENCIL_BASE));

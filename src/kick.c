@@ -26,17 +26,20 @@
 
 
 
+/**
+ * Set by :c:func:`kick_task` when the command must stay queued: neither run
+ * nor retired.
+ */
+bool kick_defer;
+
 /* ------------------------------------------------------------ BIF */
 /** Number of BIF page-catalogue slots; slot 0 belongs to the firmware. */
 #define BIF_SLOTS 8
 /** Page catalogue bound to each slot; all ones when the slot is free. */
 static uint64_t bif_pc[BIF_SLOTS];
-/** When each slot was last activated, as a count of activations. */
-static uint32_t bif_used[BIF_SLOTS];
+/** When each slot was last released, as a count of releases; 0: never used. */
+static uint32_t bif_released[BIF_SLOTS];
 static uint32_t bif_clock;
-/** The slot that each data master selects in ``CR_BIF_CAT_BASE_INDEX``. */
-static uint32_t bif_sel[DM_MAX];
-
 /**
  * Check whether a running task uses a BIF slot.
  *
@@ -55,53 +58,59 @@ static bool bif_slot_in_use(uint32_t slot)
 }
 
 /**
- * Choose the slot for a new page catalogue: the least recently used one
- * (``data-masters.md`` section 3) that no running task uses.
- *
- * A slot that a data master still selects is only taken when there is no
- * other: on the BXM-4-64 the job that hung was the first one in the slot that
- * the job before it had just used (E006 of that GPU).
+ * Choose the slot for a new page catalogue: of the slots that no running
+ * task uses, the one released longest ago (``data-masters.md`` Q51). A slot
+ * just released is the last candidate.
  *
  * Returns:
- *     The slot, 1 to 7 (1 if every slot is busy).
+ *     The slot, 1 to 7, or 0 when every slot is in use.
  */
 static uint32_t bif_victim(void)
 {
 	uint32_t best = 0, age = 0;
-	bool best_sel = true;
 
 	for (uint32_t s = 1; s < BIF_SLOTS; s++) {
-		uint32_t a = bif_clock - bif_used[s];
-		bool sel = false;
+		uint32_t a = bif_released[s] ? bif_clock - bif_released[s] : ~0u;
 
-		if (bif_slot_in_use(s))
-			continue;
-		for (uint32_t d = 0; d < DM_MAX; d++)
-			sel |= bif_sel[d] == s;
-		if (!best || (best_sel && !sel) || (best_sel == sel && a > age)) {
+		if (!bif_slot_in_use(s) && (!best || a > age)) {
 			best = s;
 			age = a;
-			best_sel = sel;
 		}
 	}
-	return best ? best : 1;
+	return best;
 }
 
 /**
- * Bind a memory context to a BIF catalogue slot.
+ * Record that a task no longer uses its slot. Called when a data master's
+ * task is finished, stored or discarded; no register is written.
  *
- * A page catalogue already bound keeps its slot. Otherwise
- * :c:func:`bif_victim` chooses one; the SLC is
- * flushed (page tables may sit stale in it, E015), ``CR_BIF_CAT_BASEn`` is
- * written and the MMU caches are invalidated. The slot is recorded in the
- * memory context's ``page_cat_base_reg_set``.
+ * Args:
+ *     slot: The slot.
+ */
+void bif_release(uint32_t slot)
+{
+	if (slot && slot < BIF_SLOTS && !bif_slot_in_use(slot))
+		bif_released[slot] = ++bif_clock;
+}
+
+/**
+ * Bind a memory context to a BIF catalogue slot (``data-masters.md``
+ * "Changing the owner of a slot", Q51).
+ *
+ * A slot keeps its owner only when the register really holds the page
+ * catalogue: it is read back, not taken from ``bif_pc[]``. Otherwise
+ * :c:func:`bif_victim` chooses a slot, the page-catalogue cache, the MMU TLB
+ * and the PM TLB are invalidated, and only then the new base is written. The
+ * running data masters are not waited for.
  *
  * Args:
  *     memctx_addr: Firmware address of the ``fwmemcontext``.
  *     dm: The data master that will use it (only traced).
  *
  * Returns:
- *     The slot, 1 to 7.
+ *     The slot, 1 to 7; 0 when every slot is in use or an invalidation
+ *     failed. The job must then not be kicked: :c:var:`kick_defer` is set
+ *     and it is tried again later.
  */
 uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
 {
@@ -111,20 +120,27 @@ uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
 	bool newpc = false;
 
 	for (uint32_t s = 1; s < BIF_SLOTS; s++) {
-		if (bif_pc[s] == pc) {
+		if (bif_pc[s] == pc &&
+		    (cr_read64(CR_BIF_CAT_BASE0 + 8 * s) & 0xFFFFFFF000ull) == pc) {
 			slot = s;
 			break;
 		}
 	}
 	if (!slot) {
 		slot = bif_victim();
+		if (!slot || !mmu_inval_seq(0xC, true)) {
+			TRACE(SFID_DBG_2, 0xE0740200u | slot);
+			kick_defer = true;
+			return 0;
+		}
+		/* a stale record of the same catalogue in another slot */
+		for (uint32_t s = 1; s < BIF_SLOTS; s++)
+			if (bif_pc[s] == pc)
+				bif_pc[s] = ~0ull;
 		bif_pc[slot] = pc;
-		slc_flush_inval();      /* page tables may sit stale in the SLC (E015) */
 		bvnc_bif_cat_base(slot, pc);
-		bif_inval(0xF);         /* and wait: the kick must not use stale entries (E063) */
 		newpc = true;
 	}
-	bif_used[slot] = ++bif_clock;
 	if (mc)
 		mc->page_cat_base_reg_set = slot;
 
@@ -155,7 +171,6 @@ void bif_set_index(uint32_t dm, uint32_t slot)
 	case DM_TDM:  shift = 19; break;
 	default: return;
 	}
-	bif_sel[dm] = slot;
 	bvnc_bif_cat_index(dm, shift, slot);
 }
 
@@ -185,21 +200,14 @@ void bif_rebuild(void)
 	bif_inval(0xF);
 }
 
-/**
- * Set by :c:func:`kick_task` when the command must stay queued: neither run
- * nor retired.
- */
-bool kick_defer;
 
 /** Forget every BIF slot binding (at boot and at power-off). */
 void kick_init(void)
 {
 	for (uint32_t s = 0; s < BIF_SLOTS; s++) {
 		bif_pc[s] = ~0ull;
-		bif_used[s] = 0;
+		bif_released[s] = 0;
 	}
-	for (uint32_t d = 0; d < DM_MAX; d++)
-		bif_sel[d] = 0;
 	bif_clock = 0;
 }
 
@@ -242,6 +250,7 @@ void dm_start(uint32_t dm, fwaddr_t ctxaddr, uint32_t cmd_off, uint32_t evmask,
 	s->kick_time = gpu_timer();
 	s->bif_slot = slot;
 	s->hwrt = 0;            /* set by the geometry / fragment kick after this call */
+	hwr_progress_arm(dm);
 	cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) | (1u << dm));
 }
 
@@ -389,6 +398,8 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	bvnc_cdm_multicore_ctrl(cmd);
 
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_CDM);
+	if (!slot)
+		return false;
 	bif_set_index(DM_CDM, slot);
 
 	bcast_write64(CR_CDM_CTRL_STREAM_BASE, cmd->regs.cdm_ctrl_stream_base);
@@ -423,7 +434,7 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		TRACE(SFID_CSW_2, ctxaddr, (uint32_t)(buf >> 32), (uint32_t)buf);
 		cr_write64(CR_CDM_RESUME_STATE, buf);
 		cr_write32(CR_CDM_RESUME_PDS1, cmd->regs.cdm_resume_pds1);
-		cr_write32(CR_BIF_CTRL_INVAL, 0x1C);
+		mmu_inval_seq(0xC, true);       /* Q44: not 0x1C */
 	}
 
 	cr_write32(CR_EVENT_CLEAR, EV_COMPUTE_FINISHED);
@@ -464,8 +475,7 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 #define CR_ISP_AA               0x0F30  /* cmd+0x58 */
 #define CR_ISP_TILES_IN_FLIGHT  0x0FD8
 #define CR_TQ_0388              0x0388  /* no public name, role unknown; 0 per spec */
-#define CR_ISP_MSCTL            0x0FA0  /* sample positions, 4 bits each for X and Y */
-#define CR_ZS_PAIR              0x0FA8
+#define CR_ISP_MSCTL            0x0FA8  /* sample positions of 2 samples or more, 4 bits each for X and Y */
 #define CR_ZS_EXTRA             0x0F48
 #define CR_EVENT_PIXEL_PDS_INFO 0x0628  /* cmd+0x5C */
 #define CR_EVENT_PIXEL_PDS_CODE 0x0618  /* cmd+0x60 */
@@ -514,6 +524,8 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	bcast_write32(CR_FRAG_CTRL_COMMON, EXP_FRAG_CTRL);  /* 1: single-core GPU (spec) */
 
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_FRAG);
+	if (!slot)
+		return false;
 	bif_set_index(DM_FRAG, slot);
 
 	/*
@@ -553,16 +565,10 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	bcast_write32(CR_ISP_CTL, r->isp_ctl);
 	bcast_write32(CR_ISP_AA, r->isp_aa);
 	if (r->isp_aa & 3) {
-		bcast_write32(CR_ZS_PAIR, 0x88888888);
-		bcast_write32(CR_ZS_PAIR + 4, 0x88888888);
-	} else {
-		/*
-		 * One sample, in the centre: a multisampled render of any context
-		 * leaves its positions here, and the copy would then read the
-		 * neighbouring texels (E006 of the BXM-4-64; not in the spec).
-		 */
-		bcast_write64(CR_ISP_MSCTL, 0x88);
+		bcast_write32(CR_ISP_MSCTL, 0x88888888);
+		bcast_write32(CR_ISP_MSCTL + 4, 0x88888888);
 	}
+	/* one sample: 0x0FA0 keeps its unit default, no job writes it (Q52) */
 	bcast_write32(CR_ZS_EXTRA, 0);
 	bcast_write32(CR_ZS_EXTRA + 4, 0);
 	bcast_write32(CR_EVENT_PIXEL_PDS_INFO, r->event_pixel_pds_info);

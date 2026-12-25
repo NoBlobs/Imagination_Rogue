@@ -664,6 +664,8 @@ static_assert(offsetof(struct gpu_util_fwcb, last_word) == 0x2808);
 static_assert(offsetof(struct gpu_util_fwcb, stats_counters) == 0x2810);
 
 /* rogue_hwrinfo (136 bytes) with the rogue_bifinfo member of the union */
+/** HWR log type: a lockup that nothing else explains. */
+#define HWRTYPE_UNKNOWNFAILURE  0u
 /** HWR log type: a data master overran its deadline. */
 #define HWRTYPE_OVERRUN         1u
 /** HWR log type: an MMU fault on BIF bank 0. */

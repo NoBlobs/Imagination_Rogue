@@ -1,0 +1,55 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+// Only arithmetic with 16-bit floats, in the shapes that the compiler puts in pairs. Precise: each
+// operation is rounded.
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 32) in;
+layout(std430, set = 0, binding = 0) writeonly buffer O { f16vec4 o[]; };
+layout(std430, set = 0, binding = 1) readonly buffer I { f16vec4 i[]; };
+#define H(x) float16_t(x)
+void main() {
+  uint k = gl_GlobalInvocationID.x, w = k * 16;
+  f16vec4 a = i[k * 2], b = i[k * 2 + 1];
+  precise f16vec4 r[16];
+  r[0] = a + b;
+  r[1] = a * b;
+  r[2] = a * b + a.wzyx * b.yxwz;
+  r[3] = a - b * H(0.3125);
+  r[4] = clamp(a * b, H(0), H(1));
+  r[5] = min(-a, abs(b));
+  r[6] = max(a.zwxy, -abs(b));
+  r[7] = abs(a * b - a) + b;
+  precise f16vec4 c = a, d = b;
+  for (uint j = 0; j < 3 + k % 4; j++) {  // the values change places
+    precise f16vec4 t = c;
+    c = d * H(0.5) - t * H(0.25);
+    d = t + b;
+  }
+  r[8] = c;
+  r[9] = d;
+  precise f16vec4 e;
+  if (a.x < b.x)
+    e = a + H(1);
+  else
+    e = b * H(2) - a.yxzw;
+  r[10] = e;
+  precise vec4 f = vec4(a) * 0.7 + vec4(b);  // 32 bits, then 16
+  r[11] = f16vec4(f) * a;
+  r[12] = f16vec4(vec4(a + b) * 0.5);
+  precise float16_t s = a.x * a.y + b.z;  // one value at a time
+  s = s * a.z - b.w;
+  s = -s + H(3) * a.w;
+  precise float16_t u = H(0);
+  for (uint j = 0; j <= k % 3; j++) u = u * H(0.5) + s;
+  r[13] = f16vec4(s, u, s * u, max(s, u));
+  r[14] = f16vec4(min(a.x, H(1.5)), clamp(b.y, H(0), H(1)), -a.z, abs(b.w));
+  precise f16vec4 g = a;
+  for (uint j = 0; j < 4; j++) {
+    if ((k + j) % 3 == 0) g = g.yzwx + b;  // only sometimes
+    g = clamp(g * H(0.75), H(-8), H(8));
+  }
+  r[15] = g;
+  for (int j = 0; j < 16; j++) o[w + j] = r[j];
+}

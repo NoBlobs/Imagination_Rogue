@@ -222,13 +222,7 @@ void pm_load_lists(uint32_t ctx, uint64_t mlist, uint64_t vce, uint64_t te, uint
  */
 void pm_mmu_inval(void)
 {
-	bcast_write32(CR_SLC_CTRL_FLUSH_INVAL, 0x10);
-	cr_poll32(CR_SLC_STATUS0, SLC_STATUS_FLUSH_PENDING, 0, 10000);
-	bcast_write32(CR_BIF_CTRL_INVAL, 4);
-	cr_poll32(CR_BIF_CTRL_INVAL, 4, 0, 10000);
-	bcast_write32(CR_PM_TLB_INVAL, 1);
-	if (!cr_poll32(CR_PM_TLB_INVAL, 1, 0, 10000))
-		TRACE(SFID_DBG_2, 0xE0431348u);
+	mmu_inval_seq(4, true);
 }
 
 /**
@@ -298,6 +292,59 @@ void pm_slot_set(uint32_t ctx, fwaddr_t hwrt)
 	pm_slots[ctx].fl[1] = h ? hw_rd32(h, HWRT_FREELISTS + 4) : 0;
 	pm_slots[ctx].valid = hwrt != 0;
 	pm_slots[ctx].dirty = hwrt != 0;
+}
+
+/**
+ * Save what only the PM registers hold, before the units lose power
+ * (``power-management.md`` "PM state to save at power-off", Q47).
+ *
+ * After a geometry, the free lists' stack tops and page counts live only in
+ * PM context 0 until the fragment is kicked. Without this, a fragment kicked
+ * after a power-off loads stale free lists and faults at address 0 (E071).
+ *
+ * The catalogue bases go to the ``*_last_cat_base`` fields, where this
+ * firmware's loads read them, instead of the ``*_cat_base`` fields that the
+ * specification names: the first kick of the next geometry reads those, and
+ * must find the zeros of the host. When both contexts hold the newest state
+ * of a list, the one loaded last is stored last.
+ */
+void pm_power_off_save(void)
+{
+	static const struct { uint16_t asp, msp, vce, te, alist; } live[2] = {
+		[PM_CTX_GEOM] = { 0x0270, 0x02C0, CR_BIF_PM_CAT_BASE_VCE0,
+				  CR_BIF_PM_CAT_BASE_TE0, CR_BIF_PM_CAT_BASE_ALIST0 },
+		[PM_CTX_FRAG] = { 0x0280, 0x02D0, CR_BIF_PM_CAT_BASE_VCE1,
+				  CR_BIF_PM_CAT_BASE_TE1, CR_BIF_PM_CAT_BASE_ALIST1 },
+	};
+	uint32_t first = pm_slots[PM_CTX_GEOM].seq > pm_slots[PM_CTX_FRAG].seq ?
+			 PM_CTX_FRAG : PM_CTX_GEOM;
+
+	for (uint32_t i = 0; i < 2; i++) {
+		uint32_t c = first ^ i;
+		struct pm_slot *sl = &pm_slots[c];
+		void *h = fwptr(sl->hwrt);
+
+		if (!sl->valid || !sl->dirty || !h)
+			continue;
+		if (hw_rd32(h, HWRT_STATE) == RTDATA_STATE_GEOM_FINISHED &&
+		    !(hw_rd32(h, HWRT_FLAGS) & HWRT_FLAGS_BIT2))
+			pm_mmu_inval();
+		hw_wr64(h, HWRT_ALIST_SP, cr_read32(live[c].asp));
+		hw_wr32(h, HWRT_MLIST_SP, cr_read32(live[c].msp));
+		hw_wr64(h, HWRT_VCE_LAST_CAT_BASE, cr_read64(live[c].vce));
+		hw_wr64(h, HWRT_TE_LAST_CAT_BASE, cr_read64(live[c].te));
+		hw_wr64(h, HWRT_ALIST_LAST_CAT_BASE, cr_read64(live[c].alist));
+		for (uint32_t w = 0; w < 2; w++) {
+			struct pm_freelist *fl = fwptr(sl->fl[w]);
+
+			if (fl)
+				pm_store_freelist(c, w, fl);
+		}
+		TRACE(SFID_DBG_4, 0xE0740100u | c, sl->hwrt, hw_rd32(h, HWRT_STATE));
+		sl->valid = false;
+		sl->dirty = false;
+	}
+	write_barrier();
 }
 
 /** Forget what both PM contexts hold (power-off, hardware recovery). */
@@ -1281,6 +1328,10 @@ void pm_hwr_reconstruct(const fwaddr_t *hwrts, uint32_t n)
  * commands that follow it) and the context's resume flags are cleared. A
  * first geometry kick is never discarded: it moves the state on.
  *
+ * The render is lost although it was only waiting, and its fences are updated
+ * as if it had run: the host is told with a context-reset notification
+ * (innocent), or the application would get an empty image and no error (E085).
+ *
  * Args:
  *     dm: The data master of the command.
  *     ctxaddr: Firmware address of the context.
@@ -1295,12 +1346,17 @@ bool hwrt_discard(uint32_t dm, fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		  fwaddr_t hwrt_fw, uint32_t cmd_off)
 {
 	const void *h = fwptr(hwrt_fw);
+	const uint8_t *ccb = fwptr(ctx->ccb_fw_addr);
 	uint32_t st;
 
 	if (!h || (st = hw_rd32(h, HWRT_STATE)) != RTDATA_STATE_HWR)
 		return false;
 	ctx->fw_com_ctx_flags &= ~0xFFu;
 	TRACE(SFID_HWR_15, dm, 1u, hwrt_fw, st, ctxaddr, cmd_off);
+	if (ccb)
+		stats_notify_context_reset(ctxaddr, dm, CONTEXT_RESET_REASON_INNOCENT_LOCKUP,
+					   ((const struct ccb_cmd_header *)(ccb + cmd_off))->ext_job_ref,
+					   0, false, 0);
 	return true;
 }
 

@@ -15,7 +15,7 @@ runs under the unmodified mainline ``powervr`` driver. For the BXE-2-32
 K1 GPU device-tree node and the experimental BVNC table entry.
 
 These pages document the host-side role, the Linux kernel integration, the
-``.fw`` container and shared-memory ABI, the runtime protocol between
+interface with userspace (UAPI), the ``.fw`` container and shared-memory ABI, the runtime protocol between
 ``powervr.ko`` and the firmware, and the deployment and testing workflow.
 
 .. toctree::
@@ -23,6 +23,7 @@ These pages document the host-side role, the Linux kernel integration, the
 
    role
    kernel-integration
+   uapi
    fw-container-and-abi
    host-protocol
    testing-and-workflow

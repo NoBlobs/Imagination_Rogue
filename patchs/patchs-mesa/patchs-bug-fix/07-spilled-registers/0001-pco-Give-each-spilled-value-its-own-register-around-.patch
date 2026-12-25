@@ -1,0 +1,173 @@
+From f19dd46426a2118a8bbd1779071ed6c782b5b30e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 08:31:05 -0300
+Subject: [PATCH] pco: Give each spilled value its own register around an
+ instruction
+
+All of the spilled values were loaded to the same register, so an
+instruction that uses two of them got the second one twice, and so did the
+vectors that are made of more than one. The same register had the results
+before they were stored.
+
+Use a new variable for each load and each store, and allocate it as the
+others. They only live next to the instruction, and are never spilled
+again.
+
+Found on a BXE-2-32 with fragment shaders that keep 320 values.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_ra.c | 107 +++++++++++++++++++----------------
+ 1 file changed, 59 insertions(+), 48 deletions(-)
+
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index 64c111aa8cf..8fc77199d3e 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -376,30 +376,60 @@ static void setup_spill_base(pco_shader *shader,
+                pco_ref_null());
+ }
+ 
++/* Address of a spilled value. This uses the register of the data too. */
++static void
++spill_address(pco_builder *b, unsigned spill_offset, const pco_ra_ctx *ctx)
++{
++   pco_movi32(b, ctx->spill_data, pco_ref_imm32(spill_offset));
++   pco_imadd64(b,
++               ctx->spill_addr_comps[0],
++               ctx->spill_addr_comps[1],
++               ctx->spill_data,
++               pco_4,
++               ctx->spill_inst_addr_comps[0],
++               ctx->spill_inst_addr_comps[1],
++               pco_ref_null());
++}
++
++/* An instruction can use more than one spilled value, so each one gets its own
++ * variable, that only lives from the load to the instruction, or from the
++ * instruction to the store.
++ */
+ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
+ {
+    unsigned spill_offset = ctx->spilled_temps++;
+ 
+-   pco_foreach_instr_in_func (instr, func) {
++   pco_foreach_instr_in_func_safe (instr, func) {
+       pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+-      pco_foreach_instr_dest_ssa (pdest, instr) {
+-         if (pdest->val != spill_index)
++
++      pco_ref loaded = pco_ref_null();
++      pco_foreach_instr_src_ssa (psrc, instr) {
++         if (psrc->val != spill_index)
+             continue;
+ 
+-         pco_ref imm_off = pco_ref_imm32(spill_offset);
+-         pco_movi32(&b, ctx->spill_data, imm_off);
+-         pco_imadd64(&b,
+-                     ctx->spill_addr_comps[0],
+-                     ctx->spill_addr_comps[1],
+-                     ctx->spill_data,
+-                     pco_4,
+-                     ctx->spill_inst_addr_comps[0],
+-                     ctx->spill_inst_addr_comps[1],
+-                     pco_ref_null());
++         if (pco_ref_is_null(loaded)) {
++            loaded = pco_ref_new_ssa32(func);
+ 
+-         /**/
++            spill_address(&b, spill_offset, ctx);
++            pco_ld(&b,
++                   loaded,
++                   pco_ref_drc(PCO_DRC_0),
++                   pco_ref_imm8(1),
++                   ctx->spill_addr,
++                   .mcu_cache_mode_ld = PCO_MCU_CACHE_MODE_LD_NORMAL);
+ 
+-         *pdest = ctx->spill_data;
++            pco_wdf(&b, pco_ref_drc(PCO_DRC_0));
++         }
++
++         psrc->val = loaded.val;
++      }
++
++      pco_foreach_instr_dest_ssa (pdest, instr) {
++         if (pdest->val != spill_index)
++            continue;
++
++         pco_ref stored = pco_ref_new_ssa32(func);
++         pdest->val = stored.val;
+ 
+          pco_instr *next_instr = pco_next_instr(instr);
+          if (next_instr && next_instr->op == PCO_OP_WDF)
+@@ -407,6 +437,8 @@ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
+          else
+             b.cursor = pco_cursor_after_instr(instr);
+ 
++         spill_address(&b, spill_offset, ctx);
++         pco_mbyp(&b, ctx->spill_data, stored);
+          pco_st32(&b,
+                   ctx->spill_data,
+                   pco_ref_drc(PCO_DRC_0),
+@@ -419,39 +451,6 @@ static void spill(unsigned spill_index, pco_func *func, pco_ra_ctx *ctx)
+ 
+          break;
+       }
+-
+-      b.cursor = pco_cursor_before_instr(instr);
+-      bool load_done = false;
+-      pco_foreach_instr_src_ssa (pdest, instr) {
+-         if (pdest->val != spill_index)
+-            continue;
+-
+-         if (!load_done) {
+-            pco_ref imm_off = pco_ref_imm32(spill_offset);
+-            pco_movi32(&b, ctx->spill_data, imm_off);
+-            pco_imadd64(&b,
+-                        ctx->spill_addr_comps[0],
+-                        ctx->spill_addr_comps[1],
+-                        ctx->spill_data,
+-                        pco_4,
+-                        ctx->spill_inst_addr_comps[0],
+-                        ctx->spill_inst_addr_comps[1],
+-                        pco_ref_null());
+-
+-            pco_ld(&b,
+-                   ctx->spill_data,
+-                   pco_ref_drc(PCO_DRC_0),
+-                   pco_ref_imm8(1),
+-                   ctx->spill_addr,
+-                   .mcu_cache_mode_ld = PCO_MCU_CACHE_MODE_LD_NORMAL);
+-
+-            pco_wdf(&b, pco_ref_drc(PCO_DRC_0));
+-
+-            load_done = true;
+-         }
+-
+-         *pdest = ctx->spill_data;
+-      }
+    }
+ 
+    pco_index(func->parent_shader, false);
+@@ -862,6 +861,18 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+          }
+       }
+ 
++      /* To spill what was loaded or is about to be stored doesn't help; a cost of
++       * zero means that it can't be spilled.
++       */
++      pco_foreach_instr_in_func (instr, func) {
++         if (instr->op == PCO_OP_LD &&
++             pco_refs_are_equal(instr->src[2], ctx->spill_addr, false))
++            uses[instr->dest[0].val] = 0;
++         else if (instr->op == PCO_OP_MBYP && pco_ref_is_ssa(instr->src[0]) &&
++                  pco_refs_are_equal(instr->dest[0], ctx->spill_data, false))
++            uses[instr->src[0].val] = 0;
++      }
++
+       for (unsigned u = 0; u < num_ssas; ++u)
+          ra_set_node_spill_cost(ra_graph, u, (float)uses[u]);
+ 
+-- 
+2.56.1
+

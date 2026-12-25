@@ -75,6 +75,7 @@ static_assert(sizeof(struct pm_freelist) == 0x40);
 #define HWRT_FLAGS               0x0A8
 /** ``hwrtdata.flags``: a partial render ran in this frame (Q31 answer). */
 #define HWRT_FLAGS_PRIOR_PR      0x8     /* a partial render ran (Q31 answer) */
+#define HWRT_FLAGS_BIT2          0x4     /* no invalidation before the save at power-off (Q47) */
 #define HWRT_FLAGS_TA_STORED     0x400   /* the TA was stored: the next kick resumes (Q43) */
 #define HWRT_STATE               0x0AC
 #define HWRT_FREELISTS           0x0B0
@@ -195,6 +196,8 @@ bool pm_load_freelist(uint32_t ctx, uint32_t which, const struct pm_freelist *fl
 void pm_store_freelist(uint32_t ctx, uint32_t which, struct pm_freelist *fl);
 /* Catalogues and MLIST base of a context, without the stack-pointer pulses. */
 void pm_load_bases(uint32_t ctx, uint64_t mlist, uint64_t vce, uint64_t te, uint64_t alist);
+/* Save the PM registers to the host structures before a power-off (Q47). */
+void pm_power_off_save(void);
 /* PM-MMU / PM-TLB invalidation. */
 void pm_mmu_inval(void);
 /* Catalogues, MLIST base and ALIST/MLIST stack pointers of a context. */

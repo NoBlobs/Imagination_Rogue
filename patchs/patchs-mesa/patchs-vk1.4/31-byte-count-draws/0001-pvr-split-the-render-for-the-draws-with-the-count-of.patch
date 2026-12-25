@@ -1,0 +1,43 @@
+From 88a8bccc4b2f847ed9b5fcb5cd193dfb13d420b5 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 07:33:47 -0300
+Subject: [PATCH] pvr: split the render for the draws with the count of the
+ transform feedback
+
+vkCmdDrawIndirectByteCountEXT() computes the arguments in a geometry job, and
+the draw has to be in the next one. The barrier event between them ended the
+render: what was drawn before was lost, and in a secondary command buffer
+the event was executed as if it was a render, which crashed.
+
+Split the render instead, as for the other cases.
+
+Fixes dEQP-VK.draw.dynamic_rendering.partial_secondary_cmd_buff.*.
+draw_indirect_byte_count.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 366a07b65fe..9f5ec0d7ced 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -11435,9 +11435,11 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+ 
+    pvr_update_draw_state(state, &draw_state);
+ 
+-   result = pvr_cmd_buffer_insert_barrier_event(cmd_buffer,
+-                                                PVR_PIPELINE_STAGE_GEOM_BIT,
+-                                                PVR_PIPELINE_STAGE_GEOM_BIT);
++   /* The draw goes to another geometry job, which reads what this one wrote. The
++    * render is split, because the barrier event of a secondary command buffer
++    * can't be inside of the render of the primary.
++    */
++   result = pvr_cmd_buffer_split_render(cmd_buffer);
+    if (result != VK_SUCCESS)
+       return;
+ 
+-- 
+2.56.1
+

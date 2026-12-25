@@ -56,16 +56,21 @@ enum {
 	HWR_REASON_MMU_FAULT = 1,
 	/** A data master did not finish in time. */
 	HWR_REASON_LOCKUP = 2,
+	/** A data master overran its deadline, or a context store its HCS deadline. */
+	HWR_REASON_OVERRUN = 3,
 };
 void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint32_t guilty);
 uint64_t kick_bif_pc(uint32_t slot);
 void hwr_watchdog(void);
+/* Start the progress check of a data master that has just been kicked (Q45). */
+void hwr_progress_arm(uint32_t dm);
 /* Hard context switch watchdog of a context-store request. */
 void hcs_arm(uint32_t dm);
 void hcs_disarm(uint32_t dm);
 
 /* shared kick helpers (kick.c) */
 uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm);
+void bif_release(uint32_t slot);
 void bif_set_index(uint32_t dm, uint32_t slot);
 void dm_start(uint32_t dm, fwaddr_t ctxaddr, uint32_t cmd_off, uint32_t evmask,
 	      uint32_t finish_sfid, uint32_t slot);

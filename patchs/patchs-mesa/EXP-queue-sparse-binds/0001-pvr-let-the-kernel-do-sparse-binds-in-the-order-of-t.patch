@@ -1,0 +1,902 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 06:02:41 -0300
+Subject: [PATCH] pvr: let the kernel do sparse binds in the order of the queue
+
+vkQueueBindSparse() waited for its semaphores on the CPU, bound the
+memory with one ioctl for each range, and then signaled its semaphores
+from the CPU.
+
+DRM_IOCTL_PVR_VM_BIND of the kernel driver takes a list of mappings and
+the sync objects to wait for and to signal. Collect all of the binds of a
+submission and queue them with one call. The binds are not ordered with
+jobs in the kernel, so what a queue signals later also waits for the last
+ones, for vkQueueWaitIdle().
+
+Creating and freeing sparse resources still uses the ioctls that take
+effect at once. The address space is new or no longer used then, so there
+is nothing to be ordered with.
+
+The version of the driver doesn't tell if the kernel has this ioctl, so try
+it with a call that does nothing. Without it nothing changes.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ include/drm-uapi/pvr_drm.h                    | 102 +++++++++
+ src/imagination/drm-shim/pvr_noop.c           |   1 +
+ src/imagination/vulkan/pvr_arch_queue.c       | 163 ++++++++++----
+ src/imagination/vulkan/pvr_image.h            |  12 +-
+ src/imagination/vulkan/pvr_queue.h            |   3 +
+ src/imagination/vulkan/pvr_sparse.c           |  51 ++---
+ .../vulkan/winsys/powervr/pvr_drm.c           |  18 +-
+ .../vulkan/winsys/powervr/pvr_drm_bo.c        | 205 ++++++++++++++++--
+ .../vulkan/winsys/powervr/pvr_drm_bo.h        |  17 +-
+ src/imagination/vulkan/winsys/pvr_winsys.h    |  34 ++-
+ 10 files changed, 501 insertions(+), 105 deletions(-)
+
+diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
+index a37d97238d2..f7f1f5ef380 100644
+--- a/include/drm-uapi/pvr_drm.h
++++ b/include/drm-uapi/pvr_drm.h
+@@ -109,6 +109,7 @@ struct drm_pvr_obj_array {
+ #define DRM_IOCTL_PVR_DESTROY_HWRT_DATASET PVR_IOCTL(0x0c, DRM_IOW, destroy_hwrt_dataset)
+ #define DRM_IOCTL_PVR_SUBMIT_JOBS PVR_IOCTL(0x0d, DRM_IOW, submit_jobs)
+ #define DRM_IOCTL_PVR_GET_CONTEXT_STATE PVR_IOCTL(0x0e, DRM_IOWR, get_context_state)
++#define DRM_IOCTL_PVR_VM_BIND PVR_IOCTL(0x0f, DRM_IOW, vm_bind)
+ 
+ /**
+  * DOC: PowerVR IOCTL DEV_QUERY interface
+@@ -1401,6 +1402,107 @@ struct drm_pvr_ioctl_get_context_state_args {
+ 	__u64 fault_address;
+ };
+ 
++/**
++ * DOC: PowerVR IOCTL VM_BIND interface
++ *
++ * %DRM_IOCTL_PVR_VM_BIND queues a list of map and unmap operations on a VM
++ * context. They are executed in order, by the kernel, once all of the sync
++ * objects to wait for have signaled. The sync objects to signal do so when the
++ * device can use the new mappings, and no longer uses the old ones.
++ *
++ * The lists queued on one VM context are executed in the order of the calls.
++ * There is no order between them and %DRM_IOCTL_PVR_VM_MAP or
++ * %DRM_IOCTL_PVR_VM_UNMAP, which take effect at once, nor between them and the
++ * jobs, other than the one given by the sync objects.
++ *
++ * All of the arguments are checked, and all of the memory is allocated, before
++ * anything is queued: if the ioctl fails, it did nothing. If a queued operation
++ * fails nevertheless, which is not expected, the error is set on the fence and
++ * later calls for the VM context return -%EIO, because the state of its
++ * mappings is not known.
++ *
++ * Destroying the VM context cancels what has not started yet.
++ *
++ * Available since version 1.2 of the driver, but the first drivers with that
++ * version don't have it. A call without operations and sync objects succeeds if
++ * it's available, and fails with -%EINVAL if not.
++ */
++
++/** DOC: Types of &struct drm_pvr_vm_bind_op */
++/**
++ * DRM_PVR_VM_BIND_OP_TYPE_MAP - Map a buffer object. The mappings that already
++ * exist in the range are replaced.
++ */
++#define DRM_PVR_VM_BIND_OP_TYPE_MAP 0
++/**
++ * DRM_PVR_VM_BIND_OP_TYPE_UNMAP - Unmap a range. Unlike with
++ * %DRM_IOCTL_PVR_VM_UNMAP, it does not have to match a mapping: it may cover
++ * several, parts of them, or none.
++ */
++#define DRM_PVR_VM_BIND_OP_TYPE_UNMAP 1
++
++/**
++ * struct drm_pvr_vm_bind_op - One operation of %DRM_IOCTL_PVR_VM_BIND.
++ */
++struct drm_pvr_vm_bind_op {
++	/** @type: [IN] One of the ``DRM_PVR_VM_BIND_OP_TYPE_*`` values. */
++	__u32 type;
++
++	/** @flags: [IN] Flags of this operation. Currently always 0. */
++	__u32 flags;
++
++	/**
++	 * @device_addr: [IN] Device-virtual address at the start of the range.
++	 * The requirements are those of
++	 * &struct drm_pvr_ioctl_vm_map_args.device_addr.
++	 */
++	__u64 device_addr;
++
++	/**
++	 * @size: [IN] Size of the range. The requirements are those of
++	 * &struct drm_pvr_ioctl_vm_map_args.size.
++	 */
++	__u64 size;
++
++	/**
++	 * @handle: [IN] Handle of the buffer object to map. It may be closed as
++	 * soon as the ioctl returns. Must be zero for an unmap.
++	 */
++	__u32 handle;
++
++	/** @_padding_1c: Reserved. This field must be zeroed. */
++	__u32 _padding_1c;
++
++	/**
++	 * @offset: [IN] Offset into the buffer object at which the mapping
++	 * begins. Must be zero for an unmap.
++	 */
++	__u64 offset;
++};
++
++/**
++ * struct drm_pvr_ioctl_vm_bind_args - Arguments for %DRM_IOCTL_PVR_VM_BIND
++ */
++struct drm_pvr_ioctl_vm_bind_args {
++	/** @vm_context_handle: [IN] Handle of the VM context to change. */
++	__u32 vm_context_handle;
++
++	/** @flags: [IN] Currently always 0. */
++	__u32 flags;
++
++	/**
++	 * @ops: [IN] Array of &struct drm_pvr_vm_bind_op. It may be empty, in
++	 * which case only the order of the sync objects is affected.
++	 */
++	struct drm_pvr_obj_array ops;
++
++	/**
++	 * @sync_ops: [IN] Array of &struct drm_pvr_sync_op, with the sync
++	 * objects to wait for and to signal.
++	 */
++	struct drm_pvr_obj_array sync_ops;
++};
++
+ #if defined(__cplusplus)
+ }
+ #endif
+diff --git a/src/imagination/drm-shim/pvr_noop.c b/src/imagination/drm-shim/pvr_noop.c
+index 256bf775cf5..2837e67f4e0 100644
+--- a/src/imagination/drm-shim/pvr_noop.c
++++ b/src/imagination/drm-shim/pvr_noop.c
+@@ -470,6 +470,7 @@ static ioctl_fn_t driver_ioctls[] = {
+    [PVR_IOC_NR(DESTROY_HWRT_DATASET)] = pvr_ioctl_noop,
+    [PVR_IOC_NR(SUBMIT_JOBS)] = pvr_ioctl_noop,
+    [PVR_IOC_NR(GET_CONTEXT_STATE)] = pvr_ioctl_noop,
++   [PVR_IOC_NR(VM_BIND)] = pvr_ioctl_noop,
+ };
+ 
+ static unsigned count_elems(const char *str, const char *delims)
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 21a8fa6a4ed..fab63900798 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -53,7 +53,9 @@
+ #include "pvr_pipeline.h"
+ 
+ #include "util/macros.h"
++#include "util/stack_array.h"
+ #include "util/u_atomic.h"
++#include "util/u_dynarray.h"
+ #include "vk_alloc.h"
+ #include "vk_fence.h"
+ #include "vk_log.h"
+@@ -240,6 +242,9 @@ static void pvr_queue_finish(struct pvr_queue *queue)
+          vk_sync_destroy(&queue->device->vk, queue->last_job_signal_sync[i]);
+    }
+ 
++   if (queue->last_bind_signal_sync)
++      vk_sync_destroy(&queue->device->vk, queue->last_bind_signal_sync);
++
+    pvr_arch_render_ctx_destroy(queue->gfx_ctx);
+    pvr_arch_compute_ctx_destroy(queue->query_ctx);
+    pvr_arch_compute_ctx_destroy(queue->compute_ctx);
+@@ -981,7 +986,7 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
+                                           struct vk_sync_signal *signals,
+                                           uint32_t signal_count)
+ {
+-   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX];
++   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX + 1];
+    struct pvr_device *device = queue->device;
+    VkResult result;
+ 
+@@ -1008,6 +1013,15 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
+          };
+       }
+ 
++      /* vkQueueWaitIdle() also waits for the sparse binds. */
++      if (queue->last_bind_signal_sync) {
++         signal_waits[wait_count++] = (struct vk_sync_wait){
++            .sync = queue->last_bind_signal_sync,
++            .stage_mask = ~(VkPipelineStageFlags2)0,
++            .wait_value = 0,
++         };
++      }
++
+       result = device->ws->ops->null_job_submit(device->ws,
+                                                 signal_waits,
+                                                 wait_count,
+@@ -1082,72 +1096,145 @@ err_free_waits:
+    return result;
+ }
+ 
+-static VkResult pvr_bind_sparse(struct pvr_device *device,
+-                                struct pvr_winsys_vma *vma,
+-                                uint32_t bind_count,
+-                                const VkSparseMemoryBind *binds)
++static void pvr_add_sparse_binds(struct pvr_winsys_vma *vma,
++                                 uint32_t bind_count,
++                                 const VkSparseMemoryBind *binds,
++                                 struct util_dynarray *winsys_binds)
+ {
+    for (uint32_t i = 0; i < bind_count; i++) {
+       VK_FROM_HANDLE(pvr_device_memory, mem, binds[i].memory);
+-      VkResult result;
++      const struct pvr_winsys_sparse_bind bind = {
++         .vma = vma,
++         .vma_offset = binds[i].resourceOffset,
++         .bo = mem ? mem->bo : NULL,
++         .bo_offset = binds[i].memoryOffset,
++         .size = binds[i].size,
++      };
+ 
+-      result = device->ws->ops->sparse_vma_bind(vma,
+-                                                binds[i].resourceOffset,
+-                                                mem ? mem->bo : NULL,
+-                                                binds[i].memoryOffset,
+-                                                binds[i].size);
+-      if (result != VK_SUCCESS)
+-         return vk_error(device, result);
++      util_dynarray_append(winsys_binds, bind);
+    }
++}
+ 
+-   return VK_SUCCESS;
++/* The kernel binds the memory, once the semaphores have signaled. */
++static VkResult
++pvr_submit_sparse_binds(struct pvr_queue *queue,
++                        struct vk_queue_submit *submit,
++                        const struct pvr_winsys_sparse_bind *binds,
++                        uint32_t bind_count)
++{
++   struct pvr_device *device = queue->device;
++   struct vk_sync *bind_sync;
++   VkResult result;
++
++   STACK_ARRAY(struct vk_sync_signal, signals, submit->signal_count + 1);
++   if (!signals)
++      return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   result = vk_sync_create(&device->vk,
++                           &device->pdevice->ws->syncobj_type,
++                           0U,
++                           0UL,
++                           &bind_sync);
++   if (result != VK_SUCCESS)
++      goto out;
++
++   typed_memcpy(signals, submit->signals, submit->signal_count);
++   signals[submit->signal_count] = (struct vk_sync_signal){
++      .sync = bind_sync,
++      .stage_mask = ~(VkPipelineStageFlags2)0,
++      .signal_value = 0,
++   };
++
++   result = device->ws->ops->sparse_bind_submit(device->ws,
++                                                binds,
++                                                bind_count,
++                                                submit->waits,
++                                                submit->wait_count,
++                                                signals,
++                                                submit->signal_count + 1);
++   if (result != VK_SUCCESS) {
++      vk_sync_destroy(&device->vk, bind_sync);
++      goto out;
++   }
++
++   /* The binds of a device are done in order, so the last one is enough. */
++   if (queue->last_bind_signal_sync)
++      vk_sync_destroy(&device->vk, queue->last_bind_signal_sync);
++
++   queue->last_bind_signal_sync = bind_sync;
++
++out:
++   STACK_ARRAY_FINISH(signals);
++
++   return result;
+ }
+ 
+-/* The memory is bound by the CPU. Sparse binds are only ordered with other work
+- * by the semaphores and the fence, so nothing else has to be waited for.
++/* Sparse binds are only ordered with other work by the semaphores and the
++ * fence, so nothing else has to be waited for.
+  */
+ static VkResult pvr_process_sparse_binds(struct pvr_queue *queue,
+                                          struct vk_queue_submit *submit)
+ {
+    struct pvr_device *device = queue->device;
++   const struct pvr_winsys_sparse_bind *binds;
++   struct util_dynarray winsys_binds;
++   uint32_t bind_count;
+    VkResult result;
+ 
+    assert(submit->command_buffer_count == 0);
+ 
+-   result = vk_sync_wait_many(&device->vk,
+-                              submit->wait_count,
+-                              submit->waits,
+-                              VK_SYNC_WAIT_COMPLETE,
+-                              UINT64_MAX);
+-   if (result != VK_SUCCESS)
+-      return result;
++   util_dynarray_init(&winsys_binds, NULL);
+ 
+    for (uint32_t i = 0; i < submit->buffer_bind_count; i++) {
+       const VkSparseBufferMemoryBindInfo *info = &submit->buffer_binds[i];
+       VK_FROM_HANDLE(pvr_buffer, buffer, info->buffer);
+ 
+-      result =
+-         pvr_bind_sparse(device, buffer->vma, info->bindCount, info->pBinds);
+-      if (result != VK_SUCCESS)
+-         return result;
++      pvr_add_sparse_binds(buffer->vma,
++                           info->bindCount,
++                           info->pBinds,
++                           &winsys_binds);
+    }
+ 
+    for (uint32_t i = 0; i < submit->image_opaque_bind_count; i++) {
+-      result =
+-         pvr_image_bind_sparse_opaque(device, &submit->image_opaque_binds[i]);
+-      if (result != VK_SUCCESS)
+-         return result;
++      pvr_image_add_sparse_opaque_binds(&submit->image_opaque_binds[i],
++                                        &winsys_binds);
+    }
+ 
+-   for (uint32_t i = 0; i < submit->image_bind_count; i++) {
+-      result = pvr_image_bind_sparse(device, &submit->image_binds[i]);
+-      if (result != VK_SUCCESS)
+-         return result;
++   for (uint32_t i = 0; i < submit->image_bind_count; i++)
++      pvr_image_add_sparse_binds(&submit->image_binds[i], &winsys_binds);
++
++   binds = util_dynarray_begin(&winsys_binds);
++   bind_count =
++      util_dynarray_num_elements(&winsys_binds, struct pvr_winsys_sparse_bind);
++
++   if (device->ws->features.supports_queued_sparse_binds) {
++      result = pvr_submit_sparse_binds(queue, submit, binds, bind_count);
++      goto out;
++   }
++
++   /* The memory is bound by the CPU. */
++   result = vk_sync_wait_many(&device->vk,
++                              submit->wait_count,
++                              submit->waits,
++                              VK_SYNC_WAIT_COMPLETE,
++                              UINT64_MAX);
++   if (result != VK_SUCCESS)
++      goto out;
++
++   result = device->ws->ops->sparse_bind(device->ws, binds, bind_count);
++   if (result != VK_SUCCESS) {
++      result = vk_error(device, result);
++      goto out;
+    }
+ 
+-   return vk_sync_signal_many(&device->vk,
+-                              submit->signal_count,
+-                              submit->signals);
++   result = vk_sync_signal_many(&device->vk,
++                                submit->signal_count,
++                                submit->signals);
++
++out:
++   util_dynarray_fini(&winsys_binds);
++
++   return result;
+ }
+ 
+ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+diff --git a/src/imagination/vulkan/pvr_image.h b/src/imagination/vulkan/pvr_image.h
+index cc69136649c..997f2736cb8 100644
+--- a/src/imagination/vulkan/pvr_image.h
++++ b/src/imagination/vulkan/pvr_image.h
+@@ -17,6 +17,7 @@
+ #include <stdint.h>
+ 
+ #include "util/bitscan.h"
++#include "util/u_dynarray.h"
+ #include "vk_image.h"
+ 
+ #include "pvr_common.h"
+@@ -212,11 +213,12 @@ struct pvr_twiddle pvr_image_get_twiddle(const struct pvr_image *image,
+ 
+ /* Partially resident images, see pvr_sparse.c. */
+ VkDeviceSize pvr_image_get_sparse_size(const struct pvr_image *image);
+-VkResult pvr_image_bind_sparse(struct pvr_device *device,
+-                               const VkSparseImageMemoryBindInfo *info);
+-VkResult
+-pvr_image_bind_sparse_opaque(struct pvr_device *device,
+-                             const VkSparseImageOpaqueMemoryBindInfo *info);
++/* These add to a list of struct pvr_winsys_sparse_bind. */
++void pvr_image_add_sparse_binds(const VkSparseImageMemoryBindInfo *info,
++                                struct util_dynarray *binds);
++void
++pvr_image_add_sparse_opaque_binds(const VkSparseImageOpaqueMemoryBindInfo *info,
++                                  struct util_dynarray *binds);
+ 
+ void pvr_image_init(struct pvr_device *device,
+                     const VkImageCreateInfo *pCreateInfo,
+diff --git a/src/imagination/vulkan/pvr_queue.h b/src/imagination/vulkan/pvr_queue.h
+index 246d99a0b48..d01cdb4efdd 100644
+--- a/src/imagination/vulkan/pvr_queue.h
++++ b/src/imagination/vulkan/pvr_queue.h
+@@ -44,6 +44,9 @@ struct pvr_queue {
+ 
+    struct vk_sync *last_job_signal_sync[PVR_JOB_TYPE_MAX];
+    struct vk_sync *next_job_wait_sync[PVR_JOB_TYPE_MAX];
++
++   /* Signaled by the last sparse binds that were queued in the kernel. */
++   struct vk_sync *last_bind_signal_sync;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(pvr_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
+diff --git a/src/imagination/vulkan/pvr_sparse.c b/src/imagination/vulkan/pvr_sparse.c
+index b14b829c96e..d0c950029c9 100644
+--- a/src/imagination/vulkan/pvr_sparse.c
++++ b/src/imagination/vulkan/pvr_sparse.c
+@@ -28,6 +28,7 @@
+ #include "pvr_macros.h"
+ #include "pvr_physical_device.h"
+ #include "util/macros.h"
++#include "util/u_dynarray.h"
+ #include "util/u_math.h"
+ #include "vk_format.h"
+ #include "vk_log.h"
+@@ -284,8 +285,8 @@ void pvr_GetPhysicalDeviceSparseImageFormatProperties(
+    }
+ }
+ 
+-VkResult pvr_image_bind_sparse(struct pvr_device *device,
+-                               const VkSparseImageMemoryBindInfo *info)
++void pvr_image_add_sparse_binds(const VkSparseImageMemoryBindInfo *info,
++                                struct util_dynarray *binds)
+ {
+    VK_FROM_HANDLE(pvr_image, image, info->image);
+    const struct pvr_image_plane *plane = pvr_single_plane_const(image);
+@@ -325,27 +326,24 @@ VkResult pvr_image_bind_sparse(struct pvr_device *device,
+             pvr_twiddle_coord(x * block.width, twiddle.x_mask) |
+             pvr_twiddle_coord(y * block.height, twiddle.y_mask) |
+             pvr_twiddle_coord(z * block.depth, twiddle.z_mask);
+-         VkResult result;
++         const struct pvr_winsys_sparse_bind winsys_bind = {
++            .vma = image->vma,
++            .vma_offset = level_offset + index * elem_size,
++            .bo = mem ? mem->bo : NULL,
++            .bo_offset = mem_offset,
++            .size = PVR_SPARSE_BLOCK_SIZE,
++         };
+ 
+-         result =
+-            device->ws->ops->sparse_vma_bind(image->vma,
+-                                             level_offset + index * elem_size,
+-                                             mem ? mem->bo : NULL,
+-                                             mem_offset,
+-                                             PVR_SPARSE_BLOCK_SIZE);
+-         if (result != VK_SUCCESS)
+-            return vk_error(device, result);
++         util_dynarray_append(binds, winsys_bind);
+ 
+          mem_offset += PVR_SPARSE_BLOCK_SIZE;
+       }
+    }
+-
+-   return VK_SUCCESS;
+ }
+ 
+-VkResult
+-pvr_image_bind_sparse_opaque(struct pvr_device *device,
+-                             const VkSparseImageOpaqueMemoryBindInfo *info)
++void
++pvr_image_add_sparse_opaque_binds(const VkSparseImageOpaqueMemoryBindInfo *info,
++                                  struct util_dynarray *binds)
+ {
+    VK_FROM_HANDLE(pvr_image, image, info->image);
+    const bool is_residency = pvr_image_is_sparse_residency(image);
+@@ -372,22 +370,19 @@ pvr_image_bind_sparse_opaque(struct pvr_device *device,
+          const uint64_t size = MIN2(end - offset, layer_stride - layer_offset);
+ 
+          if (layer_offset < layer_size) {
+-            VkResult result;
+-
+-            result = device->ws->ops->sparse_vma_bind(
+-               image->vma,
+-               layer * layer_size + layer_offset,
+-               mem ? mem->bo : NULL,
+-               mem_offset,
+-               MIN2(size, layer_size - layer_offset));
+-            if (result != VK_SUCCESS)
+-               return vk_error(device, result);
++            const struct pvr_winsys_sparse_bind winsys_bind = {
++               .vma = image->vma,
++               .vma_offset = layer * layer_size + layer_offset,
++               .bo = mem ? mem->bo : NULL,
++               .bo_offset = mem_offset,
++               .size = MIN2(size, layer_size - layer_offset),
++            };
++
++            util_dynarray_append(binds, winsys_bind);
+          }
+ 
+          mem_offset += size;
+          offset += size;
+       }
+    }
+-
+-   return VK_SUCCESS;
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index 782268811a3..2e8f43debff 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -552,7 +552,8 @@ static const struct pvr_winsys_ops drm_winsys_ops = {
+    .vma_unmap = pvr_drm_winsys_vma_unmap,
+    .sparse_vma_alloc = pvr_drm_winsys_sparse_vma_alloc,
+    .sparse_vma_free = pvr_drm_winsys_sparse_vma_free,
+-   .sparse_vma_bind = pvr_drm_winsys_sparse_vma_bind,
++   .sparse_bind = pvr_drm_winsys_sparse_bind,
++   .sparse_bind_submit = pvr_drm_winsys_sparse_bind_submit,
+    .free_list_create = pvr_drm_winsys_free_list_create,
+    .free_list_destroy = pvr_drm_winsys_free_list_destroy,
+    .render_target_dataset_create = pvr_drm_render_target_dataset_create,
+@@ -828,6 +829,19 @@ err_pvr_drm_heap_finish_all_heaps:
+    return result;
+ }
+ 
++/* The version of the driver doesn't tell. A call that does nothing only succeeds
++ * if the kernel has the ioctl.
++ */
++static bool pvr_drm_has_vm_bind(const struct pvr_drm_winsys *const drm_ws)
++{
++   struct drm_pvr_ioctl_vm_bind_args args = {
++      .vm_context_handle = drm_ws->vm_context,
++   };
++
++   return drm_ws->drm_version >= PVR_DRM_VERSION_PACK(1, 2, 0) &&
++          !drmIoctl(drm_ws->base.render_fd, DRM_IOCTL_PVR_VM_BIND, &args);
++}
++
+ VkResult pvr_drm_winsys_create(const int render_fd,
+                                const int display_fd,
+                                drmVersionPtr version,
+@@ -919,6 +933,8 @@ VkResult pvr_drm_winsys_create(const int render_fd,
+ 
+    simple_mtx_init(&drm_ws->sparse_lock, mtx_plain);
+    drm_ws->base.features.supports_sparse = true;
++   drm_ws->base.features.supports_queued_sparse_binds =
++      pvr_drm_has_vm_bind(drm_ws);
+    drm_ws->base.features.supports_cpu_cached =
+       drm_ws->drm_version >= PVR_DRM_VERSION_PACK(1, 2, 0);
+ 
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+index a99e38cf6a2..b2125a6d53d 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+@@ -40,8 +40,12 @@
+ #include "util/bitscan.h"
+ #include "util/log.h"
+ #include "util/macros.h"
++#include "util/stack_array.h"
++#include "util/u_dynarray.h"
+ #include "vk_alloc.h"
++#include "vk_drm_syncobj.h"
+ #include "vk_log.h"
++#include "vk_sync.h"
+ 
+ static VkResult pvr_drm_create_gem_bo(struct pvr_drm_winsys *drm_ws,
+                                       uint32_t drm_flags,
+@@ -691,34 +695,191 @@ void pvr_drm_winsys_sparse_vma_free(struct pvr_winsys_vma *vma)
+    pvr_drm_winsys_heap_free(vma);
+ }
+ 
+-VkResult pvr_drm_winsys_sparse_vma_bind(struct pvr_winsys_vma *vma,
+-                                        uint64_t vma_offset,
+-                                        struct pvr_winsys_bo *bo,
+-                                        uint64_t bo_offset,
+-                                        uint64_t size)
++/* The size of a bind in whole pages: only the end of a resource can be
++ * unaligned.
++ */
++static uint64_t
++pvr_drm_sparse_bind_get_size(const struct pvr_winsys_sparse_bind *bind)
+ {
+-   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(vma->heap->ws);
++   const uint64_t page_size = bind->vma->heap->page_size;
++   const uint64_t size = ALIGN_POT(bind->size, page_size);
+ 
+-   assert(vma->is_sparse);
++   assert(bind->vma->is_sparse);
++   assert(bind->vma_offset % page_size == 0);
++   assert(bind->vma_offset + size <= bind->vma->size);
++   assert(!bind->bo || (bind->bo_offset % page_size == 0 &&
++                        bind->bo_offset + size <= bind->bo->size));
++
++   return size;
++}
++
++VkResult
++pvr_drm_winsys_sparse_bind(struct pvr_winsys *ws,
++                           const struct pvr_winsys_sparse_bind *binds,
++                           uint32_t bind_count)
++{
++   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(ws);
++
++   for (uint32_t i = 0; i < bind_count; i++) {
++      const struct pvr_winsys_sparse_bind *bind = &binds[i];
++      const uint64_t size = pvr_drm_sparse_bind_get_size(bind);
++      const uint64_t dev_addr = bind->vma->dev_addr.addr + bind->vma_offset;
++      VkResult result;
++
++      to_pvr_drm_winsys_vma(bind->vma)->sparse_was_bound = true;
++
++      /* The kernel keeps the memory while it is mapped. */
++      if (bind->bo) {
++         result = pvr_drm_sparse_map(drm_ws,
++                                     dev_addr,
++                                     to_pvr_drm_winsys_bo(bind->bo),
++                                     bind->bo_offset,
++                                     size);
++      } else {
++         result = pvr_drm_sparse_map_shared(drm_ws,
++                                            bind->vma,
++                                            bind->vma_offset,
++                                            size);
++      }
++
++      if (result != VK_SUCCESS)
++         return result;
++   }
+ 
+-   /* Only the end of a resource can be unaligned. */
+-   size = ALIGN_POT(size, vma->heap->page_size);
++   return VK_SUCCESS;
++}
+ 
+-   assert(vma_offset % vma->heap->page_size == 0);
+-   assert(vma_offset + size <= vma->size);
++static void
++pvr_drm_sparse_add_op(struct util_dynarray *ops,
++                      const struct pvr_winsys_sparse_bind *bind,
++                      uint64_t offset,
++                      const struct pvr_drm_winsys_bo *drm_bo,
++                      uint64_t bo_offset,
++                      uint64_t size)
++{
++   const struct drm_pvr_vm_bind_op op = {
++      .type = DRM_PVR_VM_BIND_OP_TYPE_MAP,
++      .device_addr = bind->vma->dev_addr.addr + offset,
++      .size = size,
++      .handle = drm_bo->handle,
++      .offset = bo_offset,
++   };
+ 
+-   to_pvr_drm_winsys_vma(vma)->sparse_was_bound = true;
++   util_dynarray_append(ops, op);
++}
+ 
+-   if (!bo)
+-      return pvr_drm_sparse_map_shared(drm_ws, vma, vma_offset, size);
++static struct drm_pvr_sync_op
++pvr_drm_sparse_sync_op(struct vk_sync *sync, uint64_t value, uint32_t flags)
++{
++   const bool is_timeline = sync->flags & VK_SYNC_IS_TIMELINE;
+ 
+-   assert(bo_offset % vma->heap->page_size == 0);
+-   assert(bo_offset + size <= bo->size);
++   if (is_timeline)
++      flags |= DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_TIMELINE_SYNCOBJ;
++   else
++      flags |= DRM_PVR_SYNC_OP_FLAG_HANDLE_TYPE_SYNCOBJ;
+ 
+-   /* The kernel keeps the memory while it is mapped. */
+-   return pvr_drm_sparse_map(drm_ws,
+-                             vma->dev_addr.addr + vma_offset,
+-                             to_pvr_drm_winsys_bo(bo),
+-                             bo_offset,
+-                             size);
++   return (struct drm_pvr_sync_op){
++      .handle = vk_sync_as_drm_syncobj(sync)->syncobj,
++      .flags = flags,
++      .value = is_timeline ? value : 0,
++   };
++}
++
++VkResult
++pvr_drm_winsys_sparse_bind_submit(struct pvr_winsys *ws,
++                                  const struct pvr_winsys_sparse_bind *binds,
++                                  uint32_t bind_count,
++                                  const struct vk_sync_wait *waits,
++                                  uint32_t wait_count,
++                                  const struct vk_sync_signal *signals,
++                                  uint32_t signal_count)
++{
++   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(ws);
++   struct pvr_drm_winsys_bo *shared_bo = NULL;
++   struct util_dynarray ops;
++   VkResult result;
++
++   assert(ws->features.supports_queued_sparse_binds);
++
++   STACK_ARRAY(struct drm_pvr_sync_op, sync_ops, wait_count + signal_count);
++   if (!sync_ops)
++      return vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   util_dynarray_init(&ops, NULL);
++
++   for (uint32_t i = 0; i < bind_count; i++) {
++      const struct pvr_winsys_sparse_bind *bind = &binds[i];
++      uint64_t size = pvr_drm_sparse_bind_get_size(bind);
++      uint64_t offset = bind->vma_offset;
++
++      to_pvr_drm_winsys_vma(bind->vma)->sparse_was_bound = true;
++
++      if (bind->bo) {
++         pvr_drm_sparse_add_op(&ops,
++                               bind,
++                               offset,
++                               to_pvr_drm_winsys_bo(bind->bo),
++                               bind->bo_offset,
++                               size);
++         continue;
++      }
++
++      if (!shared_bo) {
++         result = pvr_drm_sparse_get_bo(drm_ws, &shared_bo);
++         if (result != VK_SUCCESS)
++            goto out;
++      }
++
++      /* The same mappings as pvr_drm_sparse_map_shared(). */
++      while (size) {
++         const uint64_t bo_offset = offset % PVR_DRM_SPARSE_BO_SIZE;
++         const uint64_t map_size =
++            MIN2(size, PVR_DRM_SPARSE_BO_SIZE - bo_offset);
++
++         pvr_drm_sparse_add_op(&ops,
++                               bind,
++                               offset,
++                               shared_bo,
++                               bo_offset,
++                               map_size);
++
++         offset += map_size;
++         size -= map_size;
++      }
++   }
++
++   for (uint32_t i = 0; i < wait_count; i++) {
++      sync_ops[i] = pvr_drm_sparse_sync_op(waits[i].sync,
++                                           waits[i].wait_value,
++                                           DRM_PVR_SYNC_OP_FLAG_WAIT);
++   }
++
++   for (uint32_t i = 0; i < signal_count; i++) {
++      sync_ops[wait_count + i] =
++         pvr_drm_sparse_sync_op(signals[i].sync,
++                                signals[i].signal_value,
++                                DRM_PVR_SYNC_OP_FLAG_SIGNAL);
++   }
++
++   const uint32_t op_count =
++      util_dynarray_num_elements(&ops, struct drm_pvr_vm_bind_op);
++
++   struct drm_pvr_ioctl_vm_bind_args args = {
++      .vm_context_handle = drm_ws->vm_context,
++      .ops = DRM_PVR_OBJ_ARRAY(op_count,
++                               (struct drm_pvr_vm_bind_op *)ops.data),
++      .sync_ops = DRM_PVR_OBJ_ARRAY(wait_count + signal_count, sync_ops),
++   };
++
++   result = pvr_ioctlf(drm_ws->base.render_fd,
++                       DRM_IOCTL_PVR_VM_BIND,
++                       &args,
++                       PVR_DRM_SUBMIT_ERROR(errno),
++                       "Failed to submit sparse binds");
++
++out:
++   util_dynarray_fini(&ops);
++   STACK_ARRAY_FINISH(sync_ops);
++
++   return result;
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+index 2bee1b8a6f4..132b9b48afd 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+@@ -98,11 +98,18 @@ VkResult pvr_drm_winsys_sparse_vma_alloc(struct pvr_winsys_heap *heap,
+                                          const pvr_dev_addr_t *replay_addr,
+                                          struct pvr_winsys_vma **vma_out);
+ void pvr_drm_winsys_sparse_vma_free(struct pvr_winsys_vma *vma);
+-VkResult pvr_drm_winsys_sparse_vma_bind(struct pvr_winsys_vma *vma,
+-                                        uint64_t vma_offset,
+-                                        struct pvr_winsys_bo *bo,
+-                                        uint64_t bo_offset,
+-                                        uint64_t size);
++VkResult
++pvr_drm_winsys_sparse_bind(struct pvr_winsys *ws,
++                           const struct pvr_winsys_sparse_bind *binds,
++                           uint32_t bind_count);
++VkResult
++pvr_drm_winsys_sparse_bind_submit(struct pvr_winsys *ws,
++                                  const struct pvr_winsys_sparse_bind *binds,
++                                  uint32_t bind_count,
++                                  const struct vk_sync_wait *waits,
++                                  uint32_t wait_count,
++                                  const struct vk_sync_signal *signals,
++                                  uint32_t signal_count);
+ 
+ /*******************************************
+    helper macros
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 6a037aeef96..081df2b0276 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -369,6 +369,18 @@ struct pvr_winsys_render_submit_info {
+    } fragment, fragment_pr;
+ };
+ 
++/** A change of what is mapped in a part of a sparse vma. */
++struct pvr_winsys_sparse_bind {
++   struct pvr_winsys_vma *vma;
++   uint64_t vma_offset;
++
++   /** If NULL, the range doesn't have memory anymore. */
++   struct pvr_winsys_bo *bo;
++   uint64_t bo_offset;
++
++   uint64_t size;
++};
++
+ struct pvr_winsys_ops {
+    void (*destroy)(struct pvr_winsys *ws);
+    VkResult (*device_info_init)(struct pvr_winsys *ws,
+@@ -423,12 +435,20 @@ struct pvr_winsys_ops {
+                                 const pvr_dev_addr_t *replay_addr,
+                                 struct pvr_winsys_vma **vma_out);
+    void (*sparse_vma_free)(struct pvr_winsys_vma *vma);
+-   /* If bo is NULL, the range doesn't have memory anymore. */
+-   VkResult (*sparse_vma_bind)(struct pvr_winsys_vma *vma,
+-                               uint64_t vma_offset,
+-                               struct pvr_winsys_bo *bo,
+-                               uint64_t bo_offset,
+-                               uint64_t size);
++   /* Takes effect at once. */
++   VkResult (*sparse_bind)(struct pvr_winsys *ws,
++                           const struct pvr_winsys_sparse_bind *binds,
++                           uint32_t bind_count);
++   /* Takes effect after the waits and before the signals, and in the order of
++    * the calls. Needs pvr_winsys::features::supports_queued_sparse_binds.
++    */
++   VkResult (*sparse_bind_submit)(struct pvr_winsys *ws,
++                                  const struct pvr_winsys_sparse_bind *binds,
++                                  uint32_t bind_count,
++                                  const struct vk_sync_wait *waits,
++                                  uint32_t wait_count,
++                                  const struct vk_sync_signal *signals,
++                                  uint32_t signal_count);
+ 
+    VkResult (*free_list_create)(
+       struct pvr_winsys *ws,
+@@ -515,6 +535,8 @@ struct pvr_winsys {
+    struct {
+       bool supports_threaded_submit : 1;
+       bool supports_sparse : 1;
++      /** Whether pvr_winsys_ops::sparse_bind_submit can be used. */
++      bool supports_queued_sparse_binds : 1;
+       /** Whether PVR_WINSYS_BO_FLAG_CPU_CACHED can be used. */
+       bool supports_cpu_cached : 1;
+    } features;
+-- 
+2.56.1
+

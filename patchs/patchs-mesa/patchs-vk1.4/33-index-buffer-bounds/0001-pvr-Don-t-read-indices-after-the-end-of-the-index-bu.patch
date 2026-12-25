@@ -1,0 +1,138 @@
+From e85b93a436078d48cb0214c9580cb7b4470274f5 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 11:38:34 -0300
+Subject: [PATCH] pvr: Don't read indices after the end of the index buffer
+
+The index fetch has no bounds, so a draw with too many indices read what
+is after the buffer, and faulted if nothing was there. With robust buffer
+access, this has to be safe.
+
+Limit the number of indices to the ones in the buffer: on the CPU for
+direct draws, in the PDS program that patches them for indirect ones.
+
+Fixes dEQP-VK.robustness.index_access.draw_indexed_*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ .../pdsc/programs/pdsc_draw_indirect.c        | 35 ++++++++++++++++---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 27 +++++++++++++-
+ 2 files changed, 57 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.c b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+index 5e41fc903ef..df6563bc850 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.c
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+@@ -48,6 +48,7 @@ enum pvr_draw_indexed_indirect_patch_id {
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_INDEX_BUFFER,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_STRIDE,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_MAX_COUNT,
++   PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_FIRST_MASK,
+ 
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_NUM_VIEWS,
+ 
+@@ -370,13 +371,34 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+    pdsc_mov32(p, vdm_index_buf_lo, pdsc_ref_lo32(temp64));
+    pdsc_mov32(p, vdm_index_count, index_count);
+ 
+-   /* Don't read after the end of the zeros, if there isn't an index buffer. */
++   /* Don't read after the end of the index buffer: only the indices that are in
++    * it are drawn. Without one the first index is ignored, and the limit is the
++    * number of zeros.
++    */
+    ALLOC_CONST64(p, max_count, PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_MAX_COUNT);
+-   pdsc_setc(p, PDSC_PRED_P0);
++   ALLOC_CONST32(p, first_mask, PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_FIRST_MASK);
++   ALLOC_TEMP64(p, available);
++   pdsc_zero64(p, available);
+    pdsc_limm(p, pdsc_ref_hi32(temp64), pdsc_ref_imm(0));
++   pdsc_mov32(p, pdsc_ref_lo32(temp64), first_mask);
++   pdsc_and32(p, pdsc_ref_lo32(temp64), pdsc_ref_lo32(temp64), first_index);
++   pdsc_setc(p, PDSC_PRED_P0);
++   pdsc_cmp(p, temp64, max_count, .cop = PDSC_COP_LT);
++   pdsc_mov32(p,
++              pdsc_ref_lo32(available),
++              pdsc_ref_lo32(max_count),
++              .cc = true);
++   pdsc_add32(p,
++              pdsc_ref_lo32(available),
++              pdsc_ref_lo32(available),
++              pdsc_ref_lo32(temp64),
++              .sna = true,
++              .cc = true);
++
+    pdsc_mov32(p, pdsc_ref_lo32(temp64), index_count);
+-   pdsc_cmp(p, temp64, max_count, .cop = PDSC_COP_GT);
+-   pdsc_mov32(p, vdm_index_count, pdsc_ref_lo32(max_count), .cc = true);
++   pdsc_setc(p, PDSC_PRED_P0);
++   pdsc_cmp(p, temp64, available, .cop = PDSC_COP_GT);
++   pdsc_mov32(p, vdm_index_count, pdsc_ref_lo32(available), .cc = true);
+ 
+    pdsc_mad(p, temp64, instance_count, num_views, zero);
+    pdsc_add32(p, vdm_instance_count, pdsc_ref_lo32(temp64), one, .sna = true);
+@@ -525,6 +547,11 @@ void pdsc_patch_draw_indirect(pdsc_program *p,
+          .value = args->max_index_count,
+       };
+ 
++      patches[patch++] = (pdsc_patch){
++         .patch_id = PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_FIRST_MASK,
++         .value = args->index_buffer_stride ? UINT32_MAX : 0,
++      };
++
+       /* Can we avoid writing the vdm header? */
+       patches[patch++] = (pdsc_patch){
+          .patch_id = PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_NUM_VIEWS,
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 4e9ddbc8164..4fb23630056 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -9659,6 +9659,18 @@ static uint32_t pvr_get_hw_primitive_topology(VkPrimitiveTopology topology)
+ 
+ #define DUMMY_VDM_CONTROL_STREAM_BLOCK_SIZE 8
+ 
++/* The number of indices from the offset of the index buffer to its end. */
++static uint32_t pvr_get_max_index_count(const struct pvr_cmd_buffer *cmd_buffer)
++{
++   const struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   const struct pvr_buffer *const buffer = state->index_buffer_binding.buffer;
++   const uint64_t count =
++      (buffer->vk.size - state->index_buffer_binding.offset) /
++      vk_index_type_to_bytes(state->index_buffer_binding.type);
++
++   return MIN2(count, UINT32_MAX);
++}
++
+ static VkResult
+ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+                                    struct pvr_csb *const csb,
+@@ -9735,7 +9747,7 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+          .index_buffer_addr = draw_indexed ? idx_buffer_addr.addr : 0,
+          .index_buffer_stride = idx_stride,
+          .max_index_count = cmd_buffer->state.index_buffer_binding.buffer
+-                               ? UINT32_MAX
++                               ? pvr_get_max_index_count(cmd_buffer)
+                                : PVR_NULL_INDEX_BUFFER_INDIRECT_COUNT,
+          .vertex_multiplier = pvr_get_prim_vertex_multiplier(cmd_buffer),
+          .indirect_buffer_addr = addr,
+@@ -9901,6 +9913,19 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+ 
+    if (state->draw_state.draw_indexed && !pvr_get_prim(cmd_buffer)->enabled) {
+       if (state->index_buffer_binding.buffer) {
++         /* The VDM doesn't check the end of the index buffer, and a read after it
++          * may be a page fault, which isn't allowed with robustBufferAccess. Draw
++          * only the indices that are in the buffer.
++          */
++         if (!state->draw_state.draw_indirect) {
++            const uint32_t max_count = pvr_get_max_index_count(cmd_buffer);
++
++            if (first_index >= max_count)
++               return;
++
++            index_count = MIN2(index_count, max_count - first_index);
++         }
++
+          index_stride = vk_index_type_to_bytes(state->index_buffer_binding.type);
+          list_hdr.index_size =
+             pvr_vdmctrl_index_size_from_type(state->index_buffer_binding.type);
+-- 
+2.56.1
+

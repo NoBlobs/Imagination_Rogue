@@ -418,6 +418,8 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 
 	/* A. preconditions */
 	slot = bif_activate(ctx->fw_mem_context_fw_addr, DM_GEOM);
+	if (!slot)
+		return false;
 	bif_set_index(DM_GEOM, slot);
 	/* B. PM */
 	{

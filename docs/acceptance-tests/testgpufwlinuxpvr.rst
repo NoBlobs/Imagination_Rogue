@@ -6,67 +6,13 @@ testGpuFwLinuxPvr
 ===================
 
 `testGpuFwLinuxPvr <https://github.com/NoBlobs/testGpuFwLinuxPvr>`_ drives the
-firmware and the mainline ``powervr`` kernel driver through the DRM UAPI
-directly, **without Mesa**. It complements :doc:`testgpufwvulkan`: a Vulkan
+firmware and the ``powervr`` kernel driver through the DRM UAPI
+(:doc:`/linux-driver/uapi`) directly, **without Mesa**. It complements :doc:`testgpufwvulkan`: a Vulkan
 failure can come from Mesa, the kernel or the firmware, while this suite
 removes Mesa from the path and covers what Mesa never sends.
 
 It is written from the public UAPI header (``pvr_drm.h``) and the mainline
 driver source; it contains no firmware structure.
-
-What it covers
-==============
-
-``all`` runs groups ``uapi``, ``life`` and ``pm``, and ``rec`` when a recording
-is given with ``--rec``.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 14 14 72
-
-   * - Group
-     - In ``all``
-     - Tests
-   * - ``uapi``
-     - yes
-     - Every ioctl with valid and invalid arguments: device queries, BOs and
-       dma-buf, VM map/unmap bounds, firmware contexts of every type and
-       priority, free lists, HWRT datasets, and 5000-operation fuzzing checked
-       against a model. Each context create/destroy is a firmware context and a
-       firmware cleanup command
-   * - ``life``
-     - yes
-     - Object lifecycles: context and render-target churn, fds closed with
-       everything alive, processes killed, threads racing on contexts
-   * - ``pm``
-     - yes
-     - Runtime PM: suspend after each cleanup, objects alive across a suspend,
-       the watchdog's ``HEALTH_CHECK``, work under changing autosuspend delays
-   * - ``rec``
-     - with ``--rec``
-     - Replays of a recorded workload (for example a testGpuFwVulkan run), compared
-       page by page with the recording; recombined (split, merged, shrunk
-       free lists, MMU flushes, trace-mask changes, power-off between jobs),
-       interrupted (fd closed, process killed, contexts destroyed), in
-       parallel and at different priorities
-   * - ``stream``
-     - no
-     - Every ``SUBMIT_JOBS`` refusal, sync-object errors
-   * - ``hwr``
-     - no
-     - All-zero jobs of every type, recovery storms, dependencies across
-       contexts and processes, free-list reconstruction after a reset
-   * - ``device``
-     - no
-     - Driver unbind/rebind, module reload, suspend to RAM, firmware swap and a
-       stalled firmware
-   * - ``fwcmd``
-     - no
-     - One test per KCCB command the kernel never sends (needs the test-only
-       kernel patch of the repository)
-   * - ``fuzz-stream``
-     - no
-     - Replays with mutated register values; every job must end
 
 Run
 ===
@@ -78,9 +24,96 @@ Run
    sudo ./build/testGpuFwLinuxPvr record -o mf.lfwt -- testGpuFwVulkan multiframe
    sudo ./build/testGpuFwLinuxPvr -k -R mf.lfwt group:rec
 
+``all`` runs the groups ``uapi``, ``life`` and ``pm``, and ``rec`` when a recording is
+given. The options, every test, recordings and the kernel patches that some tests need are in
+the `documentation of the suite
+<https://github.com/NoBlobs/testGpuFwLinuxPvr/blob/main/docs/index.rst>`__.
+
 Results
 =======
 
-Not yet recorded with the current stack (firmware v1.1 of 2026-11-30, kernel
-from ``patchs/linux``). The firmware bugs it found earlier are fixed and
-logged in :exp:`E061`, :exp:`E062` and :exp:`E063`.
+BXE-2-32
+--------
+
+Run on 2026-12-25 with the firmware v1.2 (sha256 ``907a3bdeac7b8aa4…``) and Linux
+``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository and the two test patches of the
+suite. The recordings were made on the board, of ``testGpuFwVulkan`` ``multiframe`` and ``pre-cdm``.
+
+**112 of the 113 tests pass**, without a warning in the kernel log. ``sys-suspend`` did not run: the board
+has no alarm that wakes it up.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 12 74
+
+   * - Group
+     - Result
+     - What it covers
+   * - ``uapi``
+     - 17/17
+     - Valid and invalid arguments, the limits of each object, ``VM_BIND``, random ioctls
+   * - ``life``
+     - 6/6
+     - Contexts, render targets, files and processes that come and go; leaks
+   * - ``pm``
+     - 4/4
+     - Runtime suspend, also while replays run
+   * - ``stream``
+     - 2/2
+     - Malformed command streams
+   * - ``hwr``
+     - 20/20
+     - Recovery: 100 guilty jobs in a row, faults around power-offs, next to innocent replays, with binds and
+       fences that wait
+   * - ``rec``
+     - 22/22
+     - Recordings that give the same pages with other orders, priorities, power-offs, copies at once, and with
+       jobs that fault or hang
+   * - ``fwcmd``
+     - 35/35
+     - Commands sent to the firmware by hand, valid and not (test patches of the kernel)
+   * - ``device``
+     - 4/5
+     - The driver unbound while in use and loaded again, other firmwares, a firmware that stalls. ``sys-suspend``: not
+       run
+   * - ``fuzz``
+     - 1/1
+     - ``fuzz-stream``, 40 runs: 800 replays with mutated registers
+   * - ``stress``
+     - 1/1
+     - ``soak``: 600 s, 7674 rounds, 88541 checks, no leak
+
+**Open:** with the test firmware that asks for a GPU restart before each recovery (``TEST_FW_GPU_RESTART_ON_HWR``),
+the last part of ``hwr-storm``, two guilty data masters at once, does not end: the jobs stay in the driver. The
+normal firmware passes it.
+
+BXM-4-64
+--------
+
+Not run with this version.
+
+Tests of 2026-12-25 that found something
+----------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 46 20
+
+   * - Test
+     - Bug
+     - Fixed in
+   * - ``bind-gate``, ``hwr-matrix``, ``prio-latency``
+     - After a reset, the firmware discarded a render that only waited, without telling the
+       application: a blank image and no error
+     - ``src/pm.c`` (:exp:`E085`)
+   * - ``dev-unbind``
+     - The driver could not be unbound while in use
+     - ``patchs-bug-fix/08-unbind-while-in-use``
+   * - ``null-threads``, with a firmware that asks for a restart
+     - The driver gave up the hard reset of a GPU that hangs, and the device was lost
+     - ``patchs-bug-fix/09-hard-reset-of-a-hung-gpu``
+
+Older bugs that it found
+------------------------
+
+They are fixed: :exp:`E061`, :exp:`E062` and :exp:`E063` in the firmware.

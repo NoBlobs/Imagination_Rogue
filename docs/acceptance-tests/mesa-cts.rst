@@ -28,17 +28,108 @@ On the board, with ``deqp-vk`` and ``deqp-runner`` built for riscv64:
 
 .. code-block:: sh
 
-   export VK_ICD_FILENAMES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
+   export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
    export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1 MESA_VK_IGNORE_CONFORMANCE_WARNING=1
    deqp-runner suite --suite deqp-pvr-vk.toml --output out-cts \
        --skips <skips.txt> --baseline <fails.txt>
 
-The ``vk-main`` list has several hundred thousand cases: on the BPI-F3 a full
+The ``vk-main`` list has several million cases: on the BPI-F3 a full
 run takes many hours, so it can be split with ``--fraction``.
+
+A sample without deqp-runner
+============================
+
+``tools/cts-run.py`` needs only Python. It takes one case of each ``N``,
+spread over all of the groups, and writes one line per case:
+
+.. code-block:: sh
+
+   cts-run.py ./deqp-vk <CTS>/mustpass/main/vk-default out --step 40
+
+It starts ``deqp-vk`` again after a crash, a lost device or 60 s without
+output, and the case that was running counts as ``Crash`` or ``Timeout``. The
+same command goes on where the last one stopped. ``--first K`` takes another
+sample, ``--only api,draw`` some groups, and ``--skip FILE`` leaves out the
+cases of a list, for example Mesa's ``<gpu>-skips.txt``.
+
+Cross build
+===========
+
+Building ``deqp-vk`` on the board takes hours and more memory than it has to
+spare. On a PC, with a riscv64 C++ cross compiler and a copy of the headers and
+libraries of the board (``sysroot``):
+
+.. code-block:: sh
+
+   python3 external/fetch_sources.py
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_TOOLCHAIN_FILE=riscv64.cmake -DDEQP_TARGET=vulkan_headless
+   ninja -C build deqp-vk
+
+``vulkan_headless`` is needed: the ``default`` target without X11 or Wayland
+ends with "Vulkan is not supported". The window system tests are not
+supported with it. ``deqp-vk`` also needs the ``vulkan`` data directory of
+the build next to it.
 
 Results
 =======
 
-No complete run yet. Earlier partial runs with ``deqp-vk`` (compute and
-transfer groups: ``compute.pipeline.basic``, ``fill_and_update_buffer``,
-``copy_and_blit``) are in :doc:`/firmware/status-and-experiments`.
+**No complete run yet**, and nothing ran on the BXM-4-64. A sample is not a conformance
+run.
+
+BXE-2-32
+--------
+
+A sample of 2026-12-25 with the firmware v1.2, Linux ``7.4.0-00022-gc83ecaf35c99`` with the
+patches of this repository, and Mesa ``f725b21c8d5`` with all of the patches (``--exp all``).
+VK-GL-CTS 1.4.7.2, one case of each 320 of ``vk-default``. The first run stopped early and
+found three bugs of Mesa, which were fixed before this one (:exp:`E082`).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 16 22 16 16 14
+
+   * - Cases
+     - Pass
+     - Not supported
+     - Fail
+     - GPU reset
+     - Crash
+   * - 10046
+     - 1932
+     - 8105
+     - 4
+     - 3
+     - 2
+
+Of the 1941 cases that the driver supports, 1932 pass (99.5 %). The other 9 failed again when they ran
+alone. All of them are fixed now, and pass:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 40 24
+
+   * - Cases
+     - Cause
+     - Fixed in
+   * - 2 GPU resets, ``synchronization*.*.write_image_fragment_*.image_128x128_r32g32b32a32_sfloat``
+     - The progress check of the firmware took a long job for a hang
+     - ``src/hwr.c`` (:exp:`E084`)
+   * - 1 GPU reset, ``robustness.index_access.draw_indexed_*``
+     - Indices were read after the end of the index buffer
+     - ``33-index-buffer-bounds``
+   * - 2 crashes, ``ssbo.phys.layout.*``
+     - The compiler could not put vectors in memory when the registers ran out
+     - ``10-spilled-vectors``
+   * - 2 fails, ``robustness2.*.storage_texel_buffer.no_fmt_qual.null_descriptor.*``
+     - A load of a null descriptor returned an alpha of one
+     - ``32-null-descriptors``
+   * - 1 fail, ``synchronization2.cross_instance.*_read_vertex_input.*``
+     - A semaphore did not wait with the stages ``INDEX_INPUT`` and
+       ``VERTEX_ATTRIBUTE_INPUT``
+     - ``09-synchronization2-stages``
+   * - 1 fail, ``sampler.*.astc_12x12_srgb_block.*.all_mode_clamp_to_border_*``
+     - The border color of ASTC textures has 16 bits for each component, not 8
+     - ``15-astc-and-host-copy``
+
+The table counts the run before the fixes. The sample has not run again as a whole with them.

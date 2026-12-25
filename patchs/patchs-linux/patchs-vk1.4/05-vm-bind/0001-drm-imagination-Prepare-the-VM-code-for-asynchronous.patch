@@ -1,0 +1,691 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 05:40:43 -0300
+Subject: [PATCH 1/2] drm/imagination: Prepare the VM code for asynchronous
+ binds
+
+An asynchronous VM_BIND changes the mappings from a scheduler job. That is
+in the fence signalling path, where nothing may be allocated and no
+dma_resv may be locked, nor may it wait for a lock under which somebody
+else does. Today vm_ctx->lock covers both.
+
+ - Use DRM_GPUVM_IMMEDIATE_MODE, in which the gpuva list of an object is
+   protected by its gpuva.lock instead of its dma_resv.
+ - Allocate everything before vm_ctx->lock is taken, and free it after it
+   is dropped. Only the changes of the mappings and of the page tables are
+   left under the lock.
+ - Remove all of the mappings of a VM with one operation, instead of one
+   operation and one flush for each.
+
+Also keep the objects of removed mappings until the MMU caches are
+flushed. Before, an unmap dropped its references first, and a map over an
+existing mapping did not flush at all. In both cases the pages could be
+freed while the device still had translations to them.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_fw_meta.c  |   6 +-
+ drivers/gpu/drm/imagination/pvr_fw_riscv.c |   6 +-
+ drivers/gpu/drm/imagination/pvr_mmu.c      |   2 +-
+ drivers/gpu/drm/imagination/pvr_mmu.h      |   1 +
+ drivers/gpu/drm/imagination/pvr_vm.c       | 335 ++++++++++-----------
+ drivers/gpu/drm/imagination/pvr_vm.h       |   7 +-
+ 6 files changed, 174 insertions(+), 183 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_meta.c b/drivers/gpu/drm/imagination/pvr_fw_meta.c
+index 84f568b55..552790644 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_meta.c
++++ b/drivers/gpu/drm/imagination/pvr_fw_meta.c
+@@ -543,10 +543,8 @@ pvr_meta_vm_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ static void
+ pvr_meta_vm_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ {
+-	struct pvr_gem_object *pvr_obj = fw_obj->gem;
+-
+-	pvr_vm_unmap_obj(pvr_dev->kernel_vm_ctx, pvr_obj,
+-			 fw_obj->fw_mm_node.start, fw_obj->fw_mm_node.size);
++	pvr_vm_unmap_range(pvr_dev->kernel_vm_ctx, fw_obj->fw_mm_node.start,
++			   fw_obj->fw_mm_node.size);
+ }
+ 
+ static bool
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_riscv.c b/drivers/gpu/drm/imagination/pvr_fw_riscv.c
+index cd84635bb..34540e218 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_riscv.c
++++ b/drivers/gpu/drm/imagination/pvr_fw_riscv.c
+@@ -149,10 +149,8 @@ pvr_riscv_vm_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ static void
+ pvr_riscv_vm_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ {
+-	struct pvr_gem_object *pvr_obj = fw_obj->gem;
+-
+-	pvr_vm_unmap_obj(pvr_dev->kernel_vm_ctx, pvr_obj,
+-			 fw_obj->fw_mm_node.start, fw_obj->fw_mm_node.size);
++	pvr_vm_unmap_range(pvr_dev->kernel_vm_ctx, fw_obj->fw_mm_node.start,
++			   fw_obj->fw_mm_node.size);
+ }
+ 
+ static bool
+diff --git a/drivers/gpu/drm/imagination/pvr_mmu.c b/drivers/gpu/drm/imagination/pvr_mmu.c
+index e965c09e5..4ec460595 100644
+--- a/drivers/gpu/drm/imagination/pvr_mmu.c
++++ b/drivers/gpu/drm/imagination/pvr_mmu.c
+@@ -2034,7 +2034,7 @@ pvr_mmu_op_context_sync_partial(struct pvr_mmu_op_context *op_ctx,
+  * that subsequent calls to this function will be no-ops unless @op_ctx is
+  * otherwise updated.
+  */
+-static void
++void
+ pvr_mmu_op_context_sync(struct pvr_mmu_op_context *op_ctx)
+ {
+ 	pvr_mmu_op_context_sync_manual(op_ctx, op_ctx->sync_level_required);
+diff --git a/drivers/gpu/drm/imagination/pvr_mmu.h b/drivers/gpu/drm/imagination/pvr_mmu.h
+index 2c02d61ba..fb83b635c 100644
+--- a/drivers/gpu/drm/imagination/pvr_mmu.h
++++ b/drivers/gpu/drm/imagination/pvr_mmu.h
+@@ -96,6 +96,7 @@ void pvr_mmu_context_destroy(struct pvr_mmu_context *ctx);
+ 
+ dma_addr_t pvr_mmu_get_root_table_dma_addr(struct pvr_mmu_context *ctx);
+ 
++void pvr_mmu_op_context_sync(struct pvr_mmu_op_context *op_ctx);
+ void pvr_mmu_op_context_destroy(struct pvr_mmu_op_context *op_ctx);
+ struct pvr_mmu_op_context *
+ pvr_mmu_op_context_create(struct pvr_mmu_context *ctx,
+diff --git a/drivers/gpu/drm/imagination/pvr_vm.c b/drivers/gpu/drm/imagination/pvr_vm.c
+index cbdd15ed7..62b05ede0 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm.c
++++ b/drivers/gpu/drm/imagination/pvr_vm.c
+@@ -10,7 +10,6 @@
+ #include "pvr_rogue_fwif.h"
+ #include "pvr_rogue_heap_config.h"
+ 
+-#include <drm/drm_exec.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_gpuvm.h>
+ #include <drm/drm_print.h>
+@@ -47,7 +46,12 @@ struct pvr_vm_context {
+ 	/** @gpuvm_mgr: GPUVM object associated with this context. */
+ 	struct drm_gpuvm gpuvm_mgr;
+ 
+-	/** @lock: Global lock on this VM. */
++	/**
++	 * @lock: Protects the mappings and the page tables of this VM.
++	 *
++	 * Nothing may be allocated and no dma_resv may be locked while it is
++	 * held.
++	 */
+ 	struct mutex lock;
+ 
+ 	/**
+@@ -114,6 +118,12 @@ struct dma_resv *pvr_vm_get_dma_resv(struct pvr_vm_context *vm_ctx)
+ struct pvr_vm_gpuva {
+ 	/** @base: The wrapped drm_gpuva object. */
+ 	struct drm_gpuva base;
++
++	/**
++	 * @next_unmapped: Next mapping in &pvr_vm_bind_op.unmapped. Only valid
++	 * after the mapping was removed from the VM.
++	 */
++	struct pvr_vm_gpuva *next_unmapped;
+ };
+ 
+ #define to_pvr_vm_gpuva(va) container_of_const(va, struct pvr_vm_gpuva, base)
+@@ -130,7 +140,7 @@ struct pvr_vm_bind_op {
+ 	/** @type: Map or unmap. */
+ 	enum pvr_vm_bind_type type;
+ 
+-	/** @pvr_obj: Object associated with mapping (map only). */
++	/** @pvr_obj: Object being mapped, with a reference (map only). */
+ 	struct pvr_gem_object *pvr_obj;
+ 
+ 	/**
+@@ -164,6 +174,13 @@ struct pvr_vm_bind_op {
+ 	 */
+ 	struct pvr_vm_gpuva *next_va;
+ 
++	/**
++	 * @unmapped: Mappings that were removed from the VM. They hold their
++	 * objects until the MMU caches are flushed, see
++	 * pvr_vm_bind_op_release_unmapped().
++	 */
++	struct pvr_vm_gpuva *unmapped;
++
+ 	/** @offset: Offset into @pvr_obj to begin mapping from. */
+ 	u64 offset;
+ 
+@@ -178,6 +195,11 @@ struct pvr_vm_bind_op {
+  * pvr_vm_bind_op_exec() - Execute a single bind op.
+  * @bind_op: Bind op context.
+  *
++ * On return, the page tables are visible to the device, whether the operation
++ * succeeded or not, but its MMU caches are not flushed yet.
++ *
++ * Context: &pvr_vm_context.lock must be held. Allocates nothing.
++ *
+  * Returns:
+  *  * 0 on success,
+  *  * Any error code returned by drm_gpuva_sm_map(), drm_gpuva_sm_unmap(), or
+@@ -185,6 +207,11 @@ struct pvr_vm_bind_op {
+  */
+ static int pvr_vm_bind_op_exec(struct pvr_vm_bind_op *bind_op)
+ {
++	struct pvr_vm_context *vm_ctx = bind_op->vm_ctx;
++	int err;
++
++	lockdep_assert_held(&vm_ctx->lock);
++
+ 	switch (bind_op->type) {
+ 	case PVR_VM_BIND_TYPE_MAP: {
+ 		const struct drm_gpuvm_map_req map_req = {
+@@ -194,37 +221,87 @@ static int pvr_vm_bind_op_exec(struct pvr_vm_bind_op *bind_op)
+ 			.map.gem.offset = bind_op->offset,
+ 		};
+ 
+-		return drm_gpuvm_sm_map(&bind_op->vm_ctx->gpuvm_mgr,
+-					bind_op, &map_req);
++		err = drm_gpuvm_sm_map(&vm_ctx->gpuvm_mgr, bind_op, &map_req);
++		break;
+ 	}
+ 
+ 	case PVR_VM_BIND_TYPE_UNMAP:
+-		return drm_gpuvm_sm_unmap(&bind_op->vm_ctx->gpuvm_mgr,
+-					  bind_op, bind_op->device_addr,
+-					  bind_op->size);
++		err = drm_gpuvm_sm_unmap(&vm_ctx->gpuvm_mgr, bind_op,
++					 bind_op->device_addr, bind_op->size);
++		break;
++
++	default:
++		/*
++		 * This shouldn't happen unless something went wrong
++		 * in drm_sched.
++		 */
++		WARN_ON(1);
++		return -EINVAL;
+ 	}
+ 
+-	/*
+-	 * This shouldn't happen unless something went wrong
+-	 * in drm_sched.
+-	 */
+-	WARN_ON(1);
+-	return -EINVAL;
++	pvr_mmu_op_context_sync(bind_op->mmu_op_ctx);
++
++	return err;
++}
++
++/**
++ * pvr_vm_bind_op_release_unmapped() - Release the mappings that an operation
++ *                                     removed.
++ * @bind_op: Bind op context.
++ *
++ * This may drop the last reference to their objects, so the MMU caches must have
++ * been flushed after pvr_vm_bind_op_exec(). The objects themselves are only
++ * freed by drm_gpuvm_bo_deferred_cleanup().
++ */
++static void pvr_vm_bind_op_release_unmapped(struct pvr_vm_bind_op *bind_op)
++{
++	while (bind_op->unmapped) {
++		struct pvr_vm_gpuva *va = bind_op->unmapped;
++
++		bind_op->unmapped = va->next_unmapped;
++		drm_gpuva_unlink_defer(&va->base);
++		kfree(va);
++	}
+ }
+ 
+ static void pvr_vm_bind_op_fini(struct pvr_vm_bind_op *bind_op)
+ {
+-	drm_gpuvm_bo_put(bind_op->gpuvm_bo);
++	WARN_ON(bind_op->unmapped);
++
++	drm_gpuvm_bo_put_deferred(bind_op->gpuvm_bo);
+ 
+ 	kfree(bind_op->new_va);
+ 	kfree(bind_op->prev_va);
+ 	kfree(bind_op->next_va);
+ 
++	if (bind_op->mmu_op_ctx)
++		pvr_mmu_op_context_destroy(bind_op->mmu_op_ctx);
++
+ 	if (bind_op->pvr_obj)
+ 		pvr_gem_object_put(bind_op->pvr_obj);
+ 
+-	if (bind_op->mmu_op_ctx)
+-		pvr_mmu_op_context_destroy(bind_op->mmu_op_ctx);
++	drm_gpuvm_bo_deferred_cleanup(&bind_op->vm_ctx->gpuvm_mgr);
++}
++
++/**
++ * pvr_vm_bind_op_finish() - Complete an operation that was executed outside of
++ *                           a job, and free its resources.
++ * @bind_op: Bind op context.
++ * @err: Value returned by pvr_vm_bind_op_exec().
++ */
++static void pvr_vm_bind_op_finish(struct pvr_vm_bind_op *bind_op, int err)
++{
++	/*
++	 * Unmaps, including those of the mappings that a map replaced, must be
++	 * flushed before the pages are freed. The flush of a plain map can wait
++	 * until the next job is submitted. A failed map may have been visible
++	 * for a moment.
++	 */
++	if (bind_op->unmapped || err)
++		pvr_mmu_flush_exec(bind_op->vm_ctx->pvr_dev, true);
++
++	pvr_vm_bind_op_release_unmapped(bind_op);
++	pvr_vm_bind_op_fini(bind_op);
+ }
+ 
+ static int
+@@ -236,6 +313,7 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
+ 	struct drm_gem_object *obj = gem_from_pvr_gem(pvr_obj);
+ 	const bool is_user = vm_ctx != vm_ctx->pvr_dev->kernel_vm_ctx;
+ 	const u64 pvr_obj_size = pvr_gem_object_size(pvr_obj);
++	struct drm_gpuvm_bo *gpuvm_bo;
+ 	struct sg_table *sgt;
+ 	u64 offset_plus_size;
+ 	int err;
+@@ -253,13 +331,19 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
+ 	    offset >= pvr_obj_size || offset_plus_size > pvr_obj_size)
+ 		return -EINVAL;
+ 
++	gpuvm_bo = drm_gpuvm_bo_create(&vm_ctx->gpuvm_mgr, obj);
++	if (!gpuvm_bo)
++		return -ENOMEM;
++
+ 	bind_op->type = PVR_VM_BIND_TYPE_MAP;
++	bind_op->vm_ctx = vm_ctx;
++	bind_op->device_addr = device_addr;
++	bind_op->size = size;
++	bind_op->offset = offset;
++	bind_op->gpuvm_bo = drm_gpuvm_bo_obtain_prealloc(gpuvm_bo);
+ 
+-	dma_resv_lock(obj->resv, NULL);
+-	bind_op->gpuvm_bo = drm_gpuvm_bo_obtain_locked(&vm_ctx->gpuvm_mgr, obj);
+-	dma_resv_unlock(obj->resv);
+-	if (IS_ERR(bind_op->gpuvm_bo))
+-		return PTR_ERR(bind_op->gpuvm_bo);
++	pvr_gem_object_get(pvr_obj);
++	bind_op->pvr_obj = pvr_obj;
+ 
+ 	bind_op->new_va = kzalloc_obj(*bind_op->new_va);
+ 	bind_op->prev_va = kzalloc_obj(*bind_op->prev_va);
+@@ -283,12 +367,6 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
+ 		goto err_bind_op_fini;
+ 	}
+ 
+-	bind_op->pvr_obj = pvr_obj;
+-	bind_op->vm_ctx = vm_ctx;
+-	bind_op->device_addr = device_addr;
+-	bind_op->size = size;
+-	bind_op->offset = offset;
+-
+ 	return 0;
+ 
+ err_bind_op_fini:
+@@ -300,7 +378,6 @@ pvr_vm_bind_op_map_init(struct pvr_vm_bind_op *bind_op,
+ static int
+ pvr_vm_bind_op_unmap_init(struct pvr_vm_bind_op *bind_op,
+ 			  struct pvr_vm_context *vm_ctx,
+-			  struct pvr_gem_object *pvr_obj,
+ 			  u64 device_addr, u64 size)
+ {
+ 	int err;
+@@ -309,6 +386,9 @@ pvr_vm_bind_op_unmap_init(struct pvr_vm_bind_op *bind_op,
+ 		return -EINVAL;
+ 
+ 	bind_op->type = PVR_VM_BIND_TYPE_UNMAP;
++	bind_op->vm_ctx = vm_ctx;
++	bind_op->device_addr = device_addr;
++	bind_op->size = size;
+ 
+ 	bind_op->prev_va = kzalloc_obj(*bind_op->prev_va);
+ 	bind_op->next_va = kzalloc_obj(*bind_op->next_va);
+@@ -325,11 +405,6 @@ pvr_vm_bind_op_unmap_init(struct pvr_vm_bind_op *bind_op,
+ 		goto err_bind_op_fini;
+ 	}
+ 
+-	bind_op->pvr_obj = pvr_obj;
+-	bind_op->vm_ctx = vm_ctx;
+-	bind_op->device_addr = device_addr;
+-	bind_op->size = size;
+-
+ 	return 0;
+ 
+ err_bind_op_fini:
+@@ -338,6 +413,26 @@ pvr_vm_bind_op_unmap_init(struct pvr_vm_bind_op *bind_op,
+ 	return err;
+ }
+ 
++static void
++pvr_vm_gpuva_link(struct pvr_vm_gpuva *va, struct drm_gpuvm_bo *vm_bo)
++{
++	mutex_lock(&vm_bo->obj->gpuva.lock);
++	drm_gpuva_link(&va->base, vm_bo);
++	mutex_unlock(&vm_bo->obj->gpuva.lock);
++}
++
++/*
++ * Keep a mapping that is no longer in the VM until the MMU caches are flushed:
++ * the device may still access the pages of its object.
++ */
++static void
++pvr_vm_bind_op_add_unmapped(struct pvr_vm_bind_op *bind_op,
++			    struct pvr_vm_gpuva *va)
++{
++	va->next_unmapped = bind_op->unmapped;
++	bind_op->unmapped = va;
++}
++
+ /**
+  * pvr_vm_gpuva_map() - Insert a mapping into a memory context.
+  * @op: gpuva op containing the remap details.
+@@ -366,7 +461,7 @@ pvr_vm_gpuva_map(struct drm_gpuva_op *op, void *op_ctx)
+ 		return err;
+ 
+ 	drm_gpuva_map(&ctx->vm_ctx->gpuvm_mgr, &ctx->new_va->base, &op->map);
+-	drm_gpuva_link(&ctx->new_va->base, ctx->gpuvm_bo);
++	pvr_vm_gpuva_link(ctx->new_va, ctx->gpuvm_bo);
+ 	ctx->new_va = NULL;
+ 
+ 	return 0;
+@@ -396,8 +491,7 @@ pvr_vm_gpuva_unmap(struct drm_gpuva_op *op, void *op_ctx)
+ 		return err;
+ 
+ 	drm_gpuva_unmap(&op->unmap);
+-	drm_gpuva_unlink(op->unmap.va);
+-	kfree(to_pvr_vm_gpuva(op->unmap.va));
++	pvr_vm_bind_op_add_unmapped(ctx, to_pvr_vm_gpuva(op->unmap.va));
+ 
+ 	return 0;
+ }
+@@ -435,17 +529,16 @@ pvr_vm_gpuva_remap(struct drm_gpuva_op *op, void *op_ctx)
+ 	drm_gpuva_remap(&ctx->prev_va->base, &ctx->next_va->base, &op->remap);
+ 
+ 	if (op->remap.prev) {
+-		drm_gpuva_link(&ctx->prev_va->base, vm_bo);
++		pvr_vm_gpuva_link(ctx->prev_va, vm_bo);
+ 		ctx->prev_va = NULL;
+ 	}
+ 
+ 	if (op->remap.next) {
+-		drm_gpuva_link(&ctx->next_va->base, vm_bo);
++		pvr_vm_gpuva_link(ctx->next_va, vm_bo);
+ 		ctx->next_va = NULL;
+ 	}
+ 
+-	drm_gpuva_unlink(op->remap.unmap->va);
+-	kfree(to_pvr_vm_gpuva(op->remap.unmap->va));
++	pvr_vm_bind_op_add_unmapped(ctx, to_pvr_vm_gpuva(op->remap.unmap->va));
+ 
+ 	return 0;
+ }
+@@ -588,7 +681,7 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 	drm_gem_private_object_init(&pvr_dev->base, &vm_ctx->dummy_gem, 0);
+ 	drm_gpuvm_init(&vm_ctx->gpuvm_mgr,
+ 		       is_userspace_context ? "PowerVR-user-VM" : "PowerVR-FW-VM",
+-		       0, &pvr_dev->base, &vm_ctx->dummy_gem,
++		       DRM_GPUVM_IMMEDIATE_MODE, &pvr_dev->base, &vm_ctx->dummy_gem,
+ 		       0, 1ULL << device_addr_bits, 0, 0, &pvr_vm_gpuva_ops);
+ 
+ 	mutex_init(&vm_ctx->lock);
+@@ -691,16 +784,6 @@ void pvr_destroy_vm_contexts_for_file(struct pvr_file *pvr_file)
+ 	}
+ }
+ 
+-static int
+-pvr_vm_lock_extra(struct drm_gpuvm_exec *vm_exec)
+-{
+-	struct pvr_vm_bind_op *bind_op = vm_exec->extra.priv;
+-	struct pvr_gem_object *pvr_obj = bind_op->pvr_obj;
+-
+-	/* Acquire lock on the GEM object being mapped/unmapped. */
+-	return drm_exec_lock_obj(&vm_exec->exec, gem_from_pvr_gem(pvr_obj));
+-}
+-
+ /**
+  * pvr_vm_map() - Map a section of physical memory into a section of
+  * device-virtual memory.
+@@ -728,118 +811,53 @@ pvr_vm_map(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+ 	   u64 pvr_obj_offset, u64 device_addr, u64 size)
+ {
+ 	struct pvr_vm_bind_op bind_op = {0};
+-	struct drm_gpuvm_exec vm_exec = {
+-		.vm = &vm_ctx->gpuvm_mgr,
+-		.flags = DRM_EXEC_INTERRUPTIBLE_WAIT |
+-			 DRM_EXEC_IGNORE_DUPLICATES,
+-		.extra = {
+-			.fn = pvr_vm_lock_extra,
+-			.priv = &bind_op,
+-		},
+-	};
+-
+-	int err = pvr_vm_bind_op_map_init(&bind_op, vm_ctx, pvr_obj,
+-					  pvr_obj_offset, device_addr,
+-					  size);
++	int err;
+ 
++	err = pvr_vm_bind_op_map_init(&bind_op, vm_ctx, pvr_obj, pvr_obj_offset,
++				      device_addr, size);
+ 	if (err)
+ 		return err;
+ 
+-	pvr_gem_object_get(pvr_obj);
+-
+ 	mutex_lock(&vm_ctx->lock);
+-	err = drm_gpuvm_exec_lock(&vm_exec);
+-	if (err)
+-		goto err_cleanup;
+-
+ 	err = pvr_vm_bind_op_exec(&bind_op);
+-
+-	drm_gpuvm_exec_unlock(&vm_exec);
+-
+-err_cleanup:
+ 	mutex_unlock(&vm_ctx->lock);
+-	pvr_vm_bind_op_fini(&bind_op);
++
++	pvr_vm_bind_op_finish(&bind_op, err);
+ 
+ 	return err;
+ }
+ 
+ /**
+- * pvr_vm_unmap_obj_locked() - Unmap an already mapped section of device-virtual
++ * pvr_vm_unmap_range() - Unmap everything in a section of device-virtual
+  * memory.
+  * @vm_ctx: Target VM context.
+- * @pvr_obj: Target PowerVR memory object.
+- * @device_addr: Virtual device address at the start of the target mapping.
+- * @size: Size of the target mapping.
++ * @device_addr: Virtual device address at the start of the section.
++ * @size: Size of the section.
+  *
+  * Return:
+  *  * 0 on success,
+  *  * -%EINVAL if @device_addr is not a valid page-aligned device-virtual
+  *    address,
+  *  * Any error encountered while performing internal operations required to
+- *    destroy the mapping (returned from pvr_vm_gpuva_unmap or
++ *    destroy the mappings (returned from pvr_vm_gpuva_unmap or
+  *    pvr_vm_gpuva_remap).
+- *
+- * The vm_ctx->lock must be held when calling this function.
+  */
+-static int
+-pvr_vm_unmap_obj_locked(struct pvr_vm_context *vm_ctx,
+-			struct pvr_gem_object *pvr_obj,
+-			u64 device_addr, u64 size)
++int
++pvr_vm_unmap_range(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
+ {
+ 	struct pvr_vm_bind_op bind_op = {0};
+-	struct drm_gpuvm_exec vm_exec = {
+-		.vm = &vm_ctx->gpuvm_mgr,
+-		.flags = DRM_EXEC_INTERRUPTIBLE_WAIT |
+-			 DRM_EXEC_IGNORE_DUPLICATES,
+-		.extra = {
+-			.fn = pvr_vm_lock_extra,
+-			.priv = &bind_op,
+-		},
+-	};
+-
+-	int err = pvr_vm_bind_op_unmap_init(&bind_op, vm_ctx, pvr_obj,
+-					    device_addr, size);
+-	if (err)
+-		return err;
+-
+-	pvr_gem_object_get(pvr_obj);
++	int err;
+ 
+-	err = drm_gpuvm_exec_lock(&vm_exec);
++	err = pvr_vm_bind_op_unmap_init(&bind_op, vm_ctx, device_addr, size);
+ 	if (err)
+-		goto err_cleanup;
+-
+-	err = pvr_vm_bind_op_exec(&bind_op);
+-
+-	drm_gpuvm_exec_unlock(&vm_exec);
+-
+-err_cleanup:
+-	pvr_vm_bind_op_fini(&bind_op);
+-
+-	return err;
+-}
+-
+-/**
+- * pvr_vm_unmap_obj() - Unmap an already mapped section of device-virtual
+- * memory.
+- * @vm_ctx: Target VM context.
+- * @pvr_obj: Target PowerVR memory object.
+- * @device_addr: Virtual device address at the start of the target mapping.
+- * @size: Size of the target mapping.
+- *
+- * Return:
+- *  * 0 on success,
+- *  * Any error encountered by pvr_vm_unmap_obj_locked.
+- */
+-int
+-pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+-		 u64 device_addr, u64 size)
+-{
+-	int err;
++		return err;
+ 
+ 	mutex_lock(&vm_ctx->lock);
+-	err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj, device_addr, size);
++	err = pvr_vm_bind_op_exec(&bind_op);
+ 	mutex_unlock(&vm_ctx->lock);
+ 
++	pvr_vm_bind_op_finish(&bind_op, err);
++
+ 	return err;
+ }
+ 
+@@ -851,29 +869,28 @@ pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx, struct pvr_gem_object *pvr_obj,
+  *
+  * Return:
+  *  * 0 on success,
+- *  * Any error encountered by drm_gpuva_find,
+- *  * Any error encountered by pvr_vm_unmap_obj_locked.
++ *  * -%ENOENT if there is no mapping with exactly this address and size,
++ *  * Any error encountered by pvr_vm_unmap_range().
+  */
+ int
+ pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
+ {
+-	struct pvr_gem_object *pvr_obj;
+-	struct drm_gpuva *va;
++	struct pvr_vm_bind_op bind_op = {0};
+ 	int err;
+ 
+-	mutex_lock(&vm_ctx->lock);
++	err = pvr_vm_bind_op_unmap_init(&bind_op, vm_ctx, device_addr, size);
++	if (err)
++		return err;
+ 
+-	va = drm_gpuva_find(&vm_ctx->gpuvm_mgr, device_addr, size);
+-	if (va) {
+-		pvr_obj = gem_to_pvr_gem(va->gem.obj);
+-		err = pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj,
+-					      va->va.addr, va->va.range);
+-	} else {
++	mutex_lock(&vm_ctx->lock);
++	if (drm_gpuva_find(&vm_ctx->gpuvm_mgr, device_addr, size))
++		err = pvr_vm_bind_op_exec(&bind_op);
++	else
+ 		err = -ENOENT;
+-	}
+-
+ 	mutex_unlock(&vm_ctx->lock);
+ 
++	pvr_vm_bind_op_finish(&bind_op, err == -ENOENT ? 0 : err);
++
+ 	return err;
+ }
+ 
+@@ -881,31 +898,13 @@ pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
+  * pvr_vm_unmap_all() - Unmap all mappings associated with a VM context.
+  * @vm_ctx: Target VM context.
+  *
+- * This function ensures that no mappings are left dangling by unmapping them
+- * all in order of ascending device-virtual address.
++ * This function ensures that no mappings are left dangling.
+  */
+ void
+ pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx)
+ {
+-	mutex_lock(&vm_ctx->lock);
+-
+-	for (;;) {
+-		struct pvr_gem_object *pvr_obj;
+-		struct drm_gpuva *va;
+-
+-		va = drm_gpuva_find_first(&vm_ctx->gpuvm_mgr,
+-					  vm_ctx->gpuvm_mgr.mm_start,
+-					  vm_ctx->gpuvm_mgr.mm_range);
+-		if (!va)
+-			break;
+-
+-		pvr_obj = gem_to_pvr_gem(va->gem.obj);
+-
+-		WARN_ON(pvr_vm_unmap_obj_locked(vm_ctx, pvr_obj,
+-						va->va.addr, va->va.range));
+-	}
+-
+-	mutex_unlock(&vm_ctx->lock);
++	WARN_ON(pvr_vm_unmap_range(vm_ctx, vm_ctx->gpuvm_mgr.mm_start,
++				   vm_ctx->gpuvm_mgr.mm_range));
+ }
+ 
+ /* Static data areas are determined by firmware. */
+diff --git a/drivers/gpu/drm/imagination/pvr_vm.h b/drivers/gpu/drm/imagination/pvr_vm.h
+index b0528dffa..a87f7a7b8 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm.h
++++ b/drivers/gpu/drm/imagination/pvr_vm.h
+@@ -23,9 +23,6 @@ struct pvr_vm_context;
+ /* Forward declaration from <uapi/drm/pvr_drm.h> */
+ struct drm_pvr_ioctl_get_heap_info_args;
+ 
+-/* Forward declaration from <drm/drm_exec.h> */
+-struct drm_exec;
+-
+ /* Functions defined in pvr_vm.c */
+ 
+ bool pvr_device_addr_is_valid(u64 device_addr);
+@@ -38,9 +35,7 @@ struct pvr_vm_context *pvr_vm_create_context(struct pvr_device *pvr_dev,
+ int pvr_vm_map(struct pvr_vm_context *vm_ctx,
+ 	       struct pvr_gem_object *pvr_obj, u64 pvr_obj_offset,
+ 	       u64 device_addr, u64 size);
+-int pvr_vm_unmap_obj(struct pvr_vm_context *vm_ctx,
+-		     struct pvr_gem_object *pvr_obj,
+-		     u64 device_addr, u64 size);
++int pvr_vm_unmap_range(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size);
+ int pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size);
+ void pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx);
+ 
+-- 
+2.56.1
+

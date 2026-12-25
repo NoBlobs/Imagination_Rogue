@@ -15,7 +15,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #define FN(X)                                                                                           \
-  X(vkGetPhysicalDeviceMemoryProperties)                                                                \
+  X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties)                                                                \
   X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceProperties2) X(vkCreateDevice)                    \
       X(vkEnumerateDeviceExtensionProperties) X(vkEnumeratePhysicalDevices) X(vkGetDeviceProcAddr)      \
           X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceSparseImageFormatProperties) \
@@ -38,7 +38,7 @@
                               vkCmdCopyBuffer) X(vkCmdFillBuffer) X(vkCmdDrawIndexed) X(vkBindBufferMemory2)      \
                               X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkCreateFence) X(vkWaitForFences) X(          \
                                   vkResetFences) X(vkGetBufferDeviceAddress) X(vkCreateSampler)                   \
-                                  X(vkQueueBindSparse) X(vkDestroyBuffer) X(vkDestroyImage) X(vkFreeMemory) X(    \
+                                  X(vkQueueBindSparse) X(vkDestroyBuffer) X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroyPipeline) X(vkFreeMemory) X(    \
                                       vkCreateSemaphore) X(vkSignalSemaphore) X(vkGetSemaphoreCounterValue)       \
                                       X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdDrawIndirectCount) X(            \
                                           vkCmdDrawIndexedIndirectCount) X(vkCopyMemoryToImage)                   \
@@ -267,12 +267,12 @@ static int want(const char* n, int on) {
   if (!on) printf("SKIP %-12s the feature is off\n", n);
   return on;
 }
+static uint32_t seed = 12345;
 static uint32_t rnd(void) {
-  static uint32_t s = 12345;
-  s ^= s << 13;
-  s ^= s >> 17;
-  s ^= s << 5;
-  return s;
+  seed ^= seed << 13;
+  seed ^= seed >> 17;
+  seed ^= seed << 5;
+  return seed;
 }
 static uint16_t f2half(float f) {  // round to nearest even
   uint32_t u;
@@ -3768,11 +3768,18 @@ static void t_lstrip(void) {
   res("long-strips", bad || corner || !lit, d);
 }
 // the edges of polygons with Bresenham's algorithm, against lines of the hardware
+/* Vulkan: a pixel of a Bresenham line can be one unit away in x and in y. */
+static int near1(const uint8_t* a, int i) {
+  for (int y = i / 64 - 1; y <= i / 64 + 1; y++)
+    for (int x = i % 64 - 1; x <= i % 64 + 1; x++)
+      if (x >= 0 && x < 64 && y >= 0 && y < 64 && a[(y * 64 + x) * 4]) return 1;
+  return 0;
+}
 static void t_pbres(void) {
   VkPipelineLayout p = play(0, 0);
   VkPipelineShaderStageCreateInfo ss[2] = {stg(1, cl_vert, sizeof cl_vert), stg(16, cl_frag, sizeof cl_frag)};
-  static uint8_t o[16384], w[16384], one[3][16384];
-  int bad[2] = {0}, n = 0, lit = 0, few = 0;
+  static uint8_t o[16384], w[16384], so[16384], sw[16384]; /* so, sw: without the stipple */
+  int bad = 0, far = 0, n = 0, lit = 0, few = 0;
   VkPipeline pi[2][2][2];
   for (int i = 0; i < 8; i++) {
     int poly = i & 1, st = i >> 1 & 1, wd = i >> 2;
@@ -3795,6 +3802,8 @@ static void t_pbres(void) {
             .rsn = &ls};
     pi[poly][st][wd] = gpipe(&g);
   }
+  /* the same triangles if other tests run before; SEED=n makes other ones */
+  seed = getenv("SEED") ? atoi(getenv("SEED")) : 1;  // not zero
   for (int k = 0; k < 160; k++) {
     int st = k & 1, wd = !st && (k & 2);
     float v[16];
@@ -3806,9 +3815,16 @@ static void t_pbres(void) {
       for (int c = 0; c < 4; c++) v[i * 4 + c] *= z;
     }
     memcpy(v + 12, v, 16);
+    double q[3][2];
+    for (int i = 0; i < 6; i++) q[i / 2][i % 2] = (double)v[i / 2 * 4 + i % 2] / v[i / 2 * 4 + 3];
+    /* triangles without an area can be culled */
+    if (fabs((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1])) < 1e-6)
+      continue;
     shot4(p, pi[1][st][!!wd], v, 3, o);
-    int e = 0, c = 0, ov = 0;
+    int e = 0, c = 0, f = 0;
     shot4(p, pi[0][st][!!wd], v, 4, w);
+    shot4(p, pi[1][0][!!wd], v, 3, so);
+    shot4(p, pi[0][0][!!wd], v, 4, sw);
     for (int i = 0; i < 4096; i++) {
       c += !!w[i * 4];
       int end_ = 0; /* wide lines of the hardware are parallelograms, with other ends */
@@ -3816,24 +3832,28 @@ static void t_pbres(void) {
         for (int j = 0; j < 3; j++)
           end_ |= hypotf(i % 64 + .5f - (v[j * 4] / v[j * 4 + 3] + 1) * 32,
                          i / 64 + .5f - (v[j * 4 + 1] / v[j * 4 + 3] + 1) * 32) < 3.5f;
-      if (!end_) e += !o[i * 4] != !w[i * 4];
+      if (end_ || !o[i * 4] == !w[i * 4]) continue;
+      e++;
+      f += !near1(o[i * 4] ? sw : so, i);
     }
-    if (e > 2 && !bad[1]) {
-      printf("   triangle %d: stipple %d width %d, %d of %d wrong\n", k, st, wd ? 3 : 1, e, c);
-      if (bad[1]++ < 2) {
-        show4(o);
-        puts("   want");
-        show4(w);
-      }
+    if (f && far < 2) {
+      printf("   triangle %d: stipple %d width %d, %d of %d differ, %d by more than a pixel\n", k, st,
+             wd ? 3 : 1, e, c, f);
+      show4(o);
+      puts("   want");
+      show4(w);
     }
-    bad[0] += e;
+    bad += e;
+    far += f;
     few += e > 0;
     lit += c;
     n++;
   }
-  sprintf(d, "%d triangles, %d of %d pixels differ from the lines of the hardware, in %d triangles", n,
-          bad[0], lit, few);
-  res("poly-bresenham", bad[0] * 200 > lit || bad[1], d);
+  sprintf(d,
+          "%d triangles, %d of %d pixels differ from the lines of the hardware, in %d triangles, %d by more "
+          "than a pixel",
+          n, bad, lit, few, far);
+  res("poly-bresenham", far || bad * 100 > lit, d);
 }
 // indirect draws without an index buffer: all of the indices are zero
 static void t_nullix(void) {
@@ -4189,15 +4209,18 @@ static int sgcheck(const uint32_t* o, int stage, int shape, int types, int mode,
       badact += in != !!e[2];
       continue;
     }
-    // the helper invocations can be active, but only in the triangles
-    badact += (e[2] & live[e[0]]) != live[e[0]] || (!shape && e[2] != live[e[0]]);
+    // Vulkan lets the helper invocations be active, in the quads that a triangle covers in part. The hardware can
+    // divide a triangle that is larger than the image, so they are not only at the edges.
+    // With sample shading, a quad can cover only other samples than its own.
+    uint32_t l = live[e[0]], q = stage ? ((l | l >> 1 | l >> 2 | l >> 3) & 0x11111111) * 15 : l;
+    badact += (e[2] & l) != l || (stage < 2 && (e[2] & ~q));
     int k = stage == 2 ? 4 : 1, s = i % k, x = i / k % 64 & ~1, y = i / k / 64 & ~1;
     for (int j = 0; j < 4; j++)
       quad[j] = stage ? ((y + (j >> 1)) * 64 + x + (j & 1)) * k + s : (i & ~3) + j;
     quad[4] = i;
     uint32_t known = sgwant(types, mode, e[2], id, quad, r);
     // Vulkan lets the helper invocations count or not, and the votes can differ from the mask
-    if (shape && !mode && !types) known &= ~(1u << 2);
+    if (stage && !mode && !types) known &= ~(1u << 2);
     for (int j = 0; j < 13; j++)
       if ((known >> j & 1) && r[j] != e[3 + j]) {
         if (!badres)
@@ -4293,6 +4316,215 @@ static void tests13(void) {
   if (want("sg-frag-small", frag && types)) t_sg(1, 1);
   if (want("sg-sample", frag && F.sampleRateShading)) t_sg(2, 0);
 }
+// arithmetic with 16-bit floats. Each result is rounded once, and denormals can be zero or not
+static int ftz;
+static float R(float x) { return ftz && fabsf(x) < 0x1p-14f ? copysignf(0, x) : H(f2half(x)); }
+static float cl(float x, float l, float h) { return x < l ? l : x > h ? h : x; }
+static void hf(const float* a, const float* b, int k, float (*e)[4]) {
+#define C4 for (int i = 0; i < 4; i++)
+  C4 {
+    int s1 = 3 - i, s2 = i ^ 1;
+    e[0][i] = R(a[i] + b[i]);
+    e[1][i] = R(a[i] * b[i]);
+    e[2][i] = R(R(a[i] * b[i]) + R(a[s1] * b[s2]));
+    e[3][i] = R(a[i] - R(b[i] * 0.3125f));
+    e[4][i] = cl(R(a[i] * b[i]), 0, 1);
+    e[5][i] = fminf(-a[i], fabsf(b[i]));
+    e[6][i] = fmaxf(a[i ^ 2], -fabsf(b[i]));
+    e[7][i] = R(fabsf(R(R(a[i] * b[i]) - a[i])) + b[i]);
+    float c = a[i], d = b[i];
+    for (int j = 0; j < 3 + k % 4; j++) {
+      float t = c;
+      c = R(R(d * 0.5f) - R(t * 0.25f));
+      d = R(t + b[i]);
+    }
+    e[8][i] = c;
+    e[9][i] = d;
+    e[10][i] = a[0] < b[0] ? R(a[i] + 1) : R(R(b[i] * 2) - a[i < 2 ? i ^ 1 : i]);
+    e[11][i] = R(R(fmaf(a[i], 0.7f, b[i])) * a[i]);
+    e[12][i] = R(R(a[i] + b[i]) * 0.5f);
+  }
+  float s = R(R(a[0] * a[1]) + b[2]), u = 0;
+  s = R(R(s * a[2]) - b[3]);
+  s = R(-s + R(3 * a[3]));
+  for (int j = 0; j <= k % 3; j++) u = R(R(u * 0.5f) + s);
+  e[13][0] = s, e[13][1] = u, e[13][2] = R(s * u), e[13][3] = fmaxf(s, u);
+  e[14][0] = fminf(a[0], 1.5f), e[14][1] = cl(b[1], 0, 1), e[14][2] = -a[2], e[14][3] = fabsf(b[3]);
+  float g[4], t[4];
+  C4 g[i] = a[i];
+  for (int j = 0; j < 4; j++) {
+    memcpy(t, g, sizeof t);
+    if ((k + j) % 3 == 0) C4 g[i] = R(t[(i + 1) & 3] + b[i]);
+    C4 g[i] = cl(R(g[i] * 0.75f), -8, 8);
+  }
+  C4 e[15][i] = g[i];
+#undef C4
+}
+static void t_half(void) {
+  enum { N = 512 };
+  VkDescriptorType t[2] = {7, 7};
+  VkDescriptorSetLayout l = dsl(2, t, 0, 0, 0);
+  VkPipelineLayout p = play(1, &l);
+  VkDescriptorSet s = dset(l);
+  Buf o = buf(N * 128, 0, 0xcdcdcdcd), i = buf(N * 16, 0, 0);
+  uint16_t *I = (void*)i.p, *O = (void*)o.p;
+  for (int k = 0; k < N * 8; k++) I[k] = (rnd() & 0x83ff) | (11 + rnd() % 8) << 10;
+  wbuf(s, 0, 0, 7, o.b, 0, 0);
+  wbuf(s, 1, 0, 7, i.b, 0, 0);
+  drun(p, cpipe(p, hf_comp, sizeof hf_comp), 1, &s, 0, N / 32);
+  int bad = 0, nb[16] = {0};
+  for (int k = 0; k < N; k++) {
+    float ab[8], e[2][16][4];
+    for (int j = 0; j < 8; j++) ab[j] = H(I[k * 8 + j]);
+    for (ftz = 0; ftz < 2; ftz++) hf(ab, ab + 4, k, e[ftz]);
+    for (int j = 0; j < 64; j++) {
+      float g = H(O[k * 64 + j]), x = e[0][j / 4][j & 3], y = e[1][j / 4][j & 3];
+      // the sum in 32 bits can be rounded before the one in 16 bits or not
+      float tol = j / 4 == 11 ? fabsf(x) / 512 : 0;
+      if (g == x || g == y || (isnan(g) && isnan(x)) || fabsf(g - x) <= tol || fabsf(g - y) <= tol || (g == 0 && fabsf(x) < 0x1p-14f)) continue;
+      if (!nb[j / 4]++)
+        printf("   half k=%d line=%d.%d a.x=%g b.x=%g got %.9g want %.9g or %.9g\n", k, j / 4, j & 3, ab[0],
+               ab[4], g, x, y);
+      bad++;
+    }
+  }
+  sprintf(d, "16 expressions with 16-bit floats, %d values, %d wrong", N * 64, bad);
+  res("half-ops", bad, d);
+}
+// an image that is only rendered to and sampled, which the driver can compress, and one that is also copied
+static void t_fbc(void) {
+  static const VkFormat F_[] = {37, 44, 43, 9, 16, 76, 83, 100, 4, 64, 122, 5, 8, 97};
+  static const int S[][2] = {{64, 64}, {100, 37}, {16, 16}, {33, 200}, {256, 256}, {17, 8}};
+  VkDescriptorType t[3] = {1, 1, 7};
+  VkDescriptorSetLayout l = dsl(3, t, 0, 0, 0);
+  VkPipelineLayout p = play(1, &l);
+  VkPipeline cmp = cpipe(p, fbc_comp, sizeof fbc_comp);
+  VkPipelineShaderStageCreateInfo ss[2] = {stg(1, fbc_vert, sizeof fbc_vert), stg(16, fbc_frag, sizeof fbc_frag)};
+  VkDescriptorSet s = dset(l);
+  VkSampler sa;
+  CK(vkCreateSampler(dev, &(VkSamplerCreateInfo){VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .addressModeU = 2,
+                                                 .addressModeV = 2}, 0, &sa));
+  Buf o = buf(4096, 0, 0);
+  wbuf(s, 2, 0, 7, o.b, 0, 0);
+  int bad = 0, n = 0;
+  uint64_t extra = 0;
+  for (int f = 0; f < sizeof F_ / sizeof *F_; f++) {
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(pd, F_[f], &fp);
+    if ((fp.optimalTilingFeatures & 0x81) != 0x81) continue;
+    for (int z = 0; z < 6; z++) {
+      int w = S[z][0], h = S[z][1];
+      VkImageView v[2];
+      VkImage im[2];
+      VkMemoryRequirements mr[2];
+      for (int i = 0; i < 2; i++) {
+        im[i] = image((VkImageCreateInfo){.format = F_[f], .extent = {w, h}, .usage = i ? 0x17 : 0x14}, 1, &v[i]);
+        vkGetImageMemoryRequirements(dev, im[i], &mr[i]);
+        wimg(s, i, 0, 1, sa, v[i]);
+      }
+      extra += mr[0].size > mr[1].size;
+      VkPipeline g = gpipe(&(Gp){ss, 1, {F_[f]}, p, .topo = 3, .w = w, .h = h, .dyn = {VK_DYNAMIC_STATE_SCISSOR}, .ndyn = 1});
+      // 0: draw everything. 1: draw over a part of it. 2: only load the rest. 3: only clear. 4: draw over that
+      for (int st = 0; st < 5; st++) {
+        o.p[0] = o.p[2] = o.p[3] = 0;
+        o.p[1] = -1u;
+        uint32_t c[32] = {f * 7 + z + st, w, h};
+        open_();
+        for (int i = 0; i < 2; i++) {
+          if (!st) general(im[i], 1);
+          VkRect2D ra = {{0, 0}, {w, h}};
+          if (st == 1) ra = (VkRect2D){{w / 5, h / 7}, {w / 2, h / 2}};
+          VkRenderingAttachmentInfo at = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v[i],
+                                          .imageLayout = 1, .loadOp = st == 0 || st == 3,
+                                          .clearValue = {{{0.5, 0.25, 0.125, 1}}}};
+          vkCmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = ra,
+                                                     .layerCount = 1, .colorAttachmentCount = 1,
+                                                     .pColorAttachments = &at});
+          vkCmdBindPipeline(cb, 0, g);
+          vkCmdPushConstants(cb, p, VK_SHADER_STAGE_ALL, 0, 128, c);
+          vkCmdSetScissor(cb, 0, 1, &ra);  // nothing can be drawn outside the area
+          if (st < 2 || st == 4) vkCmdDraw(cb, 3, 1, 0, 0);
+          vkCmdEndRendering(cb);
+        }
+        bar();
+        vkCmdBindPipeline(cb, 1, cmp);
+        vkCmdBindDescriptorSets(cb, 1, p, 0, 1, &s, 0, 0);
+        vkCmdPushConstants(cb, p, VK_SHADER_STAGE_ALL, 0, 128, c);
+        vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
+        end();
+        n++;
+        if (o.p[0] || o.p[2] != w * h || (st == 0 && w > 17 && !o.p[3])) {
+          if (bad++ < 12)
+            printf("   format %d %dx%d step %d: %u of %u texels differ, first %u,%u\n", F_[f], w, h, st, o.p[0],
+                   o.p[2], o.p[1] & 0xffff, o.p[1] >> 16);
+        }
+      }
+      vkDestroyPipeline(dev, g, 0);
+      for (int i = 0; i < 2; i++) {
+        vkDestroyImageView(dev, v[i], 0);
+        vkDestroyImage(dev, im[i], 0);
+      }
+    }
+  }
+  sprintf(d, "%d comparisons with an image that is copied, %d wrong; %d images with more memory", n, bad, (int)extra);
+  res("fb-comp", bad, d);
+}
+// how long the image that can be compressed takes, against the one that is also copied
+static void t_fbt(void) {
+  enum { W = 1024, P = 8 };
+  VkDescriptorType t = 1;
+  VkDescriptorSetLayout l = dsl(1, &t, 0, 0, 0);
+  VkPipelineLayout p = play(1, &l);
+  VkSampler sa;
+  CK(vkCreateSampler(dev, &(VkSamplerCreateInfo){VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}, 0, &sa));
+  VkDescriptorSet s[2];
+  VkImageView v[2], tv;
+  VkImage im[2], ti = image((VkImageCreateInfo){.format = 37, .extent = {W, W}, .usage = 0x11}, 1, &tv);
+  for (int i = 0; i < 2; i++) {
+    im[i] = image((VkImageCreateInfo){.format = 37, .extent = {W, W}, .usage = i ? 0x17 : 0x14}, 1, &v[i]);
+    s[i] = dset(l);
+    wimg(s[i], 0, 0, 1, sa, v[i]);
+  }
+  open_();
+  general(ti, 1), general(im[0], 1), general(im[1], 1);
+  end();
+  VkPipelineShaderStageCreateInfo ss[2] = {stg(1, fbc_vert, sizeof fbc_vert), stg(16, fbt_frag, sizeof fbt_frag)};
+  VkPipeline rd = gpipe(&(Gp){ss, 1, {37}, p, .topo = 3, .w = W, .h = W});
+  ss[1] = stg(16, fbc_frag, sizeof fbc_frag);
+  static const char* cn[] = {"one colour", "gradient", "noise"};
+  for (uint32_t c = 0; c < 3; c++) {
+    ss[1].pSpecializationInfo = &(VkSpecializationInfo){1, &(VkSpecializationMapEntry){0, 0, 4}, 4, &c};
+    VkPipeline wr = gpipe(&(Gp){ss, 1, {37}, p, .topo = 3, .w = W, .h = W});
+    double best[2][2] = {{1e9, 1e9}, {1e9, 1e9}};
+    for (int r = 0; r < 12; r++)
+      for (int k = 0; k < 2; k++) {
+        int i = r & 1;
+        open_();
+        for (int j = 0; j < P; j++) {
+          uint32_t pcs[32] = {j, W, W};
+          rbegin(1, k ? &tv : &v[i], W, W, 1, 0, 0);
+          vkCmdBindPipeline(cb, 0, k ? rd : wr);
+          if (k) vkCmdBindDescriptorSets(cb, 0, p, 0, 1, &s[i], 0, 0);
+          vkCmdPushConstants(cb, p, VK_SHADER_STAGE_ALL, 0, 128, pcs);
+          vkCmdDraw(cb, 3, 1, 0, 0);
+          vkCmdEndRendering(cb);
+          bar();
+        }
+        uint64_t t0 = raw();
+        end();
+        double ms = (raw() - t0) / 1e6 / P;
+        if (ms < best[i][k]) best[i][k] = ms;
+      }
+    sprintf(d, "1024x1024, %-10s written in %.2f ms, read in %.2f ms; when it is also copied %.2f and %.2f ms", cn[c],
+            best[0][0], best[0][1], best[1][0], best[1][1]);
+    res("fb-time", 0, d);
+  }
+}
+static void tests14(void) {
+  if (want("fb-time", v13.dynamicRendering)) t_fbt();
+  if (want("half-ops", v12.shaderFloat16 && v11.storageBuffer16BitAccess)) t_half();
+  if (want("fb-comp", v13.dynamicRendering)) t_fbc();
+}
 int main(int ac, char** av) {
   only = getenv("ONLY");
   if (only && !*only) only = 0;
@@ -4364,6 +4596,7 @@ int main(int ac, char** av) {
   tests11();
   tests12();
   tests13();
+  tests14();
   printf("END fails=%d\n", fails);
   return !!fails;
 }

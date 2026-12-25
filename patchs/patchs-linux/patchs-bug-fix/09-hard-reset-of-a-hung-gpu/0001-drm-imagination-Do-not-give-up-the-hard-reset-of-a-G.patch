@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 13:51:17 -0300
+Subject: [PATCH] drm/imagination: Do not give up the hard reset of a GPU that
+ hangs
+
+A hard reset starts with pvr_fw_stop(), which waits for the GPU to be
+idle. If a unit of the GPU hangs, it never is, and after a timeout of
+one second pvr_power_reset() gives up and declares the device lost:
+
+  powervr: *ERROR* FW stalled, trying hard reset
+  powervr: *ERROR* GPU device lost
+
+But this is just what a hard reset is for. The device is about to be
+powered off and the firmware loaded again, so nothing of its state is
+needed. If the GPU does not become idle, put it in reset and go on.
+pvr_power_shutdown() already does this, so share the code.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_power.c | 29 ++++++++++++++++++-------
+ 1 file changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index 424bd0ad3..b4d0449eb 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -499,6 +499,20 @@ pvr_power_get_clear(struct pvr_device *pvr_dev)
+ 	return pvr_power_get(pvr_dev);
+ }
+ 
++/* Stop the GPU and its firmware processor, whatever they are doing. */
++static void
++pvr_power_assert_soft_reset(struct pvr_device *pvr_dev)
++{
++	if (PVR_HAS_FEATURE(pvr_dev, pbe2_in_xe))
++		pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET,
++			       ROGUE_CR_SOFT_RESET__PBE2_XE__MASKFULL);
++	else
++		pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET, ROGUE_CR_SOFT_RESET_MASKFULL);
++
++	/* Make sure the write has landed before the clocks stop. */
++	pvr_cr_read64(pvr_dev, ROGUE_CR_SOFT_RESET);
++}
++
+ /**
+  * pvr_power_reset() - Reset the GPU
+  * @pvr_dev: Device pointer
+@@ -555,6 +569,12 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ 		}
+ 
+ 		err = pvr_power_fw_disable(pvr_dev, hard_reset, false);
++		if (err && hard_reset) {
++			/* A GPU that hangs is never idle. This is what the reset is for. */
++			pvr_power_assert_soft_reset(pvr_dev);
++			err = 0;
++		}
++
+ 		if (!err) {
+ 			if (hard_reset) {
+ 				WRITE_ONCE(pvr_dev->fw_dev.initialised, false);
+@@ -656,14 +676,7 @@ pvr_power_shutdown(struct pvr_device *pvr_dev)
+ 		/* On failure pvr_power_fw_disable() leaves the IRQ enabled. */
+ 		disable_irq(pvr_dev->irq);
+ 
+-		if (PVR_HAS_FEATURE(pvr_dev, pbe2_in_xe))
+-			pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET,
+-				       ROGUE_CR_SOFT_RESET__PBE2_XE__MASKFULL);
+-		else
+-			pvr_cr_write64(pvr_dev, ROGUE_CR_SOFT_RESET, ROGUE_CR_SOFT_RESET_MASKFULL);
+-
+-		/* Make sure the write has landed before the clocks stop. */
+-		pvr_cr_read64(pvr_dev, ROGUE_CR_SOFT_RESET);
++		pvr_power_assert_soft_reset(pvr_dev);
+ 	}
+ 
+ 	pvr_dev->device_data->pwr_ops->power_off(pvr_dev);
+-- 
+2.56.1
+

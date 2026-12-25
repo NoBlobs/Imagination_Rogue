@@ -18,6 +18,8 @@ patches were reapplied on the mainline and got a valid author, `Fixes:` tags and
 | [05-stop-gpu-before-free](05-stop-gpu-before-free/README.md) | the firmware memory is freed while the firmware still runs | corrupts kernel memory, oops/hang | root, by unloading the module or unbinding the driver | `cc1aeedb98ad` |
 | [06-power-between-geometry-and-fragment](06-power-between-geometry-and-fragment/README.md) | the GPU is powered off after a geometry whose fragment is still waiting (workaround for the free firmware) | the render is lost, GPU reset | an application that submits the two jobs apart | – |
 | [07-mmu-flush-race](07-mmu-flush-race/README.md) | pages are freed, or a job starts, before an MMU flush that another thread sends | can corrupt kernel memory | several processes, if one ends while its job still runs | not looked up |
+| [08-unbind-while-in-use](08-unbind-while-in-use/README.md) | the removal of the driver frees what open files still use | oops, or programs that wait forever | root, by unbinding the driver; a device that disappears | not looked up |
+| [09-hard-reset-of-a-hung-gpu](09-hard-reset-of-a-hung-gpu/README.md) | the hard reset gives up when the GPU hangs | the GPU is lost until the module is loaded again | a firmware that stalls while the GPU hangs | not looked up |
 
 Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why these three carry
 `Cc: stable@vger.kernel.org`.
@@ -29,7 +31,8 @@ Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why thes
 Patches 01 to 04 do not depend on each other or on the enablement series. They also apply with
 `git am` on a clean v7.4-rc4 and on top of `../patchs-enable-k1-bxe_2_32` or
 `../patchs-enable-k3-bxm_4_64`. Patch 05 was only applied after them,
-and 06 after 04 and 05. Patch 07 was applied after 06.
+and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 and 09 come last, after
+`../patchs-vk1.4`, because 08 also changes code of its `05-vm-bind`.
 
 ## Verification status
 
@@ -37,8 +40,10 @@ and 06 after 04 and 05. Patch 07 was applied after 06.
 - The results quoted in the READMEs of 01 to 04 come from the reports of testGpuFwLinuxPvr on the
   BPI-F3.
 - 01 to 05 run on the K1 and the K3 with Linux 7.4 (2026-12-23).
-- 06 compiles in a 7.4 tree, but its case (`geom-hold`, `rec-gap`) was not run on a board yet.
-- 07 compiles in the same tree and was tested in a model on a PC, but was **not run on a board yet**.
+- 06: its cases (`geom-hold`, `rec-gap`) pass on the K1 (2026-12-25). Not run on the K3.
+- 07: tested in a model on a PC. On the K1 it runs with all of the suites (2026-12-25), but the race was never seen there. Not
+  run on the K3, where it was suspected.
+- 08 and 09 were tested on the K1 (2026-12-25), not on the K3.
 
 ## Not here
 

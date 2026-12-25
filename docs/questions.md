@@ -9,11 +9,10 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-25: Q52 (sample positions), Q51 (reuse of a page catalogue slot), Q50 (framebuffer compression), Q49 (floats of 16 bits), Q48 (`MMUCACHE` during a job), Q47 (state to keep over a power-off), Q46 (values missing for the
-BXM-4-64), Q45 (hang detection on the
-BXE-2-32) and Q44 (HCS details and context-switch
-profiles) are open. Q40–Q42
-(`05cfa90`) are implemented in E056 and tested in E057; Q43 (`769e2ba`) in E058.**
+**State on 2026-12-25: Q46 (values missing for the BXM-4-64), Q53 (registers of multisampled fragment tasks) and Q54 (notice of a
+discarded 3D) are open.** Q44, Q45, Q47–Q52 were answered in
+`6007b5e`, in the specification of the BXE-2-32. Q45, Q47, Q48, Q51 and Q52 are implemented and tested on the BXE-2-32 (E074–E076);
+nothing of it ran on the BXM-4-64 yet.
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
@@ -31,7 +30,29 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 
-#### Q52 — Sample positions (`0x0FA0` and `0x0FA8`): which jobs write them, and with what? (open, 2026-12-25)
+#### Q54 — Is the host told when a waiting 3D is discarded after an HWR? (open, 2026-12-25)
+
+An HWR marks every HWRTData that uses the rebuilt free lists as `HWR`. A 3D command that only waited, of another context, is then
+discarded (Q42) and its fences are updated. Without a message, the application gets a blank image and no error.
+
+**Does the reference send a `CONTEXT_RESET_NOTIFICATION` for the context of the discarded command? With which reason and flags?**
+
+Assumption, implemented in `hwrt_discard()`: yes, reason `INNOCENT_LOCKUP`, without a fault address
+([E085](logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)).
+
+#### Q53 — Registers of a fragment task with several samples: what is the limit? (open, 2026-12-25)
+
+A fragment task that asks for too many temporaries (`DOUTU`, `temps`) with a sample rate of `FULL` never starts, and the GPU hangs. On the
+BXE-2-32 the limit is exactly 384 registers for all of the samples: 2 x 192 and 4 x 96 run, 2 x 196 and 4 x 100 hang. With 1 sample, 248 run
+([E083](logRefs/36.29.52.182/E083-spilled-registers.md)). The unified store has 1024 for each instance.
+
+1. **The rule:** what are the other registers used for, and is the limit three times `unified_store_depth` (128) on every GPU?
+2. **BXM-4-64** (depth of 256): is it 768? This firmware doesn't write `BCAST[0x4050]` there, because of Q46 item 2. Does it change the limit?
+3. **Other tasks:** do vertex and compute tasks that run at the same time make it smaller?
+
+**Assumption until answered:** 384 on both GPUs, in the Mesa patch `patchs-bug-fix/08-multisample-registers`.
+
+#### Q52 — Sample positions (`0x0FA0` and `0x0FA8`): which jobs write them, and with what? (answered in `6007b5e`: a render writes only `0x0FA8`, a transfer only with several samples; implemented in E076)
 
 A copy that runs after a multisampled render, of any context, read the neighbouring texels, because `0x0FA0` still had the positions
 of that render ([E006](logRefs/36.56.104.183/E006-transfers-beside-other-clients.md)). Our renders write
@@ -49,7 +70,9 @@ of that render ([E006](logRefs/36.56.104.183/E006-transfers-beside-other-clients
 **Assumption until answered:** a render writes both, and a transfer with one sample writes `0x0FA0 = 0x88`. No test fails because of this
 on the BXM-4-64; on the BXE-2-32 the write of the transfer was only compiled.
 
-#### Q51 — Reuse of a page catalogue slot on the BXM-4-64: what is missing? (open, 2026-12-24)
+**Answer (`6007b5e`, `kick-compute-and-3d.md`):** implemented in [E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md). Not run on the BXM-4-64.
+
+#### Q51 — Reuse of a page catalogue slot on the BXM-4-64: what is missing? (answered in `6007b5e`: invalidate with `0x0C` and `0x1348` before writing the new base, and reuse the slot released longest ago; implemented in E076)
 
 `docsClean/BXM-4-64/data-masters.md` section 3 gives the slow path of the activation: a barrier, `BCAST[0x12A0] = 0x1C`, a
 poll until it reads 0, then the new base in `0x1208 + 8 * idx`.
@@ -69,7 +92,9 @@ invalidation (`0xF`) after the new base.
 **Assumption until answered:** a slot that a data master still selects is not reused. The SLC is flushed, the new base is written,
 then `0x12A0 = 0xF` is polled until it reads 0.
 
-#### Q50 — Framebuffer compression: how is a compressed surface laid out in memory? (open, 2026-12-24)
+**Answer (`6007b5e`, `data-masters.md`):** implemented in [E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md). The hang was only seen on the BXM-4-64, where it did not run yet.
+
+#### Q50 — Framebuffer compression: how is a compressed surface laid out in memory? (answered in `6007b5e`: headers below the address and tiles of 256 bytes above it; used by `EXP-framebuffer-compression` on the BXE-2-32, E080)
 
 Both GPUs have the block that compresses what the PBE writes and decompresses what the TPU reads (`FBCDC_ALGORITHM` 50,
 `FBCDC_ARCHITECTURE` 7; the BXM-4-64 also has `TFBC` version 10). It isn't used: Mesa writes every surface uncompressed and
@@ -103,7 +128,10 @@ that has an unmapped area before and after it, and four times the size of the un
 4. Then formats, 2 and 4 samples, mip levels and layers, one at a time.
 5. Only when 1 to 4 are exact on both boards: the size of the images, a barrier that decompresses, and the time of the benchmarks.
 
-#### Q49 — The instructions for floats of 16 bits (`F16SOP`): how are they encoded? (open, 2026-12-24)
+**Answer (`6007b5e`, `framebuffer-compression.md`):** confirmed for color attachments in
+[E080](logRefs/36.29.52.182/E080-framebuffer-compression.md), with no gain in time. Not run on the BXM-4-64.
+
+#### Q49 — The instructions for floats of 16 bits (`F16SOP`): how are they encoded? (answered in `6007b5e`: `F16SOP`, main ALU phase 0; used by `EXP-native-float16` on the BXE-2-32, E079)
 
 Both GPUs have an ALU operation that works on halves of registers (`USC_F16SOP_U8` in the device information of Mesa). The compiler
 of Mesa knows that it exists (`sngl_op` = `f16sop`, 0b0100, in `src/imagination/pco/pco_isa.py`), but the description of the instruction is only
@@ -128,7 +156,10 @@ inputs and with the results compared with 32 bits. An encoding that the hardware
 the hang detection on, on a board that can be restarted, and not on the machine that someone works on. The compiler then needs registers of 16 bits
 (`pco_ref` has only 32), a pass that pairs operations, and `perf-test half` to show that it is worth it.
 
-#### Q48 — `MMUCACHE` while a job runs on the BXM-4-64: what has to be done first? (open, 2026-12-24)
+**Answer (`6007b5e`, `f16sop.md`):** confirmed for the full form with sums in [E079](logRefs/36.29.52.182/E079-native-float16.md): the loop takes 240 ms
+instead of 401 ms on the BXE-2-32. Not run on the BXM-4-64.
+
+#### Q48 — `MMUCACHE` while a job runs on the BXM-4-64: what has to be done first? (answered in `6007b5e`: no wait and no pause; the BXM-4-64 still waits until it is tested, E076)
 
 `docsClean/BXM-4-64/kernel-ccb.md` gives the order of the invalidations of `KCCB_CMD_MMUCACHE`: `BCAST[0x3818] = 0x10`,
 `BCAST[0x12A0] = flags & 0xF`, then `0x1348`. It does not say anything about the data masters that are running, and the
@@ -147,7 +178,9 @@ transfer, all of the polls succeed, and a page fault at address 0 follows at onc
 **Assumption until then:** the running jobs finish first: the firmware waits for them for at most 100 ms and starts no new one
 meanwhile. This is a workaround, not yet confirmed on the board.
 
-#### Q47 — Power-off between a geometry and its fragment: which state must be kept? (open, 2026-12-23)
+**Answer (`6007b5e`, `kernel-ccb.md`):** the command is executed at once, with the three writes that we have. The wait of `drain_tasks()` stays on the BXM-4-64 until it passes there without it ([E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md)).
+
+#### Q47 — Power-off between a geometry and its fragment: which state must be kept? (answered in `6007b5e`: the PM state is saved at `POW_OFF_REQ`; implemented in E075)
 
 The host may power the GPU off after a geometry finished and before the fragment of the same
 HWRTData is kicked, for example while the fragment waits for a fence. The fragment then fails on
@@ -162,6 +195,8 @@ both GPUs, with a page fault at address 0 or a hang
 
 **Assumption until answered:** the SLC is flushed and nothing else is kept. A kernel patch
 (`patchs-bug-fix/06-power-between-geometry-and-fragment`) keeps the GPU on between the two jobs.
+
+**Answer (`6007b5e`, `power-management.md`):** implemented in [E075](logRefs/36.29.52.182/E075-pm-state-at-power-off.md), with one difference: the catalogue bases go to `*_last_cat_base`. Not run on the BXM-4-64.
 
 #### Q46 — Values missing in the BXM-4-64 specification (open, 2026-12-23)
 
@@ -187,7 +222,7 @@ The firmware passes the whole battery without them
 **Assumption until answered:** 1: no unit bit is set; 2: not written; 3: not written; 4: no pulse;
 5: `hardware-recovery.md`; 6: `0x0630` is written last; 7: `isp_zlsctl`.
 
-#### Q45 — Hang detection on the BXE-2-32: how is lack of progress noticed before the deadline? (open, 2026-12-23)
+#### Q45 — Hang detection on the BXE-2-32: how is lack of progress noticed before the deadline? (answered in `6007b5e`: a periodic check of progress registers and USC slots; implemented in E074)
 
 `hardware-recovery.md` (BXE-2-32) lists page faults, failed polls and "the deadlines armed at each
 kick". Our watchdog only compares the run time with `max_deadline_ms`, which the mainline host sets
@@ -205,7 +240,12 @@ applies to this GPU.
 
 **Assumption until answered:** only the deadline is checked.
 
-#### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (open, 2026-11-28)
+**Answer (`6007b5e`, `hardware-recovery.md`):** implemented for the BXE-2-32 in [E074](logRefs/36.29.52.182/E074-progress-check.md). Off on the BXM-4-64.
+
+#### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (answered in `6007b5e`: the reference never forces a store and ignores `hcs_deadline_ms`; so do we. `EXP="-DEXP_HCS_MS=n"` still forces one)
+
+Tested again in [E081](logRefs/36.29.52.182/E081-forced-store.md) with the reset sequence of E074 to E076: after a store that is forced
+during a geometry job, the next jobs are right. The hang below was our bug. Not run on the BXM-4-64.
 
 [E059](logRefs/36.29.52.182/E059-hcs-watchdog.md) implements HCS from `scheduler.md` ("if the store does
 not complete in the configured time, the firmware forces the switch"), the public
@@ -249,6 +289,8 @@ logs)`) and `MAIN_133`. With a 1 ms deadline:
 - the profile and mode flags are ignored.
 
 The mainline host enables none of this.
+
+**Answer (`6007b5e`, `scheduler.md`):** a store is never forced, of any data master, and the deadline, the profiles, `MODE_RAND` and `SRESET_EN` have no effect. `0x0430` only means something after `TA_FINISHED`. The firmware now ignores `hcs_deadline_ms`; `EXP="-DEXP_HCS_MS=n"` keeps the forced switch for experiments.
 
 #### Q43 — TA context store: which public fields are the "task sizes"? (answered in `769e2ba`: `vdm_context_resume_task0..2`, `task0` ORed with `cmd_geom.regs.vdm_context_resume_task0_size`; sources from render context `+0x130`; end at `TA_FINISHED`; implemented in E058)
 

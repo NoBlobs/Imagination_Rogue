@@ -1,0 +1,117 @@
+From 0cbe5431c00504d34f849b3aeb809245132d46f7 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 07:33:48 -0300
+Subject: [PATCH] pco: Fix the size and the levels of images with a stride
+
+The second word of the texture state of these images has other fields: the
+number of levels is where the base level of the other images is, and the
+stride is where their depth and number of levels are. So textureSize()
+gave half of the size of a linear image, and textureQueryLevels() a part
+of its stride.
+
+Found on a BXE-2-32 with dEQP-VK.image.host_image_copy.dispatch_*.linear.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/usclib/tex.cl | 50 +++++++++++++++++++------------
+ 1 file changed, 31 insertions(+), 19 deletions(-)
+
+diff --git a/src/imagination/pco/usclib/tex.cl b/src/imagination/pco/usclib/tex.cl
+index 58ada4d0b4e..2fa0b43987a 100644
+--- a/src/imagination/pco/usclib/tex.cl
++++ b/src/imagination/pco/usclib/tex.cl
+@@ -13,14 +13,37 @@
+ #include "libcl.h"
+ #include "util/u_math.h"
+ 
++/* The images with a stride have other fields in the bits of the base level, the
++ * depth and the number of levels.
++ */
++static struct ROGUE_TEXSTATE_IMAGE_WORD1
++unpack_image_word1(uint4 tex_state)
++{
++   uint32_t texstate_image_word0[] = {tex_state.x, tex_state.y};
++   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
++   struct ROGUE_TEXSTATE_IMAGE_WORD0 texstate_image_struct0;
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct1;
++
++   ROGUE_TEXSTATE_IMAGE_WORD0_unpack(texstate_image_word0, &texstate_image_struct0);
++   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct1);
++
++   if (texstate_image_struct0.textype == ROGUE_TEXSTATE_TEXTYPE_STRIDE) {
++      struct ROGUE_TEXSTATE_STRIDE_IMAGE_WORD1 texstate_stride_struct;
++
++      ROGUE_TEXSTATE_STRIDE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_stride_struct);
++
++      texstate_image_struct1.num_mip_levels = texstate_stride_struct.num_mip_levels;
++      texstate_image_struct1.baselevel = 0;
++      texstate_image_struct1.depth = 0;
++   }
++
++   return texstate_image_struct1;
++}
+ 
+ uint
+ usclib_tex_state_levels(uint4 tex_state)
+ {
+-   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
+-   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct;
+-
+-   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct);
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct = unpack_image_word1(tex_state);
+ 
+    return texstate_image_struct.num_mip_levels;
+ }
+@@ -39,10 +62,7 @@ usclib_tex_state_samples(uint4 tex_state)
+ uint2
+ usclib_tex_state_address(uint4 tex_state)
+ {
+-   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
+-   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct;
+-
+-   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct);
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct = unpack_image_word1(tex_state);
+ 
+    uint64_t addr = texstate_image_struct.texaddr;
+ 
+@@ -52,10 +72,7 @@ usclib_tex_state_address(uint4 tex_state)
+ uint
+ usclib_tex_state_array_max(uint4 tex_state)
+ {
+-   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
+-   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct;
+-
+-   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct);
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct = unpack_image_word1(tex_state);
+ 
+    return texstate_image_struct.depth;
+ }
+@@ -64,12 +81,10 @@ uint3
+ usclib_tex_state_size(uint4 tex_state, uint num_comps, enum glsl_sampler_dim dim, bool is_array, bool is_image, uint lod)
+ {
+    uint32_t texstate_image_word0[] = {tex_state.x, tex_state.y};
+-   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
+    struct ROGUE_TEXSTATE_IMAGE_WORD0 texstate_image_struct0;
+-   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct1;
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct1 = unpack_image_word1(tex_state);
+ 
+    ROGUE_TEXSTATE_IMAGE_WORD0_unpack(texstate_image_word0, &texstate_image_struct0);
+-   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct1);
+ 
+    lod += texstate_image_struct1.baselevel;
+ 
+@@ -96,10 +111,7 @@ usclib_tex_state_size(uint4 tex_state, uint num_comps, enum glsl_sampler_dim dim
+ uint
+ usclib_tex_state_base_level(uint4 tex_state)
+ {
+-   uint32_t texstate_image_word1[] = {tex_state.z, tex_state.w};
+-   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct;
+-
+-   ROGUE_TEXSTATE_IMAGE_WORD1_unpack(texstate_image_word1, &texstate_image_struct);
++   struct ROGUE_TEXSTATE_IMAGE_WORD1 texstate_image_struct = unpack_image_word1(tex_state);
+ 
+    return texstate_image_struct.baselevel;
+ }
+-- 
+2.56.1
+

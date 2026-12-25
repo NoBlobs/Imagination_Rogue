@@ -1,0 +1,33 @@
+From 33440fac87ecfb7fd01e7c9864b345153ece4817 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 11:38:34 -0300
+Subject: [PATCH] pvr: Handle the vertex stages of VK_KHR_synchronization2
+
+INDEX_INPUT, VERTEX_ATTRIBUTE_INPUT and PRE_RASTERIZATION_SHADERS were
+missing, so a semaphore or a barrier with only these stages didn't wait for
+anything.
+
+Fixes dEQP-VK.synchronization2.cross_instance.*_read_vertex_input.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_pipeline.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
+index 091b9366d6e..fe10d272b0d 100644
+--- a/src/imagination/vulkan/pvr_pipeline.h
++++ b/src/imagination/vulkan/pvr_pipeline.h
+@@ -214,6 +214,9 @@ pvr_stage_mask(VkPipelineStageFlags2 stage_mask)
+ 
+    if (stage_mask & (VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+                      VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT |
++                     VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
++                     VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
++                     VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
+                      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                      VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT |
+-- 
+2.56.1
+

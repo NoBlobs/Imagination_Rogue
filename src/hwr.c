@@ -22,8 +22,6 @@
 
 /** ``CR_TIMER`` deadline of the pending store per data master (0: none). */
 static uint64_t hcs_deadline[DM_MAX];
-/** The last ``hcs_deadline_ms`` seen, to trace a change (``MAIN_133``). */
-static uint32_t hcs_ms_seen;
 #define CR_PM_PAGE_MANAGEOP         0x02A0
 
 /**
@@ -73,7 +71,8 @@ static uint32_t running_job_ref(const struct dm_state *s)
  *    job, then resume scheduling.
  *
  * Args:
- *     reason: ``HWR_REASON_MMU_FAULT`` or ``HWR_REASON_LOCKUP``.
+ *     reason: ``HWR_REASON_MMU_FAULT``, ``HWR_REASON_LOCKUP`` or
+ *         ``HWR_REASON_OVERRUN``.
  *     mmu_status: ``BIF_FAULT_BANK0_MMU_STATUS`` of a page fault, else 0.
  *     req_status: ``BIF_FAULT_BANK0_REQ_STATUS`` of a page fault, else 0;
  *         its address field is reported as the fault address.
@@ -113,7 +112,7 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 	if (g.sysdata) {
 		g.sysdata->hwr_state_flags &= ~HWR_HARDWARE_OK;
 		g.sysdata->hwr_state_flags |= HWR_RESET_IN_PROGRESS |
-			(reason == HWR_REASON_LOCKUP ? HWR_GENERAL_LOCKUP : 0);
+			(reason != HWR_REASON_MMU_FAULT ? HWR_GENERAL_LOCKUP : 0);
 	}
 	for (uint32_t d = 0; d < DM_MAX; d++) {
 		if (busy & (1u << d)) {
@@ -196,12 +195,14 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 		if (!(busy & (1u << d)))
 			continue;
 		bool g_dm = guilty & (1u << d);
-		uint32_t why = pf ? (g_dm ? CONTEXT_RESET_REASON_GUILTY_LOCKUP :
-					    CONTEXT_RESET_REASON_INNOCENT_LOCKUP) :
-				    (g_dm ? CONTEXT_RESET_REASON_GUILTY_OVERRUNING :
-					    CONTEXT_RESET_REASON_INNOCENT_OVERRUNING);
+		uint32_t why = reason != HWR_REASON_OVERRUN ?
+			(g_dm ? CONTEXT_RESET_REASON_GUILTY_LOCKUP :
+				CONTEXT_RESET_REASON_INNOCENT_LOCKUP) :
+			(g_dm ? CONTEXT_RESET_REASON_GUILTY_OVERRUNING :
+				CONTEXT_RESET_REASON_INNOCENT_OVERRUNING);
 
-		stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : HWRTYPE_OVERRUN,
+		stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : reason == HWR_REASON_OVERRUN ?
+			      HWRTYPE_OVERRUN : HWRTYPE_UNKNOWNFAILURE,
 			      pf ? req_status : 0, pf ? mmu_status : 0, lost[d].pc, ev,
 			      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);
 		stats_notify_context_reset(lost[d].ctx, d, why, lost[d].job_ref, lost[d].pc,
@@ -220,34 +221,28 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 
 /* ----------------------------------------- hard context switch (HCS) */
 /*
- * scheduler.md "Preemption": a context-store request arms the HCS watchdog;
- * if the store does not complete in time the firmware forces the switch.
- * The time is runtime_cfg.hcs_deadline_ms (public). Assumptions (Q44): 0
- * (what the mainline host leaves) disables it, and forcing the switch is a
- * recovery of the data master, as the public "Triggered HCS (see HWR logs)"
- * suggests. The deadlines are declared at the top of the file.
+ * The reference never forces a store and ignores runtime_cfg.hcs_deadline_ms
+ * (scheduler.md "Hard context switch"): a healthy geometry store can take more
+ * than a second. A store that never ends is found by the deadline of the
+ * context and by the progress check. Build with EXP="-DEXP_HCS_MS=n" to force
+ * a store after n ms, by a recovery that discards the interrupted command.
+ * The deadlines are declared at the top of the file.
  */
 
 /**
- * Arm the HCS watchdog for a context-store request.
+ * Arm the HCS watchdog for a context-store request (only with ``EXP_HCS_MS``).
  *
  * Args:
  *     dm: The data master asked to store its context.
  */
 void hcs_arm(uint32_t dm)
 {
-	uint32_t ms = g.runtime_cfg ? g.runtime_cfg->hcs_deadline_ms : 0;
-
 #ifdef EXP_HCS_MS
-	ms = EXP_HCS_MS;        /* test knob: the mainline host leaves it at 0 */
-#endif
-
-	if (ms != hcs_ms_seen) {
-		hcs_ms_seen = ms;
-		TRACE(SFID_MAIN_133, ms);
-	}
 	if (dm < DM_MAX)
-		hcs_deadline[dm] = ms ? gpu_timer() + (uint64_t)g.timer_ticks_per_ms * ms : 0;
+		hcs_deadline[dm] = gpu_timer() + (uint64_t)g.timer_ticks_per_ms * EXP_HCS_MS;
+#else
+	(void)dm;
+#endif
 }
 
 /**
@@ -283,10 +278,182 @@ static bool hcs_check(uint64_t now)
 		      (uint32_t)(dl >> 32), (uint32_t)dl);
 		TRACE(SFID_MAIN_132, d);
 		memset(hcs_deadline, 0, sizeof(hcs_deadline));
-		hwr_recover(HWR_REASON_LOCKUP, 0, 0, 1u << d);
+		hwr_recover(HWR_REASON_OVERRUN, 0, 0, 1u << d);
 		return true;
 	}
 	return false;
+}
+
+/* --------------------------------------------- progress check (Q45) */
+#if BVNC_PROGRESS_CHECK
+/** Time between two checks of a data master, in ``CR_TIMER`` ticks. */
+#define PROGRESS_PERIOD         31250u
+/** USC slots, one nibble each in ``CR_USC_SLOT_DM`` (two 64-bit words). */
+#define USC_SLOTS               32u
+#define CR_USC_SLOT_DM          0x4178
+/** State register of USC slot 0; slot n at ``+8n``. */
+#define CR_USC_SLOT_STATE       0x41D8
+/**
+ * Most times that the state of the slots is read in one check; a difference
+ * is progress. A shader that waits for memory changes its state in few of
+ * the reads (E084), so a check only gives up after many of them.
+ */
+#define USC_STATE_READS         32u
+/** Most registers sampled for a data master. */
+#define PROGRESS_REGS           8u
+
+/** A sampled register, with the selector to write 0 to first (0: none). */
+struct progress_reg { uint16_t reg, sel; };
+
+/**
+ * What each kind of data master is sampled from (``hardware-recovery.md``
+ * "What is sampled"); a 0 ends the list.
+ */
+static const struct progress_reg progress_regs[3][PROGRESS_REGS] = {
+	/* geometry */
+	{ { 0x40E0, 0 }, { 0x4600, 0x8000 }, { 0x5000, 0 }, { 0x5020, 0 },
+	  { 0x5028, 0 }, { 0x5030, 0 }, { 0x5060, 0 } },
+	/* fragment and transfer */
+	{ { 0x40D8, 0 }, { 0x4600, 0x8000 }, { 0x5038, 0 }, { 0x5040, 0 },
+	  { 0x5048, 0 }, { 0x5050, 0 }, { 0x5058, 0x83E0 }, { 0x5068, 0x8238 } },
+	/* compute */
+	{ { 0x40F8, 0 }, { 0x4600, 0x8000 } },
+};
+
+/** The progress check of each data master. */
+static struct {
+	/** ``CR_TIMER`` of the next check. */
+	uint64_t next;
+	/** The last sample: registers, slots in use, state of each slot. */
+	uint64_t reg[PROGRESS_REGS], state[USC_SLOTS];
+	uint32_t slots;
+	/** Checks without progress left before it is a lockup. */
+	uint32_t budget;
+	/** The last check saw progress. */
+	bool moving;
+} prog[DM_MAX];
+
+/**
+ * Get the row of :c:data:`progress_regs` of a data master, which is also its
+ * number in the USC slot nibbles.
+ *
+ * Args:
+ *     dm: The data master.
+ *
+ * Returns:
+ *     0 geometry, 1 fragment, 2 compute, or -1 when it is not checked.
+ */
+static int progress_kind(uint32_t dm)
+{
+	return dm == DM_GEOM ? 0 : dm == DM_FRAG ? 1 : dm == DM_CDM ? 2 : -1;
+}
+
+/**
+ * Sample a data master and compare with its previous sample.
+ *
+ * Args:
+ *     dm: The data master.
+ *     kind: Its row, from :c:func:`progress_kind`.
+ *
+ * Returns:
+ *     ``true`` when anything moved.
+ */
+static bool progress_sample(uint32_t dm, uint32_t kind)
+{
+	uint32_t slots = 0;
+	bool moved = false;
+
+	for (uint32_t i = 0; i < PROGRESS_REGS && progress_regs[kind][i].reg; i++) {
+		uint64_t v;
+
+		if (progress_regs[kind][i].sel)
+			bcast_write32(progress_regs[kind][i].sel, 0);
+		v = cr_read64(progress_regs[kind][i].reg);
+		moved |= v != prog[dm].reg[i];
+		prog[dm].reg[i] = v;
+	}
+	for (uint32_t w = 0; w < 2; w++) {
+		uint64_t dmap = cr_read64(CR_USC_SLOT_DM + 8 * w);
+
+		for (uint32_t i = 0; i < 16; i++)
+			if (((uint32_t)(dmap >> (4 * i)) & 0xF) == kind)
+				slots |= 1u << (16 * w + i);
+	}
+	moved |= slots != prog[dm].slots;
+	prog[dm].slots = slots;
+	/* The first round is always whole: it is the sample of the next check. */
+	for (uint32_t n = 0; slots && n < USC_STATE_READS && (!n || !moved); n++) {
+		for (uint32_t i = 0; i < USC_SLOTS; i++) {
+			if (!(slots & (1u << i)))
+				continue;
+			uint64_t v = cr_read64(CR_USC_SLOT_STATE + 8 * i);
+
+			moved |= v != prog[dm].state[i];
+			prog[dm].state[i] = v;
+		}
+	}
+	return moved;
+}
+
+/**
+ * Look for a data master in which nothing moves any more.
+ *
+ * Each running data master is checked every :c:macro:`PROGRESS_PERIOD`. A
+ * check without progress uses up its budget; at 0 it is a lockup, unless
+ * another data master was moving at its last check. A geometry stopped by
+ * the out-of-memory handling is not checked.
+ *
+ * With several data masters running none can be blamed, so all are reported
+ * as innocent.
+ *
+ * Args:
+ *     now: The current ``CR_TIMER``.
+ */
+static void progress_check(uint64_t now)
+{
+	for (uint32_t d = 0; d < DM_MAX; d++) {
+		int kind = progress_kind(d);
+		uint32_t busy = 0;
+		bool other = false;
+
+		if (kind < 0 || !dms[d].busy || now < prog[d].next)
+			continue;
+		prog[d].next = now + PROGRESS_PERIOD;
+		if (d == DM_GEOM && spm_active())
+			continue;
+		prog[d].moving = progress_sample(d, (uint32_t)kind);
+		if (prog[d].moving) {
+			prog[d].budget = d == DM_CDM ? 15 : 3;
+			continue;
+		}
+		if (prog[d].budget && --prog[d].budget)
+			continue;
+		for (uint32_t o = 0; o < DM_MAX; o++) {
+			if (!dms[o].busy)
+				continue;
+			busy |= 1u << o;
+			other |= o != d && prog[o].moving;
+		}
+		if (other) {
+			prog[d].budget = 1;
+			continue;
+		}
+		TRACE(SFID_DBG_4, 0xE0740300u | d, dms[d].ctx, (uint32_t)(now - dms[d].kick_time));
+		hwr_recover(HWR_REASON_LOCKUP, 0, 0, busy == 1u << d ? busy : 0);
+		return;
+	}
+}
+#endif
+
+void hwr_progress_arm(uint32_t dm)
+{
+#if BVNC_PROGRESS_CHECK
+	prog[dm].next = dms[dm].kick_time + PROGRESS_PERIOD;
+	prog[dm].budget = dm == DM_CDM ? 16 : 4;
+	prog[dm].moving = true;
+#else
+	(void)dm;
+#endif
 }
 
 /**
@@ -294,8 +461,9 @@ static bool hcs_check(uint64_t now)
  *
  * Compares each busy data master's run time with its context's
  * ``max_deadline_ms`` (or :c:macro:`HWR_TIMEOUT_DEFAULT_MS`) and starts a
- * lockup recovery for the first one over it. A context store that missed
- * its HCS deadline is recovered first.
+ * recovery for the first one over it. A context store that missed its HCS
+ * deadline is recovered first. The deadlines come before the progress check
+ * (:c:func:`progress_check`).
  */
 void hwr_watchdog(void)
 {
@@ -317,8 +485,11 @@ void hwr_watchdog(void)
 
 		if (now - dms[d].kick_time > limit) {
 			TRACE(SFID_HWR_1, d, dms[d].ctx);
-			hwr_recover(HWR_REASON_LOCKUP, 0, 0, 1u << d);
+			hwr_recover(HWR_REASON_OVERRUN, 0, 0, 1u << d);
 			return;
 		}
 	}
+#if BVNC_PROGRESS_CHECK
+	progress_check(now);
+#endif
 }

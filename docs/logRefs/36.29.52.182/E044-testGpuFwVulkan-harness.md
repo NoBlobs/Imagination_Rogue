@@ -12,7 +12,7 @@ the pixels are actually checked?
   - GNU C23 for GCC, independent of the CPU architecture;
   - shaders embedded as SPIR-V arrays;
   - written only from the public Vulkan API and `docsClean`;
-  - documented in `docs/firmware/test-harness.rst`.
+  - documented in `docs/acceptance-tests/testgpufwvulkan.rst` (then `docs/firmware/test-harness.rst`).
 - **Tests:** `multiframe` (`pre-3d`), `pre-ta`, `pre-cdm`, `xfer`, `bigpb`.
 - **Its own checks:** on the development PC's NVIDIA GTX 1060, `testGpuFwVulkan -k all` passes
   every test. That includes `--iters 200`, NPOT sizes and `bigpb` at 8 M triangles.

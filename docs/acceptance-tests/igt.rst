@@ -7,8 +7,8 @@ IGT GPU Tools
 
 `IGT GPU Tools <https://gitlab.freedesktop.org/drm/igt-gpu-tools>`_
 (``igt-gpu-tools``) is the test suite of the Linux DRM subsystem, used by the
-kernel's own CI. It has no ``powervr``-specific tests, and the K1 GPU is a
-render-only device with no display, so only the generic DRM tests apply:
+kernel's own CI. It has no ``powervr``-specific tests, and both GPUs are
+render-only devices with no display, so only the generic DRM tests apply:
 
 .. list-table::
    :header-rows: 1
@@ -39,4 +39,5 @@ On the board, with ``powervr`` loaded:
 Results
 =======
 
-Not run yet.
+Not run yet, on either board. ``testGpuFwLinuxPvr`` already covers the sync objects
+and the dma-buf export and import of ``powervr`` (:doc:`testgpufwlinuxpvr`).

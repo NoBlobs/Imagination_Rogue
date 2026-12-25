@@ -1,0 +1,1169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 13:50:08 -0300
+Subject: [PATCH] drm/imagination: Survive an unbind while files are open
+
+pvr_remove() frees everything at once, but the files that are open at
+that moment still use it. Unbinding the driver, or removing the device,
+while an application has the render node open then ends in one of these:
+
+ - Closing the file frees its contexts and memory, which uses the
+   firmware objects, page tables, queues and locks that are gone.
+ - The jobs that the firmware had never end, and whoever waits for their
+   fences waits forever.
+ - Memory is unmapped from DMA after the driver was unbound, when the
+   DMA configuration of the device is gone: an oops in
+   arch_sync_dma_for_cpu() on riscv.
+
+Split the removal in two. pvr_remove() stops what concerns the hardware:
+
+ - Unplug the device first, which waits for the ioctls in progress. No
+   job is sent to the firmware after that.
+ - Stop the schedulers and the GPU, then end the jobs with an error, also
+   those that wait for space in a CCB.
+ - Unmap all of the memory from DMA. For that, keep lists of the objects
+   and of the pages of the page tables that are mapped.
+
+What the files may use is freed by a managed action of the DRM device,
+when the last reference on it is dropped. A context can outlive its file,
+because the fences of its jobs reference it, and so can a VM context, so
+they hold a reference on the device. This last reference may be dropped
+by work of the driver, which must not run on a workqueue that the release
+destroys: add one for the module.
+
+DRM_IOCTL_PVR_GET_CONTEXT_STATE did not check for an unplugged device,
+unlike the other ioctls. Do it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_ccb.c     |  28 +++++
+ drivers/gpu/drm/imagination/pvr_ccb.h     |   1 +
+ drivers/gpu/drm/imagination/pvr_context.c |   7 ++
+ drivers/gpu/drm/imagination/pvr_device.c  |  40 +++++--
+ drivers/gpu/drm/imagination/pvr_device.h  |  20 ++++
+ drivers/gpu/drm/imagination/pvr_drv.c     | 121 ++++++++++++++++++----
+ drivers/gpu/drm/imagination/pvr_drv.h     |   3 +
+ drivers/gpu/drm/imagination/pvr_fw.c      |   9 +-
+ drivers/gpu/drm/imagination/pvr_fw_mips.h |   3 +
+ drivers/gpu/drm/imagination/pvr_gem.c     |  89 ++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_gem.h     |  10 ++
+ drivers/gpu/drm/imagination/pvr_mmu.c     |  53 ++++++++--
+ drivers/gpu/drm/imagination/pvr_mmu.h     |   1 +
+ drivers/gpu/drm/imagination/pvr_power.c   |   6 +-
+ drivers/gpu/drm/imagination/pvr_queue.c   |  60 +++++++++--
+ drivers/gpu/drm/imagination/pvr_queue.h   |   1 +
+ drivers/gpu/drm/imagination/pvr_vm.c      |  28 ++++-
+ drivers/gpu/drm/imagination/pvr_vm_mips.c |  37 +++++--
+ drivers/gpu/drm/imagination/pvr_vm_mips.h |   2 +
+ 19 files changed, 462 insertions(+), 57 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_ccb.c b/drivers/gpu/drm/imagination/pvr_ccb.c
+index efdfd2d33..d0549b4b2 100644
+--- a/drivers/gpu/drm/imagination/pvr_ccb.c
++++ b/drivers/gpu/drm/imagination/pvr_ccb.c
+@@ -11,6 +11,7 @@
+ #include "pvr_gem.h"
+ #include "pvr_power.h"
+ 
++#include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+ #include <drm/drm_print.h>
+ #include <linux/compiler.h>
+@@ -547,6 +548,26 @@ void pvr_kccb_wake_up_waiters(struct pvr_device *pvr_dev)
+ 	mutex_unlock(&pvr_dev->kccb.ccb.lock);
+ }
+ 
++/**
++ * pvr_kccb_cancel_waiters() - Release the jobs that wait for a KCCB slot
++ * @pvr_dev: Target PowerVR device, unplugged and with its schedulers stopped.
++ *
++ * The firmware no longer frees slots, and nothing is sent to it any more.
++ */
++void pvr_kccb_cancel_waiters(struct pvr_device *pvr_dev)
++{
++	struct pvr_kccb_fence *fence, *tmp_fence;
++
++	mutex_lock(&pvr_dev->kccb.ccb.lock);
++	list_for_each_entry_safe(fence, tmp_fence, &pvr_dev->kccb.waiters, node) {
++		list_del(&fence->node);
++		dma_fence_signal(&fence->base);
++		dma_fence_put(&fence->base);
++	}
++	pvr_dev->kccb.reserved_count = 0;
++	mutex_unlock(&pvr_dev->kccb.ccb.lock);
++}
++
+ /**
+  * pvr_kccb_fini() - Cleanup device KCCB
+  * @pvr_dev: Target PowerVR device
+@@ -670,6 +691,12 @@ pvr_kccb_reserve_slot(struct pvr_device *pvr_dev, struct dma_fence *f)
+ 
+ 	mutex_lock(&pvr_dev->kccb.ccb.lock);
+ 
++	/* The job won't be sent, see pvr_queue_run_job(). */
++	if (drm_dev_is_unplugged(from_pvr_device(pvr_dev))) {
++		pvr_kccb_fence_put(f);
++		goto out_unlock;
++	}
++
+ 	used_count = pvr_kccb_used_slot_count_locked(pvr_dev);
+ 	if (pvr_dev->kccb.reserved_count >= pvr_kccb_capacity(pvr_dev) - used_count) {
+ 		dma_fence_init(&fence->base, &pvr_kccb_fence_ops,
+@@ -683,6 +710,7 @@ pvr_kccb_reserve_slot(struct pvr_device *pvr_dev, struct dma_fence *f)
+ 		pvr_dev->kccb.reserved_count++;
+ 	}
+ 
++out_unlock:
+ 	mutex_unlock(&pvr_dev->kccb.ccb.lock);
+ 
+ 	return out_fence;
+diff --git a/drivers/gpu/drm/imagination/pvr_ccb.h b/drivers/gpu/drm/imagination/pvr_ccb.h
+index 74b6323a1..f9b201586 100644
+--- a/drivers/gpu/drm/imagination/pvr_ccb.h
++++ b/drivers/gpu/drm/imagination/pvr_ccb.h
+@@ -44,6 +44,7 @@ struct pvr_ccb {
+ };
+ 
+ int pvr_kccb_init(struct pvr_device *pvr_dev);
++void pvr_kccb_cancel_waiters(struct pvr_device *pvr_dev);
+ void pvr_kccb_fini(struct pvr_device *pvr_dev);
+ int pvr_fwccb_init(struct pvr_device *pvr_dev);
+ void pvr_ccb_fini(struct pvr_ccb *ccb);
+diff --git a/drivers/gpu/drm/imagination/pvr_context.c b/drivers/gpu/drm/imagination/pvr_context.c
+index 8c36e4644..60124d923 100644
+--- a/drivers/gpu/drm/imagination/pvr_context.c
++++ b/drivers/gpu/drm/imagination/pvr_context.c
+@@ -16,6 +16,7 @@
+ #include "pvr_vm.h"
+ 
+ #include <drm/drm_auth.h>
++#include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+ 
+ #include <linux/bug.h>
+@@ -298,6 +299,9 @@ int pvr_context_create(struct pvr_file *pvr_file, struct drm_pvr_ioctl_create_co
+ 	if (!ctx)
+ 		return -ENOMEM;
+ 
++	/* A fence can keep the context after its file, and the driver, are gone. */
++	drm_dev_get(from_pvr_device(pvr_dev));
++
+ 	ctx->data_size = ctx_size;
+ 	ctx->type = args->type;
+ 	ctx->flags = args->flags;
+@@ -370,6 +374,7 @@ int pvr_context_create(struct pvr_file *pvr_file, struct drm_pvr_ioctl_create_co
+ 
+ err_free_ctx:
+ 	kfree(ctx);
++	drm_dev_put(from_pvr_device(pvr_dev));
+ 	return err;
+ }
+ 
+@@ -391,6 +396,8 @@ pvr_context_release(struct kref *ref_count)
+ 	kfree(ctx->data);
+ 	pvr_vm_context_put(ctx->vm_ctx);
+ 	kfree(ctx);
++
++	drm_dev_put(from_pvr_device(pvr_dev));
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/imagination/pvr_device.c b/drivers/gpu/drm/imagination/pvr_device.c
+index 378086938..8356146a5 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.c
++++ b/drivers/gpu/drm/imagination/pvr_device.c
+@@ -5,10 +5,13 @@
+ #include "pvr_device_info.h"
+ 
+ #include "pvr_fw.h"
++#include "pvr_gem.h"
++#include "pvr_mmu.h"
+ #include "pvr_power.h"
+ #include "pvr_queue.h"
+ #include "pvr_rogue_cr_defs.h"
+ #include "pvr_stream.h"
++#include "pvr_vm_mips.h"
+ #include "pvr_vm.h"
+ 
+ #include <drm/drm_print.h>
+@@ -794,17 +797,42 @@ pvr_device_init(struct pvr_device *pvr_dev)
+ }
+ 
+ /**
+- * pvr_device_fini() - Deinitialize a PowerVR device
++ * pvr_device_stop() - Turn a PowerVR device off for good
+  * @pvr_dev: Target PowerVR device.
++ *
++ * Neither the hardware nor the resources that belong to the binding of the driver
++ * are used past this point. The memory shared with the firmware is still there.
+  */
+ void
+-pvr_device_fini(struct pvr_device *pvr_dev)
++pvr_device_stop(struct pvr_device *pvr_dev)
+ {
+-	/*
+-	 * Deinitialization stages are performed in reverse order compared to
+-	 * the initialization stages in pvr_device_init().
+-	 */
++	pvr_power_shutdown(pvr_dev);
+ 	pvr_device_irq_fini(pvr_dev);
++}
++
++/**
++ * pvr_device_unmap_dma() - Unmap all memory of a PowerVR device from it
++ * @pvr_dev: Target PowerVR device, unplugged. pvr_device_stop() must have been called.
++ *
++ * The memory itself is still there for those who have references on it.
++ */
++void
++pvr_device_unmap_dma(struct pvr_device *pvr_dev)
++{
++	pvr_gem_device_unmap_dma(pvr_dev);
++	pvr_mmu_device_unmap_dma(pvr_dev);
++
++	if (pvr_dev->fw_dev.processor_type == PVR_FW_PROCESSOR_TYPE_MIPS)
++		pvr_vm_mips_unmap_dma(pvr_dev);
++}
++
++/**
++ * pvr_device_fini() - Deinitialize a PowerVR device
++ * @pvr_dev: Target PowerVR device. pvr_device_stop() must have been called.
++ */
++void
++pvr_device_fini(struct pvr_device *pvr_dev)
++{
+ 	pvr_device_gpu_fini(pvr_dev);
+ }
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index f4d1717e1..742faae13 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -342,6 +342,24 @@ struct pvr_device {
+ 	 */
+ 	struct rw_semaphore reset_sem;
+ 
++	/**
++	 * @dma: What is mapped for DMA, to unmap it when the driver is unbound: the
++	 * open files keep the memory for longer, but the mappings can't outlive that.
++	 */
++	struct {
++		/** @dma.gem_lock: Protects @dma.gems and the mapping of its objects. */
++		struct mutex gem_lock;
++
++		/** @dma.gems: List of &struct pvr_gem_object. */
++		struct list_head gems;
++
++		/** @dma.mmu_lock: Protects @dma.mmu_pages and the mapping of its pages. */
++		spinlock_t mmu_lock;
++
++		/** @dma.mmu_pages: List of &struct pvr_mmu_backing_page. */
++		struct list_head mmu_pages;
++	} dma;
++
+ 	/** @sched_wq: Workqueue for schedulers. */
+ 	struct workqueue_struct *sched_wq;
+ 
+@@ -556,6 +574,8 @@ packed_bvnc_to_pvr_gpu_id(u64 bvnc, struct pvr_gpu_id *gpu_id)
+ }
+ 
+ int pvr_device_init(struct pvr_device *pvr_dev);
++void pvr_device_stop(struct pvr_device *pvr_dev);
++void pvr_device_unmap_dma(struct pvr_device *pvr_dev);
+ void pvr_device_fini(struct pvr_device *pvr_dev);
+ void pvr_device_reset(struct pvr_device *pvr_dev);
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index e2ae87225..11afa6d54 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -25,6 +25,7 @@
+ #include <drm/drm_file.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_ioctl.h>
++#include <drm/drm_managed.h>
+ 
+ #include <linux/err.h>
+ #include <linux/export.h>
+@@ -37,6 +38,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/workqueue.h>
+ #include <linux/xarray.h>
+ 
+ /**
+@@ -742,14 +744,25 @@ pvr_ioctl_destroy_context(struct drm_device *drm_dev, void *raw_args,
+  * Called from userspace with %DRM_IOCTL_PVR_GET_CONTEXT_STATE.
+  *
+  * Return:
+- *  * 0 on success, or
++ *  * 0 on success,
++ *  * -%EIO if the device is gone, or
+  *  * -%EINVAL if context not in context list.
+  */
+ static int
+ pvr_ioctl_get_context_state(struct drm_device *drm_dev, void *raw_args,
+ 			    struct drm_file *file)
+ {
+-	return pvr_context_get_state(to_pvr_file(file), raw_args);
++	int idx;
++	int err;
++
++	if (!drm_dev_enter(drm_dev, &idx))
++		return -EIO;
++
++	err = pvr_context_get_state(to_pvr_file(file), raw_args);
++
++	drm_dev_exit(idx);
++
++	return err;
+ }
+ 
+ /**
+@@ -1456,10 +1469,36 @@ static struct drm_driver pvr_drm_driver = {
+ 	.minor = PVR_DRIVER_MINOR,
+ 	.patchlevel = PVR_DRIVER_PATCHLEVEL,
+ 
+-	.gem_prime_import_sg_table = drm_gem_shmem_prime_import_sg_table,
++	.gem_prime_import_sg_table = pvr_gem_prime_import_sg_table,
+ 	.gem_create_object = pvr_gem_create_object,
+ };
+ 
++/**
++ * pvr_drm_device_release() - Free what the open files of a device may use
++ * @drm_dev: DRM device.
++ * @data: Unused.
++ *
++ * Called when the last reference on the device is dropped. That is in pvr_remove()
++ * when no file is open. Otherwise it is long after it: what the files hold uses the
++ * memory shared with the firmware, even though the GPU is off by then.
++ */
++static void
++pvr_drm_device_release(struct drm_device *drm_dev, void *data)
++{
++	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
++
++	WARN_ON(!xa_empty(&pvr_dev->job_ids));
++	WARN_ON(!xa_empty(&pvr_dev->free_list_ids));
++
++	xa_destroy(&pvr_dev->job_ids);
++	xa_destroy(&pvr_dev->free_list_ids);
++
++	pvr_device_fini(pvr_dev);
++	pvr_vm_bind_device_fini(pvr_dev);
++	pvr_queue_device_fini(pvr_dev);
++	pvr_context_device_fini(pvr_dev);
++}
++
+ static int
+ pvr_probe(struct platform_device *plat_dev)
+ {
+@@ -1482,6 +1521,10 @@ pvr_probe(struct platform_device *plat_dev)
+ 
+ 	init_rwsem(&pvr_dev->reset_sem);
+ 	mutex_init(&pvr_dev->mmu_flush_lock);
++	mutex_init(&pvr_dev->dma.gem_lock);
++	INIT_LIST_HEAD(&pvr_dev->dma.gems);
++	spin_lock_init(&pvr_dev->dma.mmu_lock);
++	INIT_LIST_HEAD(&pvr_dev->dma.mmu_pages);
+ 
+ 	pvr_context_device_init(pvr_dev);
+ 
+@@ -1504,17 +1547,27 @@ pvr_probe(struct platform_device *plat_dev)
+ 	if (err)
+ 		goto err_watchdog_fini;
+ 
+-	err = drm_dev_register(drm_dev, 0);
++	xa_init_flags(&pvr_dev->free_list_ids, XA_FLAGS_ALLOC1);
++	xa_init_flags(&pvr_dev->job_ids, XA_FLAGS_ALLOC1);
++
++	err = drmm_add_action(drm_dev, pvr_drm_device_release, NULL);
+ 	if (err)
+ 		goto err_device_fini;
+ 
+-	xa_init_flags(&pvr_dev->free_list_ids, XA_FLAGS_ALLOC1);
+-	xa_init_flags(&pvr_dev->job_ids, XA_FLAGS_ALLOC1);
++	err = drm_dev_register(drm_dev, 0);
++	if (err) {
++		/* The rest is done by pvr_drm_device_release(). */
++		pvr_device_stop(pvr_dev);
++		pm_runtime_enable(&plat_dev->dev);
++		pvr_watchdog_fini(pvr_dev);
++		pvr_power_domains_fini(pvr_dev);
++		return err;
++	}
+ 
+ 	return 0;
+ 
+ err_device_fini:
+-	pvr_power_shutdown(pvr_dev);
++	pvr_device_stop(pvr_dev);
+ 	pvr_device_fini(pvr_dev);
+ 	pm_runtime_enable(&plat_dev->dev);
+ 
+@@ -1539,24 +1592,28 @@ static void pvr_remove(struct platform_device *plat_dev)
+ 	struct drm_device *drm_dev = platform_get_drvdata(plat_dev);
+ 	struct pvr_device *pvr_dev = to_pvr_device(drm_dev);
+ 
+-	WARN_ON(!xa_empty(&pvr_dev->job_ids));
+-	WARN_ON(!xa_empty(&pvr_dev->free_list_ids));
++	/* Waits for the ioctls, and for the other users of the hardware. */
++	drm_dev_unplug(drm_dev);
++	pvr_watchdog_fini(pvr_dev);
+ 
+-	xa_destroy(&pvr_dev->job_ids);
+-	xa_destroy(&pvr_dev->free_list_ids);
++	/* The schedulers don't look before they write to the registers. */
++	down_write(&pvr_dev->reset_sem);
++	pvr_queue_device_pre_reset(pvr_dev);
++	up_write(&pvr_dev->reset_sem);
+ 
+-	pvr_power_shutdown(pvr_dev);
+-	pvr_device_fini(pvr_dev);
+-	drm_dev_unplug(drm_dev);
++	pvr_device_stop(pvr_dev);
+ 
+ 	/* Unplugged: pvr_power_device_resume() can no longer power the device up. */
+ 	pm_runtime_enable(drm_dev->dev);
+ 
+-	pvr_watchdog_fini(pvr_dev);
+-	pvr_vm_bind_device_fini(pvr_dev);
+-	pvr_queue_device_fini(pvr_dev);
+-	pvr_context_device_fini(pvr_dev);
++	pvr_queue_device_cancel_jobs(pvr_dev);
++
++	/* The mappings can't outlive the binding of the driver. */
++	pvr_device_unmap_dma(pvr_dev);
++
+ 	pvr_power_domains_fini(pvr_dev);
++
++	/* The rest is done by pvr_drm_device_release(), once all files are closed. */
+ }
+ 
+ static const struct pvr_device_data pvr_device_data_manual = {
+@@ -1603,7 +1660,33 @@ static struct platform_driver pvr_driver = {
+ 		.of_match_table = dt_match,
+ 	},
+ };
+-module_platform_driver(pvr_driver);
++
++struct workqueue_struct *pvr_release_wq;
++
++static int __init pvr_driver_init(void)
++{
++	int err;
++
++	pvr_release_wq = alloc_workqueue("powervr-release", WQ_UNBOUND, 0);
++	if (!pvr_release_wq)
++		return -ENOMEM;
++
++	err = platform_driver_register(&pvr_driver);
++	if (err)
++		destroy_workqueue(pvr_release_wq);
++
++	return err;
++}
++module_init(pvr_driver_init);
++
++static void __exit pvr_driver_exit(void)
++{
++	platform_driver_unregister(&pvr_driver);
++
++	/* Waits for the releases that are in progress. */
++	destroy_workqueue(pvr_release_wq);
++}
++module_exit(pvr_driver_exit);
+ 
+ MODULE_AUTHOR("Imagination Technologies Ltd.");
+ MODULE_DESCRIPTION(PVR_DRIVER_DESC);
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.h b/drivers/gpu/drm/imagination/pvr_drv.h
+index e156066c3..bc6680e7f 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.h
++++ b/drivers/gpu/drm/imagination/pvr_drv.h
+@@ -22,6 +22,9 @@
+ #define PVR_DRIVER_MINOR 2
+ #define PVR_DRIVER_PATCHLEVEL 0
+ 
++/* For the work that may drop the last reference on a device. */
++extern struct workqueue_struct *pvr_release_wq;
++
+ int pvr_get_uobj(u64 usr_ptr, u32 usr_size, u32 min_size, u32 obj_size, void *out);
+ int pvr_set_uobj(u64 usr_ptr, u32 usr_size, u32 min_size, u32 obj_size, const void *in);
+ int pvr_get_uobj_array(const struct drm_pvr_obj_array *in, u32 min_stride, u32 obj_size,
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index ca1801fc2..89fb989ff 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -1127,9 +1127,10 @@ pvr_fw_mts_schedule(struct pvr_device *pvr_dev, u32 val)
+  *
+  * Returns:
+  *  * 0 on success,
+- *  * -EBUSY if object is busy,
+- *  * -ETIMEDOUT on timeout, or
+- *  * -EIO if device is lost.
++ *  * -EBUSY if object is busy, or
++ *  * -ETIMEDOUT on timeout.
++ *
++ * Nothing is done, successfully, once the device is gone.
+  */
+ int
+ pvr_fw_structure_cleanup(struct pvr_device *pvr_dev, u32 type, struct pvr_fw_object *fw_obj,
+@@ -1146,7 +1147,7 @@ pvr_fw_structure_cleanup(struct pvr_device *pvr_dev, u32 type, struct pvr_fw_obj
+ 	down_read(&pvr_dev->reset_sem);
+ 
+ 	if (!drm_dev_enter(from_pvr_device(pvr_dev), &idx)) {
+-		err = -EIO;
++		err = 0;
+ 		goto err_up_read;
+ 	}
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_mips.h b/drivers/gpu/drm/imagination/pvr_fw_mips.h
+index a0c5c41c8..cae4c2a84 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_mips.h
++++ b/drivers/gpu/drm/imagination/pvr_fw_mips.h
+@@ -30,6 +30,9 @@ struct pvr_fw_mips_data {
+ 	/** @pt_dma_addr: DMA mappings of MIPS pagetable. */
+ 	dma_addr_t pt_dma_addr[PVR_MIPS_PT_PAGE_COUNT];
+ 
++	/** @pt_dma_unmapped: @pt_dma_addr is not valid any more. */
++	bool pt_dma_unmapped;
++
+ 	/** @boot_code_dma_addr: DMA address of MIPS boot code. */
+ 	dma_addr_t boot_code_dma_addr;
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_gem.c b/drivers/gpu/drm/imagination/pvr_gem.c
+index c4ff2bb8d..5d71f542c 100644
+--- a/drivers/gpu/drm/imagination/pvr_gem.c
++++ b/drivers/gpu/drm/imagination/pvr_gem.c
+@@ -5,6 +5,7 @@
+ #include "pvr_gem.h"
+ #include "pvr_vm.h"
+ 
++#include <drm/drm_drv.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_prime.h>
+ 
+@@ -13,9 +14,11 @@
+ #include <linux/dma-buf.h>
+ #include <linux/dma-direction.h>
+ #include <linux/dma-mapping.h>
++#include <linux/dma-resv.h>
+ #include <linux/err.h>
+ #include <linux/gfp.h>
+ #include <linux/iosys-map.h>
++#include <linux/list.h>
+ #include <linux/log2.h>
+ #include <linux/mutex.h>
+ #include <linux/pagemap.h>
+@@ -23,9 +26,60 @@
+ #include <linux/refcount.h>
+ #include <linux/scatterlist.h>
+ 
++/* Unmap an object for good. The caller must hold pvr_device::dma::gem_lock. */
++static void pvr_gem_object_unmap_dma(struct pvr_gem_object *pvr_obj)
++{
++	struct drm_gem_shmem_object *shmem_obj = shmem_gem_from_pvr_gem(pvr_obj);
++	struct drm_gem_object *obj = gem_from_pvr_gem(pvr_obj);
++
++	list_del_init(&pvr_obj->dma_node);
++
++	/* pvr_gem_object_vmap() and pvr_gem_object_vunmap() use the mapping too. */
++	dma_resv_lock(obj->resv, NULL);
++
++	if (shmem_obj->sgt && pvr_obj->import_attach) {
++		dma_buf_unmap_attachment(pvr_obj->import_attach, shmem_obj->sgt,
++					 DMA_BIDIRECTIONAL);
++		shmem_obj->sgt = NULL;
++	} else if (shmem_obj->sgt) {
++		__drm_gem_shmem_free_sgt_locked(shmem_obj);
++	}
++
++	dma_resv_unlock(obj->resv);
++}
++
++/**
++ * pvr_gem_device_unmap_dma() - Unmap all objects of a device from it
++ * @pvr_dev: The device, unplugged and powered off.
++ */
++void pvr_gem_device_unmap_dma(struct pvr_device *pvr_dev)
++{
++	struct pvr_gem_object *pvr_obj, *tmp;
++
++	mutex_lock(&pvr_dev->dma.gem_lock);
++	list_for_each_entry_safe(pvr_obj, tmp, &pvr_dev->dma.gems, dma_node)
++		pvr_gem_object_unmap_dma(pvr_obj);
++	mutex_unlock(&pvr_dev->dma.gem_lock);
++}
++
++static void pvr_gem_object_track_dma(struct pvr_device *pvr_dev, struct pvr_gem_object *pvr_obj)
++{
++	mutex_lock(&pvr_dev->dma.gem_lock);
++	list_add_tail(&pvr_obj->dma_node, &pvr_dev->dma.gems);
++	mutex_unlock(&pvr_dev->dma.gem_lock);
++}
++
+ static void pvr_gem_object_free(struct drm_gem_object *obj)
+ {
+ 	struct drm_gem_shmem_object *shmem_obj = to_drm_gem_shmem_obj(obj);
++	struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(obj);
++	struct pvr_device *pvr_dev = to_pvr_device(obj->dev);
++
++	/* Under the lock, for pvr_remove() to wait for it. */
++	mutex_lock(&pvr_dev->dma.gem_lock);
++	if (!list_empty(&pvr_obj->dma_node))
++		pvr_gem_object_unmap_dma(pvr_obj);
++	mutex_unlock(&pvr_dev->dma.gem_lock);
+ 
+ 	shmem_obj->pages_mark_dirty_on_put = true;
+ 	drm_gem_shmem_free(shmem_obj);
+@@ -335,6 +389,39 @@ struct drm_gem_object *pvr_gem_create_object(struct drm_device *drm_dev, size_t
+ 
+ 	gem_obj = gem_from_pvr_gem(pvr_obj);
+ 	gem_obj->funcs = &pvr_gem_object_funcs;
++	INIT_LIST_HEAD(&pvr_obj->dma_node);
++
++	return gem_obj;
++}
++
++/**
++ * pvr_gem_prime_import_sg_table() - Create an object from an attached dma-buf
++ * @drm_dev: DRM device importing the object.
++ * @attach: Attachment of the dma-buf.
++ * @sgt: The mapping of the attachment.
++ *
++ * Return: The new object, or an ERR_PTR() on failure.
++ */
++struct drm_gem_object *
++pvr_gem_prime_import_sg_table(struct drm_device *drm_dev,
++			      struct dma_buf_attachment *attach,
++			      struct sg_table *sgt)
++{
++	struct drm_gem_object *gem_obj;
++	int idx;
++
++	if (!drm_dev_enter(drm_dev, &idx))
++		return ERR_PTR(-ENODEV);
++
++	gem_obj = drm_gem_shmem_prime_import_sg_table(drm_dev, attach, sgt);
++	if (!IS_ERR(gem_obj)) {
++		struct pvr_gem_object *pvr_obj = gem_to_pvr_gem(gem_obj);
++
++		pvr_obj->import_attach = attach;
++		pvr_gem_object_track_dma(to_pvr_device(drm_dev), pvr_obj);
++	}
++
++	drm_dev_exit(idx);
+ 
+ 	return gem_obj;
+ }
+@@ -389,6 +476,8 @@ pvr_gem_object_create(struct pvr_device *pvr_dev, size_t size, u64 flags)
+ 		goto err_shmem_object_free;
+ 	}
+ 
++	pvr_gem_object_track_dma(pvr_dev, pvr_obj);
++
+ 	dma_sync_sgtable_for_device(drm_dev->dev, sgt, DMA_BIDIRECTIONAL);
+ 
+ 	/*
+diff --git a/drivers/gpu/drm/imagination/pvr_gem.h b/drivers/gpu/drm/imagination/pvr_gem.h
+index ccc33923d..261bfc33b 100644
+--- a/drivers/gpu/drm/imagination/pvr_gem.h
++++ b/drivers/gpu/drm/imagination/pvr_gem.h
+@@ -103,6 +103,11 @@ struct pvr_gem_object {
+ 	 */
+ 	u64 flags;
+ 
++	/** @dma_node: Node in the pvr_device::dma::gems list. */
++	struct list_head dma_node;
++
++	/** @import_attach: Attachment of an imported object, or %NULL. */
++	struct dma_buf_attachment *import_attach;
+ };
+ 
+ static_assert(offsetof(struct pvr_gem_object, base) == 0,
+@@ -119,6 +124,11 @@ static_assert(offsetof(struct pvr_gem_object, base) == 0,
+ /* Functions defined in pvr_gem.c */
+ 
+ struct drm_gem_object *pvr_gem_create_object(struct drm_device *drm_dev, size_t size);
++struct drm_gem_object *
++pvr_gem_prime_import_sg_table(struct drm_device *drm_dev,
++			      struct dma_buf_attachment *attach,
++			      struct sg_table *sgt);
++void pvr_gem_device_unmap_dma(struct pvr_device *pvr_dev);
+ 
+ struct pvr_gem_object *pvr_gem_object_create(struct pvr_device *pvr_dev,
+ 					     size_t size, u64 flags);
+diff --git a/drivers/gpu/drm/imagination/pvr_mmu.c b/drivers/gpu/drm/imagination/pvr_mmu.c
+index 4ec460595..867023094 100644
+--- a/drivers/gpu/drm/imagination/pvr_mmu.c
++++ b/drivers/gpu/drm/imagination/pvr_mmu.c
+@@ -250,6 +250,7 @@ struct pvr_mmu_backing_page {
+ /* private: internal use only */
+ 	struct page *raw_page;
+ 	struct pvr_device *pvr_dev;
++	struct list_head dma_node;
+ };
+ 
+ /**
+@@ -309,6 +310,11 @@ pvr_mmu_backing_page_init(struct pvr_mmu_backing_page *page,
+ 	page->host_ptr = host_ptr;
+ 	page->pvr_dev = pvr_dev;
+ 	page->raw_page = raw_page;
++
++	spin_lock(&pvr_dev->dma.mmu_lock);
++	list_add_tail(&page->dma_node, &pvr_dev->dma.mmu_pages);
++	spin_unlock(&pvr_dev->dma.mmu_lock);
++
+ 	kmemleak_alloc(page->host_ptr, PAGE_SIZE, 1, GFP_KERNEL);
+ 
+ 	return 0;
+@@ -322,6 +328,29 @@ pvr_mmu_backing_page_init(struct pvr_mmu_backing_page *page,
+ 	return err;
+ }
+ 
++/* The caller must hold pvr_device::dma::mmu_lock. */
++static void
++pvr_mmu_backing_page_unmap_dma(struct pvr_mmu_backing_page *page)
++{
++	list_del_init(&page->dma_node);
++	dma_unmap_page(from_pvr_device(page->pvr_dev)->dev, page->dma_addr,
++		       PVR_MMU_BACKING_PAGE_SIZE, DMA_TO_DEVICE);
++}
++
++/**
++ * pvr_mmu_device_unmap_dma() - Unmap all page tables of a device from it
++ * @pvr_dev: The device, unplugged and powered off.
++ */
++void pvr_mmu_device_unmap_dma(struct pvr_device *pvr_dev)
++{
++	struct pvr_mmu_backing_page *page, *tmp;
++
++	spin_lock(&pvr_dev->dma.mmu_lock);
++	list_for_each_entry_safe(page, tmp, &pvr_dev->dma.mmu_pages, dma_node)
++		pvr_mmu_backing_page_unmap_dma(page);
++	spin_unlock(&pvr_dev->dma.mmu_lock);
++}
++
+ /**
+  * pvr_mmu_backing_page_fini() - Teardown a MMU backing page.
+  * @page: Target backing page.
+@@ -329,7 +358,7 @@ pvr_mmu_backing_page_init(struct pvr_mmu_backing_page *page,
+  * This function performs the mirror operations to pvr_mmu_backing_page_init(),
+  * in reverse order:
+  *
+- * 1. Unmap the page from DMA-space,
++ * 1. Unmap the page from DMA-space, unless pvr_mmu_device_unmap_dma() did it,
+  * 2. Unmap the page from the CPU, and
+  * 3. Free the page.
+  *
+@@ -340,16 +369,16 @@ pvr_mmu_backing_page_init(struct pvr_mmu_backing_page *page,
+ static void
+ pvr_mmu_backing_page_fini(struct pvr_mmu_backing_page *page)
+ {
+-	struct device *dev;
++	struct pvr_device *pvr_dev = page->pvr_dev;
+ 
+ 	/* Do nothing if no allocation is present. */
+-	if (!page->pvr_dev)
++	if (!pvr_dev)
+ 		return;
+ 
+-	dev = from_pvr_device(page->pvr_dev)->dev;
+-
+-	dma_unmap_page(dev, page->dma_addr, PVR_MMU_BACKING_PAGE_SIZE,
+-		       DMA_TO_DEVICE);
++	spin_lock(&pvr_dev->dma.mmu_lock);
++	if (!list_empty(&page->dma_node))
++		pvr_mmu_backing_page_unmap_dma(page);
++	spin_unlock(&pvr_dev->dma.mmu_lock);
+ 
+ 	kmemleak_free(page->host_ptr);
+ 	vunmap(page->host_ptr);
+@@ -375,7 +404,7 @@ static void
+ pvr_mmu_backing_page_sync(struct pvr_mmu_backing_page *page, u32 flags)
+ {
+ 	struct pvr_device *pvr_dev = page->pvr_dev;
+-	struct device *dev;
++	int idx;
+ 
+ 	/*
+ 	 * Do nothing if no allocation is present. This may be the case if
+@@ -384,11 +413,15 @@ pvr_mmu_backing_page_sync(struct pvr_mmu_backing_page *page, u32 flags)
+ 	if (!pvr_dev)
+ 		return;
+ 
+-	dev = from_pvr_device(pvr_dev)->dev;
++	/* The page is not mapped once the device is gone. */
++	if (!drm_dev_enter(from_pvr_device(pvr_dev), &idx))
++		return;
+ 
+-	dma_sync_single_for_device(dev, page->dma_addr,
++	dma_sync_single_for_device(from_pvr_device(pvr_dev)->dev, page->dma_addr,
+ 				   PVR_MMU_BACKING_PAGE_SIZE, DMA_TO_DEVICE);
+ 
++	drm_dev_exit(idx);
++
+ 	pvr_mmu_set_flush_flags(pvr_dev, flags);
+ }
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_mmu.h b/drivers/gpu/drm/imagination/pvr_mmu.h
+index fb83b635c..e16abc9a1 100644
+--- a/drivers/gpu/drm/imagination/pvr_mmu.h
++++ b/drivers/gpu/drm/imagination/pvr_mmu.h
+@@ -89,6 +89,7 @@ struct sg_table;
+ #define PVR_PAGE_TABLE_ADDR_MASK (PVR_PAGE_TABLE_ADDR_SPACE_SIZE - 1)
+ 
+ void pvr_mmu_flush_request_all(struct pvr_device *pvr_dev);
++void pvr_mmu_device_unmap_dma(struct pvr_device *pvr_dev);
+ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait);
+ 
+ struct pvr_mmu_context *pvr_mmu_context_create(struct pvr_device *pvr_dev);
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index 29ec8345a..424bd0ad3 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -519,6 +519,10 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ 	bool queues_disabled = false;
+ 	int err;
+ 
++	/* A device that is gone can't be powered on. */
++	if (drm_dev_is_unplugged(from_pvr_device(pvr_dev)))
++		return -EIO;
++
+ 	/*
+ 	 * Take a power reference during the reset. This should prevent any interference with the
+ 	 * power state during reset.
+@@ -527,7 +531,7 @@ pvr_power_reset(struct pvr_device *pvr_dev, bool hard_reset)
+ 
+ 	down_write(&pvr_dev->reset_sem);
+ 
+-	if (pvr_dev->lost) {
++	if (pvr_dev->lost || drm_dev_is_unplugged(from_pvr_device(pvr_dev))) {
+ 		err = -EIO;
+ 		goto err_up_write;
+ 	}
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index ca624bf07..d89b23748 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only OR MIT
+ /* Copyright (c) 2023 Imagination Technologies Ltd. */
+ 
++#include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+ #include <drm/gpu_scheduler.h>
+ #include <linux/overflow.h>
+@@ -122,9 +123,9 @@ static void pvr_queue_fence_release_work(struct work_struct *w)
+ static void pvr_queue_fence_release(struct dma_fence *f)
+ {
+ 	struct pvr_queue_fence *fence = container_of(f, struct pvr_queue_fence, base);
+-	struct pvr_device *pvr_dev = fence->queue->ctx->pvr_dev;
+ 
+-	queue_work(pvr_dev->sched_wq, &fence->release_work);
++	/* Not pvr_device::sched_wq: this may drop the last reference on the device. */
++	queue_work(pvr_release_wq, &fence->release_work);
+ }
+ 
+ static const char *
+@@ -440,6 +441,26 @@ static unsigned long job_count_remaining_native_deps(struct pvr_job *job)
+ 	return remaining_count;
+ }
+ 
++/**
++ * pvr_queue_job_fits() - Check if a job can leave the wait for CCCB space.
++ * @queue: The queue the job will be submitted to.
++ * @job: The job to check.
++ *
++ * Return:
++ *  * %true if there is enough space for the job, or if the device is gone: the
++ *    job is then dropped by pvr_queue_run_job(), or
++ *  * %false otherwise.
++ */
++static bool
++pvr_queue_job_fits(struct pvr_queue *queue, struct pvr_job *job)
++{
++	if (drm_dev_is_unplugged(from_pvr_device(queue->ctx->pvr_dev)))
++		return true;
++
++	return pvr_cccb_cmdseq_fits(&queue->cccb,
++				    job_cmds_size(job, job_count_remaining_native_deps(job)));
++}
++
+ /**
+  * pvr_queue_get_job_cccb_fence() - Get the CCCB fence attached to a job.
+  * @queue: The queue this job will be submitted to.
+@@ -456,7 +477,6 @@ static struct dma_fence *
+ pvr_queue_get_job_cccb_fence(struct pvr_queue *queue, struct pvr_job *job)
+ {
+ 	struct pvr_queue_fence *cccb_fence;
+-	unsigned int native_deps_remaining;
+ 
+ 	/* If the fence is NULL, that means we already checked that we had
+ 	 * enough space in the cccb for our job.
+@@ -467,8 +487,7 @@ pvr_queue_get_job_cccb_fence(struct pvr_queue *queue, struct pvr_job *job)
+ 	mutex_lock(&queue->cccb_fence_ctx.job_lock);
+ 
+ 	/* Count remaining native dependencies and check if the job fits in the CCCB. */
+-	native_deps_remaining = job_count_remaining_native_deps(job);
+-	if (pvr_cccb_cmdseq_fits(&queue->cccb, job_cmds_size(job, native_deps_remaining))) {
++	if (pvr_queue_job_fits(queue, job)) {
+ 		pvr_queue_fence_put(job->cccb_fence);
+ 		job->cccb_fence = NULL;
+ 		goto out_unlock;
+@@ -801,6 +820,10 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
+ 	struct pvr_device *pvr_dev = job->pvr_dev;
+ 	int err;
+ 
++	/* Nothing will run this job, nor finish a fragment job that was sent already. */
++	if (drm_dev_is_unplugged(from_pvr_device(pvr_dev)))
++		return ERR_PTR(-ENODEV);
++
+ 	/* The fragment job is issued along the geometry job when we use combined
+ 	 * geom+frag kicks. When we get there, we should simply return the
+ 	 * done_fence that's been initialized earlier.
+@@ -1072,7 +1095,6 @@ static void
+ pvr_queue_check_job_waiting_for_cccb_space(struct pvr_queue *queue)
+ {
+ 	struct pvr_queue_fence *cccb_fence;
+-	u32 native_deps_remaining;
+ 	struct pvr_job *job;
+ 
+ 	mutex_lock(&queue->cccb_fence_ctx.job_lock);
+@@ -1099,8 +1121,7 @@ pvr_queue_check_job_waiting_for_cccb_space(struct pvr_queue *queue)
+ 	 * If the job fits, signal the CCCB fence, this should unblock
+ 	 * the drm_sched_entity.
+ 	 */
+-	native_deps_remaining = job_count_remaining_native_deps(job);
+-	if (!pvr_cccb_cmdseq_fits(&queue->cccb, job_cmds_size(job, native_deps_remaining))) {
++	if (!pvr_queue_job_fits(queue, job)) {
+ 		job = NULL;
+ 		goto out_unlock;
+ 	}
+@@ -1495,6 +1516,29 @@ void pvr_queue_device_post_reset(struct pvr_device *pvr_dev)
+ 	mutex_unlock(&pvr_dev->queues.lock);
+ }
+ 
++/**
++ * pvr_queue_device_cancel_jobs() - End the jobs of a device that is gone.
++ * @pvr_dev: The device, unplugged and powered off. pvr_queue_device_pre_reset()
++ *           must have been called while it was still powered.
++ *
++ * The jobs that were sent to the firmware end with an error, and so do the ones
++ * that are still queued, as soon as the fences that they depend on signal.
++ */
++void pvr_queue_device_cancel_jobs(struct pvr_device *pvr_dev)
++{
++	struct pvr_queue *queue;
++
++	pvr_kccb_cancel_waiters(pvr_dev);
++	pvr_queue_device_post_reset(pvr_dev);
++
++	mutex_lock(&pvr_dev->queues.lock);
++	list_for_each_entry(queue, &pvr_dev->queues.active, node)
++		pvr_queue_check_job_waiting_for_cccb_space(queue);
++	list_for_each_entry(queue, &pvr_dev->queues.idle, node)
++		pvr_queue_check_job_waiting_for_cccb_space(queue);
++	mutex_unlock(&pvr_dev->queues.lock);
++}
++
+ /**
+  * pvr_queue_kill() - Kill a queue.
+  * @queue: The queue to kill.
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.h b/drivers/gpu/drm/imagination/pvr_queue.h
+index 149cc6d12..19c7952d2 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.h
++++ b/drivers/gpu/drm/imagination/pvr_queue.h
+@@ -165,6 +165,7 @@ void pvr_queue_process(struct pvr_queue *queue);
+ void pvr_queue_device_pre_reset(struct pvr_device *pvr_dev);
+ 
+ void pvr_queue_device_post_reset(struct pvr_device *pvr_dev);
++void pvr_queue_device_cancel_jobs(struct pvr_device *pvr_dev);
+ 
+ int pvr_queue_device_init(struct pvr_device *pvr_dev);
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_vm.c b/drivers/gpu/drm/imagination/pvr_vm.c
+index ce5d48892..be04d4059 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm.c
++++ b/drivers/gpu/drm/imagination/pvr_vm.c
+@@ -11,6 +11,7 @@
+ #include "pvr_rogue_heap_config.h"
+ #include "pvr_sync.h"
+ 
++#include <drm/drm_drv.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_gpuvm.h>
+ #include <drm/drm_print.h>
+@@ -695,6 +696,10 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 	vm_ctx->pvr_dev = pvr_dev;
+ 	mutex_init(&vm_ctx->bind.lock);
+ 
++	/* The one of the firmware is destroyed by the release of the device. */
++	if (is_userspace_context)
++		drm_dev_get(drm_dev);
++
+ 	vm_ctx->mmu_ctx = pvr_mmu_context_create(pvr_dev);
+ 	err = PTR_ERR_OR_ZERO(vm_ctx->mmu_ctx);
+ 	if (err)
+@@ -736,6 +741,8 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 
+ err_free:
+ 	kfree(vm_ctx);
++	if (is_userspace_context)
++		drm_dev_put(drm_dev);
+ 
+ 	return ERR_PTR(err);
+ }
+@@ -752,8 +759,10 @@ pvr_vm_context_release(struct kref *ref_count)
+ {
+ 	struct pvr_vm_context *vm_ctx =
+ 		container_of(ref_count, struct pvr_vm_context, ref_count);
++	struct drm_device *drm_dev = from_pvr_device(vm_ctx->pvr_dev);
++	const bool is_userspace_context = vm_ctx->fw_mem_ctx_obj;
+ 
+-	if (vm_ctx->fw_mem_ctx_obj)
++	if (is_userspace_context)
+ 		pvr_fw_object_destroy(vm_ctx->fw_mem_ctx_obj);
+ 
+ 	pvr_vm_unmap_all(vm_ctx);
+@@ -764,6 +773,9 @@ pvr_vm_context_release(struct kref *ref_count)
+ 	mutex_destroy(&vm_ctx->bind.lock);
+ 
+ 	drm_gpuvm_put(&vm_ctx->gpuvm_mgr);
++
++	if (is_userspace_context)
++		drm_dev_put(drm_dev);
+ }
+ 
+ /**
+@@ -1017,11 +1029,16 @@ pvr_vm_bind_run_job(struct drm_sched_job *sched_job)
+ 	int flush_err;
+ 	bool cookie;
+ 	int err = 0;
++	int idx;
+ 
+ 	/* Nothing to do but to signal the fence. */
+ 	if (!job->op_count)
+ 		return NULL;
+ 
++	/* What the operations map is not mapped for DMA any more. */
++	if (!drm_dev_enter(from_pvr_device(vm_ctx->pvr_dev), &idx))
++		return ERR_PTR(-ENODEV);
++
+ 	cookie = dma_fence_begin_signalling();
+ 	mutex_lock(&vm_ctx->lock);
+ 
+@@ -1051,6 +1068,8 @@ pvr_vm_bind_run_job(struct drm_sched_job *sched_job)
+ 		pvr_vm_bind_op_release_unmapped(&job->ops[i]);
+ 	dma_fence_end_signalling(cookie);
+ 
++	drm_dev_exit(idx);
++
+ 	return err ? ERR_PTR(err) : NULL;
+ }
+ 
+@@ -1078,8 +1097,11 @@ pvr_vm_bind_free_job(struct drm_sched_job *sched_job)
+ 
+ 	drm_sched_job_cleanup(sched_job);
+ 
+-	/* Not here, because the scheduler can't run other jobs meanwhile. */
+-	queue_work(job->vm_ctx->pvr_dev->sched_wq, &job->cleanup_work);
++	/*
++	 * Not here, because the scheduler can't run other jobs meanwhile. This may
++	 * drop the last reference on the device, which destroys its workqueue.
++	 */
++	queue_work(pvr_release_wq, &job->cleanup_work);
+ }
+ 
+ static enum drm_gpu_sched_stat
+diff --git a/drivers/gpu/drm/imagination/pvr_vm_mips.c b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+index 5847a1c92..6750dd045 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm_mips.c
++++ b/drivers/gpu/drm/imagination/pvr_vm_mips.c
+@@ -9,6 +9,7 @@
+ #include "pvr_vm.h"
+ #include "pvr_vm_mips.h"
+ 
++#include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/err.h>
+@@ -91,6 +92,28 @@ pvr_vm_mips_init(struct pvr_device *pvr_dev)
+ 	return err;
+ }
+ 
++/**
++ * pvr_vm_mips_unmap_dma() - Unmap the MIPS page table from the device
++ * @pvr_dev: Target PowerVR device, powered off.
++ *
++ * It is a no-op to call this a second time.
++ */
++void
++pvr_vm_mips_unmap_dma(struct pvr_device *pvr_dev)
++{
++	struct pvr_fw_mips_data *mips_data = pvr_dev->fw_dev.processor_data.mips_data;
++
++	if (mips_data->pt_dma_unmapped)
++		return;
++
++	for (int page_nr = PVR_MIPS_PT_PAGE_COUNT - 1; page_nr >= 0; page_nr--) {
++		dma_unmap_page(from_pvr_device(pvr_dev)->dev,
++			       mips_data->pt_dma_addr[page_nr], PAGE_SIZE, DMA_TO_DEVICE);
++	}
++
++	mips_data->pt_dma_unmapped = true;
++}
++
+ /**
+  * pvr_vm_mips_fini() - Release MIPS FW pagetable
+  * @pvr_dev: Target PowerVR device.
+@@ -101,13 +124,11 @@ pvr_vm_mips_fini(struct pvr_device *pvr_dev)
+ 	struct pvr_fw_device *fw_dev = &pvr_dev->fw_dev;
+ 	struct pvr_fw_mips_data *mips_data = fw_dev->processor_data.mips_data;
+ 
+-	vunmap(mips_data->pt);
+-	for (int page_nr = PVR_MIPS_PT_PAGE_COUNT - 1; page_nr >= 0; page_nr--) {
+-		dma_unmap_page(from_pvr_device(pvr_dev)->dev,
+-			       mips_data->pt_dma_addr[page_nr], PAGE_SIZE, DMA_TO_DEVICE);
++	pvr_vm_mips_unmap_dma(pvr_dev);
+ 
++	vunmap(mips_data->pt);
++	for (int page_nr = PVR_MIPS_PT_PAGE_COUNT - 1; page_nr >= 0; page_nr--)
+ 		__free_page(mips_data->pt_pages[page_nr]);
+-	}
+ 
+ 	fw_dev->processor_data.mips_data = NULL;
+ }
+@@ -228,10 +249,14 @@ pvr_vm_mips_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
+ 			      ROGUE_MIPSFW_LOG2_PAGE_SIZE_4K;
+ 	const u32 end_pfn = (end & fw_dev->fw_heap_info.offset_mask) >>
+ 			    ROGUE_MIPSFW_LOG2_PAGE_SIZE_4K;
++	int err;
+ 
+ 	for (u32 pfn = start_pfn; pfn < end_pfn; pfn++)
+ 		WRITE_ONCE(mips_data->pt[pfn], 0);
+ 
+ 	pvr_mmu_flush_request_all(pvr_dev);
+-	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
++
++	/* There is nothing to flush once the device is gone. */
++	err = pvr_mmu_flush_exec(pvr_dev, true);
++	WARN_ON(err && !drm_dev_is_unplugged(from_pvr_device(pvr_dev)));
+ }
+diff --git a/drivers/gpu/drm/imagination/pvr_vm_mips.h b/drivers/gpu/drm/imagination/pvr_vm_mips.h
+index 0fd59f68f..b67109b76 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm_mips.h
++++ b/drivers/gpu/drm/imagination/pvr_vm_mips.h
+@@ -13,6 +13,8 @@ struct pvr_fw_object;
+ int
+ pvr_vm_mips_init(struct pvr_device *pvr_dev);
+ void
++pvr_vm_mips_unmap_dma(struct pvr_device *pvr_dev);
++void
+ pvr_vm_mips_fini(struct pvr_device *pvr_dev);
+ int
+ pvr_vm_mips_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj);
+-- 
+2.56.1
+

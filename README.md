@@ -12,15 +12,21 @@ are in [patchs/](#patches).
 
 | GPU | BVNC | SoC | Board | State |
 |---|---|---|---|---|
-| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan: 49 pass, 0 fail, 2 skip |
-| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan: 49 pass, 0 fail, 2 skip |
+| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 62 of 62 |
+| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan, 61 of 61 tests with an older firmware |
 
-The results are those of `all` in
-[testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan) 0.3 on 2026-12-23, with no
-GPU reset, on Linux 7.4 and Mesa `f725b21` with the patches of this repository. The two skipped
-tests need features of Mesa that are off by default; with them on (`--exp all`) both GPUs pass all 51.
-On 2026-12-24 the BXM-4-64 also passed the 61 tests of `all` in version 0.4; the BXE-2-32 has
-not run the new ones yet.
+The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan), on Linux 7.4 and Mesa
+`f725b21` with the patches of this repository. This is a beta: it is good for development, not for production.
+
+| Suite | BXE-2-32 (2026-12-25) | BXM-4-64 (2026-12-24) |
+|---|---|---|
+| testGpuFwVulkan, `all` | 62 of 62 | 61 of 61 |
+| testGpuFwVulkan, recovery, priority, load and benchmarks | 26 of 26 | not run with this version |
+| [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | not run with this version |
+| Vulkan CTS, a sample of 10046 cases | 1932 of the 1941 supported ones; the other 9 are fixed since then | not run |
+
+**The BXM-4-64 has not run the firmware and the patches of 2026-12-25 yet.** The details are in
+[docs/acceptance-tests/](docs/acceptance-tests/index.rst).
 
 ## Status
 
@@ -36,8 +42,9 @@ Both GPUs, unless noted:
 | Transfer | works |
 | Geometry and fragment, render-target arrays | works |
 | Parameter memory: free list grow, out of memory | works, but see the partial renders below |
-| Hardware recovery (HWR) | works: the job at fault is discarded and reported to the host, with the address of a page fault |
+| Hardware recovery (HWR) | works: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
+| Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
 | Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental` |
 
 Known problems:
@@ -47,21 +54,20 @@ Known problems:
   million on the BXM-4-64), Mesa without
   `patchs/patchs-mesa/patchs-vk1.4/28-partial-render` loses the image
   ([E073](docs/logRefs/36.29.52.182/E073-partial-render-mesa.md)).
-- **A power-off between a geometry and its fragment** loses the render. Mesa submits both
-  together, so its applications do not take this path
-  ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)). The kernel patch
-  `patchs/patchs-linux/patchs-bug-fix/06-power-between-geometry-and-fragment` keeps the GPU on in
-  between, but is not tested on the boards yet.
-- **Page faults at address 0 on the BXM-4-64**, rarely, if the kernel changes the page tables
-  while a job runs ([E004](docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md)).
-  The firmware now lets the running jobs finish first, for at most 100 ms; not tested on the board
-  yet.
-- **Hangs with many clients on the BXM-4-64:** with more than 7 contexts at the same time, a transfer
-  sometimes hangs, the GPU is reset and another application can lose the result of a transfer
-  ([E006](docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md)).
-  The firmware now chooses the address-space slots differently; not tested on the board yet.
-- **A hang without a page fault** is only detected after 30 s
-  ([E070](docs/logRefs/36.29.52.182/E070-faults-and-hangs.md)).
+- **A reset takes innocent work with it.** What runs or waits next to the job at fault can be lost, and its application gets
+  `VK_ERROR_DEVICE_LOST` ([E085](docs/logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)).
+- **No preemption** by default: work of high priority waits for the job that runs.
+- **BXM-4-64 only**, fixed or changed since the last run on the board, but not tested there yet:
+  - a power-off between a geometry and its fragment loses the render
+    ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)). The kernel patch
+    `patchs/patchs-linux/patchs-bug-fix/06-power-between-geometry-and-fragment` keeps the GPU on in between. On the BXE-2-32 the
+    firmware saves the state ([E075](docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md));
+  - page faults at address 0, rarely, if the kernel changes the page tables while a job runs
+    ([E004](docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md));
+  - with more than 7 contexts at the same time, a transfer sometimes hangs
+    ([E006](docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md));
+  - a hang without a page fault is only found after 30 s. The BXE-2-32 finds it in 0.1 to 0.4 s
+    ([E074](docs/logRefs/36.29.52.182/E074-progress-check.md)).
 - **Lost contexts:** applications only get `VK_ERROR_DEVICE_LOST` with the kernel patches and
   with the patches for Mesa.
 
@@ -149,7 +155,7 @@ Build flags, the toolchain and the experiment knobs are described in
 | [patchs-enable-k1-bxe_2_32](patchs/patchs-linux/patchs-enable-k1-bxe_2_32/README.md) | GPU of the K1: power domain, BVNC, device tree, defconfig |
 | [patchs-enable-k3-bxm_4_64](patchs/patchs-linux/patchs-enable-k3-bxm_4_64/README.md) | the same for the K3, and its UFS |
 | [patchs-bug-fix](patchs/patchs-linux/patchs-bug-fix/README.md) | bugs of the `powervr` driver that affect every GPU; three can be triggered without privileges |
-| [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, and memory that is cached on the CPU |
+| [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, memory that is cached on the CPU, and asynchronous binds (`VM_BIND`) |
 | [patchs-experimental](patchs/patchs-linux/patchs-experimental/README.md) | `ctx_switch` and `hcs_deadline_ms` parameters |
 | `patchs-community-k1`, `-k3`, `-pvr` | series by other authors that are not in mainline yet |
 | [patchs-mesa](patchs/patchs-mesa/README.md) | fixes to the Mesa `pvr` driver, Vulkan 1.4, and [optional paths that are faster](patchs/patchs-mesa/patchs-performance/README.md) |
@@ -194,9 +200,10 @@ The documentation in `docs/` is written in reStructuredText and built with Sphin
 |---|---|---|
 | [docs/index.rst](docs/index.rst) | `GPL-3.0-or-later` | documentation index, status overview and provenance labels |
 | [docs/hardware/](docs/hardware/index.rst) | `CC-BY-SA-4.0` | GPU architecture (BXE-2-32 so far), MIPS memory/remap, RGX registers, GPU bring-up/PM/HWR, reference board and safety rules |
-| [docs/linux-driver/](docs/linux-driver/index.rst) | `GPL-2.0-only` | mainline `powervr` driver role, kernel integration, `.fw` container/ABI, host↔firmware protocol, test workflow |
+| [docs/linux-driver/](docs/linux-driver/index.rst) | `GPL-2.0-only` | mainline `powervr` driver role, UAPI, kernel integration, `.fw` container/ABI, host↔firmware protocol, test workflow |
+| [docs/mesa-driver/](docs/mesa-driver/index.rst) | `MIT` | the Vulkan driver of Mesa: architecture, compiler, kernel interface, build and debug, patches and features |
 | [docs/firmware/](docs/firmware/index.rst) | `GPL-3.0-or-later` | source architecture, GCC toolchain and knobs, boot/runtime/TLB, scheduler and kicks, power/HWR/stats, status and experiments |
-| [docs/acceptance-tests/](docs/acceptance-tests/index.rst) | `GPL-3.0-or-later` | the test tools and how to run them |
+| [docs/acceptance-tests/](docs/acceptance-tests/index.rst) | `GPL-3.0-or-later` | the test suites, how to run them, and their results |
 | [docs/logRefs/](docs/logRefs/README.md) | `GPL-3.0-or-later` | experiments and raw findings, one folder per BVNC |
 
 ## License

@@ -79,5 +79,17 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E071](E071-power-off-after-geometry.md) | 2026-12-23 | Does a render survive a power-off between its geometry and its fragment? | No, on both GPUs. An SLC flush and absolute `pm_select()` bits are not enough. Asked in Q47 |
 | [E072](E072-timestamps.md) | 2026-12-24 | Which clock can give the timestamps of Vulkan, on both GPUs? | Only the firmware can read a timer that works. It writes the time of the host when a job ends, and the time goes on after a power-off |
 | [E073](E073-partial-render-mesa.md) | 2026-12-24 | Why partial renders lose the image, on both GPUs | Mesa: the program that restores the tiles was the one that clears them. With the reload from the scratch buffer, `bigpb` passes at 5M (K1) and 12M (K3) with the same firmware |
+| [E074](E074-progress-check.md) | 2026-12-25 | Does the progress check find a hang without a page fault? (Q45) | Yes, in 0.1 s instead of 30 s. A false alarm was found later (E084) |
+| [E075](E075-pm-state-at-power-off.md) | 2026-12-25 | Can the firmware keep a render over a power-off after its geometry? (Q47) | Yes. The workaround in the kernel is not needed on the K1 |
+| [E076](E076-slots-mmucache-samples.md) | 2026-12-25 | Do the sequences of Q48, Q51 and Q52 break anything on the BXE-2-32? | No. The bugs are on the K3, where it did not run yet |
+| [E077](E077-queued-sparse-binds.md) | 2026-12-25 | Does Mesa work with the binds of the kernel, and what do the Vulkan suites say with the current Mesa? | Yes, also with an older kernel. `testGpuFwVulkan all`: 62 pass, 0 fail |
+| [E078](E078-fine-derivatives.md) | 2026-12-25 | Why are the quad operations of fragment shaders wrong? | A bug of Mesa: the fine derivatives were coarse. Fixed, all of the fragment tests pass |
+| [E079](E079-native-float16.md) | 2026-12-25 | Does `F16SOP` work in Mesa, and is it faster? (Q49) | Yes. The loop with 16-bit floats takes 240 ms instead of 401 ms |
+| [E080](E080-framebuffer-compression.md) | 2026-12-25 | Are compressed color attachments right, and faster? (Q50) | Right, but not faster in the test. Off by default |
+| [E081](E081-forced-store.md) | 2026-12-25 | Does the GPU recover from a store that was forced during a geometry job, with the corrected reset? (Q44) | Yes: one reset, and the next jobs are right. The default still never forces a store |
+| [E082](E082-cts-sample.md) | 2026-12-25 | What does a sample of the Vulkan CTS find? | 1932 of 1941 supported cases passed. The bugs behind the other 9, and 3 older ones, are fixed |
+| [E083](E083-spilled-registers.md) | 2026-12-25 | Why do some linked pipelines have another image? | Mesa loaded all of the spilled values to one register: fixed. A fragment task takes the registers of all of the samples, at most 384; Mesa asked for more, and the GPU hung: fixed |
+| [E084](E084-progress-false-alarm.md) | 2026-12-25 | Why do two valid jobs of the CTS reset the GPU? | The progress check took too few samples of the USC slots. Fixed, both pass |
+| [E085](E085-innocent-render-and-unbind.md) | 2026-12-25 | Why is a render blank after the reset of another job? Can the driver be unbound while in use? | The firmware discarded the waiting render without telling the host: fixed. The kernel driver could not be unbound while in use: fixed |
 
 The raw data is in [data/](data/).

@@ -8,23 +8,26 @@ What these patches add to Mesa `f725b21c8d5`, how it works, and how it was teste
 
 **Everything that Vulkan 1.4 requires is implemented** on the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3), and so are
 the optional features that looked possible on this hardware. All of it passes our tests on both boards, but
-for the two exceptions in "Summary". Timestamps need the firmware and
+for the exception in "Summary". Timestamps need the firmware and
 the kernel patches of this repository (see "Timestamps").
 
-**The CTS was not run yet.** Until then the features are off and Mesa reports 1.2, unless `--exp all` is used.
+**Of the CTS, only a sample ran, on the BXE-2-32** (`docs/acceptance-tests/mesa-cts.rst`). Until all of it runs on both boards the features are off and Mesa reports 1.2, unless `--exp all` is used.
 
 ## Summary
 
 | Test | BXE-2-32 (K1) | BXM-4-64 (K3) |
 |---|---|---|
-| `testGpuFwVulkan all`, everything on | 51 pass, 0 fail (version 0.3, 51 tests) | 61 pass, 0 fail (version 0.4, 61 tests) |
+| `testGpuFwVulkan all`, everything on | 62 pass, 0 fail, 0 skip (62 tests) | 61 pass, 0 fail (version 0.4, 61 tests) |
 | `testGpuFwVulkan all`, numbered patches only (version 0.3) | 49 pass, 2 skip | 49 pass, 2 skip |
-| `vk1.4-test`, everything on | 28 pass, 0 fail | 28 pass, 0 fail |
-| `vk1.4-options`, with and without robustness | all pass | all pass, except `sparse-image` sometimes (see "Known issues"), and `poly-bresenham` (23 of 14548 pixels) when all of the tests run in one process; alone it passes |
+| `vk1.4-test`, everything on | 32 pass, 0 fail | 28 pass, 0 fail |
+| `vk1.4-options` | all pass | all pass, but `sparse-image` fails sometimes (see "Known issues"), with and without robustness. `poly-bresenham` has not run there with the new rule |
 | zink, everything on | OpenGL 3.3, OpenGL ES 3.1 | OpenGL 3.3, OpenGL ES 3.1 |
 
-The K3 results in the first and fourth rows also include `../patchs-performance`. The K1 has not run the ten tests that version 0.4 had
-added by then, nor those patches: its board is out of the tests because of a bug in its RAM training firmware.
+`poly-bresenham` failed before on both, because the test was wrong: it asked for the same pixels as the lines of the hardware. Vulkan
+lets a pixel be one unit away, and lets triangles without an area be discarded. With that rule, `SEED=1` to `20` pass on the
+BXE-2-32: 6 to 76 of about 14500 pixels are not the same, and none is more than one unit away. The first, third and fourth rows include `../patchs-performance`. For the K1 they are from
+2026-12-25, with the newest patches: `../patchs-bug-fix/04-fine-derivatives` and the `../EXP-*` folders. **The K3 has not run
+those yet**, nor the tests that were added with them.
 
 What is wrong, or has a cost (see also "Known issues"):
 
@@ -221,13 +224,14 @@ Extensions that are now in a version of Vulkan, or that another one replaced, ar
 - **Stores in the vertex shader are repeated** with the new lines and polygon modes, because each vertex runs several
   times. Vulkan allows it.
 - **Wide lines with `BRESENHAM`:** the ones of the hardware, for line topologies, are parallelograms. The lines of polygons
-  follow the algorithm, so the ends of the two can differ. Away from the ends of wide lines, 10 of 13847 pixels of 160
-  triangles are not the ones of the hardware, at exact ties.
+  follow the algorithm, so the ends of the two can differ. Away from the ends of wide lines, at most 76 of 14963 pixels
+  of 160 triangles are not the ones of the hardware, and they are one unit away, as Vulkan allows. Some are whole edges of wide lines; why
+  the rounding differs there is not known.
 - **Indirect draws without an index buffer** are cut at 1048576 indices. All of their vertices are the same, so only a
   point that is drawn more times than that can show it.
 - **Sparse resources map all of their size**, even without memory: a buffer of 1 GiB takes 81 ms to create on the BXE and
   53 ms on the BXM.
-- **Not tested:** the CTS.
+- **Not tested:** the complete CTS. A sample ran on the BXE-2-32.
 
 ### Not caused by these patches
 
@@ -235,14 +239,14 @@ They are in the firmware or in the kernel driver. The questions about the GPU ar
 
 - **Power-off between a geometry and its fragment** loses the render, on both GPUs
   ([E071](../../../docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md), Q47). Mesa submits both together, so its
-  applications do not take this path. The kernel patch `patchs-bug-fix/06-power-between-geometry-and-fragment` avoids it, but did
-  not run on a board yet.
+  applications do not take this path. Fixed in the firmware on the BXE
+  ([E075](../../../docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md)), not tested on the BXM.
 - **Page faults at address 0 on the BXM**, if the kernel changes the page tables while a job runs. `sparse-image` of
   `vk1.4-options` failed because of this in about one of ten runs. The other tests did not fail
   ([E004](../../../docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md), Q48).
-- **Transfers that hang on the BXM** when more processes use the GPU than it has page catalogue slots (7). The firmware has a change
-  that did not run on a board yet ([E006](../../../docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md), Q51).
-- **A hang without a page fault** is only detected after 30 s
+- **Transfers that hang on the BXM** when more processes use the GPU than it has page catalogue slots (7). The firmware has the
+  sequence of the answer to Q51, which did not run on the BXM yet ([E006](../../../docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md), Q51).
+- **A hang without a page fault** is only detected after 30 s on the BXM. On the BXE it takes 0.1 s to 0.4 s
   ([E070](../../../docs/logRefs/36.29.52.182/E070-faults-and-hangs.md), Q45).
 
 ## Build and run
@@ -306,13 +310,19 @@ that commit.
 | `27-xfb-16bit-outputs` | Transform feedback of 16-bit outputs | no crash | pass | pass | not run |
 | `28-partial-render` | Bug of the driver: renders that run out of parameter memory lost what was in the tiles, see below | no crash | pass | pass | not run |
 | `29-nir-validation` | What a debug build rejected in `14`, `20` and `27`, and the blending of colors with an undefined component | pass | pass | pass | not run |
-| `30-fragment-subgroups` | Subgroup operations in fragment shaders, and quad operations | pass, see "Subgroups" | not run | not run | not run |
+| `30-fragment-subgroups` | Subgroup operations in fragment shaders, and quad operations. Needs `patchs-bug-fix/04-fine-derivatives` | pass, see "Subgroups" | pass | not run | not run |
+| `31-byte-count-draws` | Bug of the driver: `vkCmdDrawIndirectByteCountEXT()` lost what was drawn before in the render, and crashed in a secondary command buffer. Found by the CTS | not run | pass | not run | pass, one case |
+| `32-null-descriptors` | Loads of a null texel buffer without a format returned (0, 0, 0, 1), and not zero. Found by the CTS | not run | pass | not run | pass, 64 cases |
+| `33-index-buffer-bounds` | Draws read indices after the end of the index buffer, which could fault the GPU. Found by the CTS | not run | pass | not run | pass, 3 cases |
 | `../EXP-enable-buffer-device-address` | Turns on `bufferDeviceAddress` | pass | pass | pass | not run |
-| `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | not run | not run | not run |
+| `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | pass | not run | not run |
 | `../EXP-enable-optional-features` | Turns on the features of `14-*` to `20-*` and `22-*` | no crash | pass | pass | not run |
 | `../EXP-enable-sparse` | Turns on `sparseBinding`, and partial residency of buffers and images | no crash, see below | pass | pass | not run |
 | `../EXP-enable-vulkan-1.3-features` | Turns on `robustImageAccess`, `pipelineCreationCacheControl` and `VK_EXT_pipeline_creation_feedback` | pass | pass | pass | not run |
 | `../EXP-enable-vulkan-1.4-features` | Turns on the features of `03`, `04`, `05`, `09` and `11` | pass | pass | pass | not run |
+| `../EXP-queue-sparse-binds` | Sparse binds in the kernel, in the order of the queue, if it has `DRM_IOCTL_PVR_VM_BIND` | not run | pass | not run | not run |
+| `../EXP-native-float16` | 16-bit floats with `F16SOP`, two operations in one instruction, see below | not run | pass | not run | not run |
+| `../EXP-framebuffer-compression` | `PVR_DEBUG=fbc` compresses color attachments, see below. Without it nothing changes | not run | pass, no gain in time | not run | not run |
 | `../EXP-report-vulkan-1.4` | Reports 1.4, only for the BVNC of these two GPUs. Needs the other `EXP-*`, except the ones for sparse and for the optional features | pass | pass | pass | not run |
 
 The `EXP-*` folders keep the features off until they are proven. When a series passes the CTS on both
@@ -372,6 +382,8 @@ Reading the generated code showed three other bugs, now fixed:
   `B4G4R4A4`, and the border colour table (`vulkan/pvr_arch_border.c`) has one entry for each hardware
   format. From reading the code, opaque black would come out wrong for formats with alpha in the
   high bits.
+- **Border colors of ASTC:** the GPU reads them as four 16-bit UNORM values, also for the sRGB formats, measured on the
+  BXE-2-32 (`docs/logRefs/36.29.52.182/E082-cts-sample.md`). ETC2 has 8 bits.
 
 ### Rest of 1.4
 
@@ -411,7 +423,7 @@ They need the three parts together: the firmware of this repository,
 
 ### Sparse binding
 
-Vulkan 1.4 does not require it. The `sparse` test of `testGpuFwVulkan` does. Only Mesa changes: the
+Vulkan 1.4 does not require it. The `sparse` test of `testGpuFwVulkan` does. No change of the kernel is needed: the
 `VM_MAP` ioctl of powervr already replaces what is mapped in a range.
 
 - **Buffers and images** can be partially resident, and two resources can use the same memory.
@@ -428,6 +440,8 @@ Vulkan 1.4 does not require it. The `sparse` test of `testGpuFwVulkan` does. Onl
   81 ms to create on the BXE and 53 ms on the BXM.
 - The CPU does the binds, in `pvr_driver_queue_submit()`, after it waits for the semaphores. The common code
   of Mesa has a thread for a wait that would block, so `vkQueueBindSparse` returns at once.
+- With `EXP-queue-sparse-binds` and a kernel with `patchs-linux/patchs-vk1.4/05-vm-bind`, the kernel does
+  the binds after the semaphores that they wait for, and the CPU does not wait.
 - Freeing memory that is still bound is safe: the mapping keeps it until the resource is destroyed or the
   block is bound again.
 
@@ -462,6 +476,27 @@ What the hardware does not do is done in the shaders. Where that has a cost or a
 
 What is still off is in "What these patches do not add".
 
+### 16-bit floats
+
+`14-small-types-and-queries` calculates them in 32 bits and rounds after each operation. `../EXP-native-float16` uses `F16SOP`, which does two
+operations of 16 bits in the time of one of 32. Each result is rounded once in both cases, so the results are the same.
+
+- On the BXE-2-32 the loop of `perf-test half` takes 240 ms instead of 401 ms ([E079](../../../docs/logRefs/36.29.52.182/E079-native-float16.md)).
+- Additions, products, their sums, minimum, maximum, negation, absolute value and saturation are done like this. `ffma`, divisions, functions
+  and comparisons use 32 bits.
+- Shaders that ask to keep 16-bit denormals, or to round towards zero, use 32 bits for everything.
+
+### Framebuffer compression
+
+With `PVR_DEBUG=fbc`, `../EXP-framebuffer-compression` lets the PBE compress color attachments without losses. The memory does not get smaller.
+
+- Only 2D images with one level, layer and sample, up to 32 bits per texel, at least 16x16, optimal tiling, and usage as color
+  attachment and sampled (and input attachment) only.
+- **Off by default, for two reasons.** It is not faster in the test that was written for it (`fb-time`), see
+  [E080](../../../docs/logRefs/36.29.52.182/E080-framebuffer-compression.md). And a render area that does not start and end at multiples of 16
+  loses the pixels around it in the same block, if the attachment is not loaded (`VK_ATTACHMENT_LOAD_OP_CLEAR` or `DONT_CARE`).
+- Resolves that use the transfer hardware do not write the format: do not resolve into such an image.
+
 ### Subgroups
 
 In compute shaders the invocations of a subgroup exchange values in the shared memory. Fragment shaders have none, so
@@ -479,15 +514,10 @@ In compute shaders the quad operations are shuffles.
   `subgroupBroadcast()`, `subgroupBroadcastFirst()`, `subgroupElect()`, the votes and the quad operations have no loop.
 - **Helper invocations** take part in the operations, which Vulkan allows.
 
-**Not tested on a board.** The code was checked on a PC only: all of the `sg-*` tests of `test/vk1.4-options` compile for
-the two GPUs, and a simulation of the 32 instances, which runs the code of the compiler before the registers are
-allocated, gave the results that the tests expect. It ran all of the compute and fragment tests, and 4 of the 24
-with sample shading. It is not in the repository. It assumes the following, which only a board can confirm:
-
-- `setl` and `savl` work in fragment shaders as they do in compute shaders;
-- the fine derivatives are exact for integers up to 65535;
-- the four fragments of a quad have consecutive numbers. The quad operations do not need it, but applications can
-  expect it. The `sg-frag-quad` tests print how many invocations have another order.
+On the BXE-2-32 the `sg-*` tests of `test/vk1.4-options` confirm what the code assumes
+([E078](../../../docs/logRefs/36.29.52.182/E078-fine-derivatives.md)): `setl` and `savl` work in fragment shaders as they do in compute
+shaders, the fine derivatives are exact for integers up to 65535, and the four fragments of a quad have consecutive numbers. It needs
+`patchs-bug-fix/04-fine-derivatives`: without it, the quad operations are wrong. **Not tested on the BXM-4-64.**
 
 With zink from the same Mesa and `--exp all`, both boards report OpenGL 3.3 (core and compatibility) and OpenGL ES 3.1.
 OpenGL 4.0 needs tessellation.
@@ -558,7 +588,7 @@ The driver with all the patches (`--exp all`) also cross-compiles for riscv64 wi
   first (`ci/deqp-pvr-vk.toml` of Mesa, `docs/acceptance-tests/mesa-cts.rst`). The groups for each folder are below. The first one to
   run is `ssbo.phys.layout.*`: its failures are why Mesa turned `bufferDeviceAddress` off.
 - **The newer tests on the BXE-2-32**, see "Summary".
-- **Subgroups in fragment shaders, and quad operations** (`30-fragment-subgroups`) have not run on a board, see "Subgroups".
+- **Subgroups in fragment shaders, and quad operations** (`30-fragment-subgroups`) have not run on the BXM-4-64, see "Subgroups".
 
 | Folder | CTS groups (`dEQP-VK.`) |
 |---|---|

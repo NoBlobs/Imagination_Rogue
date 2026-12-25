@@ -26,6 +26,13 @@ The patches are in groups `patchs-*`, one `NN-*` folder per patch series:
 | `patchs-bug-fix/01-subpass-external-deps` | `pvr: Apply render pass dependencies on VK_SUBPASS_EXTERNAL` | A copy after a render pass raced the render: the driver dropped the pass's dependencies on outside work. Fixes the testGpuFwVulkan `second-*` tests. |
 | `patchs-bug-fix/02-layered-load-clears` | `pvr: Defer layered clears when a render loads a layered attachment` | A render-target-array render that loads a layered colour attachment loaded layer 0 into every layer (the background object does not get the layer index). Fixes testGpuFwVulkan `rta` step 3. |
 | `patchs-bug-fix/03-rta-clear-vertex-program` | `pvr: Fix layered clears after the pdsc vertex program conversion` | Regression of main `cb57b7ac78f` ("pvr: convert vertex programs to pdsc"): layered `vkCmdClearAttachments` used the vertex shader without a render-target index and lost `baseArrayLayer`, so every layered clear landed on layer 0. Fixes testGpuFwVulkan `rta` step 1 and the layer-0 wipe in `bigpb-layers`. |
+| `patchs-bug-fix/04-fine-derivatives` | `pco: Use the fine operations in the short encodings of the derivatives` | `dFdxFine()` and `dFdyFine()` gave the coarse derivative, the same for the whole quad, unless their source was negated or an absolute value. Fixes the quad operations of `30-fragment-subgroups`. |
+| `patchs-bug-fix/05-masked-attachments` | `pco: Keep the attachments that an opaque shader doesn't write` | With early fragment tests and write masks of zero for all of the attachments, the pixels lost what they had. Fixes `perf-test masked`. |
+| `patchs-bug-fix/06-linear-image-size` | `pco: Fix the size and the levels of images with a stride` | `textureSize()` gave half of the size of a linear image, because the state of these images has the number of levels where the other ones have the base level. Fixes `dEQP-VK.image.host_image_copy.dispatch_*.linear.*`. |
+| `patchs-bug-fix/07-spilled-registers` | `pco: Give each spilled value its own register around an instruction` | A shader with more values than registers got wrong ones when an instruction uses two that are in memory. Found with `SEED=4 perf-test link`, see [E083](../../docs/logRefs/36.29.52.182/E083-spilled-registers.md). |
+| `patchs-bug-fix/08-multisample-registers` | `pco: Limit the temps of fragment shaders by the number of samples` | A fragment shader with more than 96 registers and 4 samples (192 and 2) hung the GPU, because a task takes the registers of all of the samples at once. Now the rest goes to memory. The limit was measured on the BXE-2-32; the BXM-4-64 uses the same one until it is measured (Q53). See [E083](../../docs/logRefs/36.29.52.182/E083-spilled-registers.md). |
+| `patchs-bug-fix/09-synchronization2-stages` | `pvr: Handle the vertex stages of VK_KHR_synchronization2` | Semaphores and barriers whose only stages are `INDEX_INPUT`, `VERTEX_ATTRIBUTE_INPUT` or `PRE_RASTERIZATION_SHADERS` waited for nothing. Fixes `dEQP-VK.synchronization2.cross_instance.*_read_vertex_input.*`. |
+| `patchs-bug-fix/10-spilled-vectors` | `pco: Spill the components of vectors` | The compiler aborted when there were more vectors than registers, because only scalars can go to memory. Fixes two crashes of `dEQP-VK.ssbo.phys.layout.*`. `PCO_DEBUG=ra_no_coalesce` always uses the new path. |
 | `patchs-vk1.4/01-buffer-device-address` | 3 patches | Pointers, coherent accesses and a register allocator bug in the compiler. |
 | `patchs-vk1.4/02-vulkan-1.3-features` | 3 patches | Image robustness, pipeline creation control and feedback, robustness buffer. |
 | `patchs-vk1.4/03-*` to `11-*` | 1 patch each | Variable pointers, pipeline robustness, maintenance6, lost contexts, transfer queue, limits, 8 and 16-bit integers, 8 colour attachments, local read. |
@@ -35,10 +42,16 @@ The patches are in groups `patchs-*`, one `NN-*` folder per patch series:
 | `patchs-vk1.4/23-*` to `27-*` | 1 patch each | Transform feedback with the lines and polygons of `22-*`, long strips in linear time, Bresenham lines of polygons, indirect draws without an index buffer, 16-bit outputs with transform feedback. |
 | `patchs-vk1.4/28-partial-render` | `pvr: keep the tiles when a render runs out of parameter memory` | A frame with too much geometry lost what was in the tiles, because the driver gave the load operations as the program that restores them. Fixes testGpuFwVulkan `bigpb` from 5M triangles on the BXE-2-32 and 12M on the BXM-4-64. |
 | `patchs-vk1.4/29-nir-validation` | 1 patch | What the validation of debug builds rejected, and the blending of colors with an undefined component. |
-| `patchs-vk1.4/30-fragment-subgroups` | 1 patch | Subgroup operations in fragment shaders, and quad operations. Not tested on a board. |
-| `patchs-performance/01-*` to `10-*` | 1 to 4 patches each | Optional paths that are faster: pipeline cache, cached memory, multi draw, dynamic states, pipeline libraries, multisampling in the tiles, pipelines that are linked without compiling. Also seven bug fixes. Only tested on the BXM-4-64, and `10-*` on no board: see [its guide](patchs-performance/README.md). |
+| `patchs-vk1.4/30-fragment-subgroups` | 1 patch | Subgroup operations in fragment shaders, and quad operations. Only tested on the BXE-2-32. |
+| `patchs-vk1.4/31-byte-count-draws` | 1 patch | `vkCmdDrawIndirectByteCountEXT()` ended the render without keeping it, and crashed in a secondary command buffer. |
+| `patchs-vk1.4/32-null-descriptors` | 1 patch | Loads of a null texel buffer without a format returned (0, 0, 0, 1), and not zero. |
+| `patchs-vk1.4/33-index-buffer-bounds` | 1 patch | Draws read indices after the end of the index buffer, which could fault the GPU. |
+| `patchs-performance/01-*` to `10-*` | 1 to 4 patches each | Optional paths that are faster: pipeline cache, cached memory, multi draw, dynamic states, pipeline libraries, multisampling in the tiles, pipelines that are linked without compiling. Also seven bug fixes. Tested on both boards, but for `10-*`, which only ran on the BXE-2-32: see [its guide](patchs-performance/README.md). |
 | `EXP-enable-buffer-device-address`, `EXP-enable-fragment-subgroups`, `EXP-enable-optional-features`, `EXP-enable-sparse`, `EXP-enable-vulkan-1.3-features`, `EXP-enable-vulkan-1.4-features` | 1 patch each | Turn those features on. Only with `--exp all`. |
 | `EXP-enable-cached-memory`, `EXP-enable-dynamic-states`, `EXP-enable-graphics-pipeline-library`, `EXP-enable-graphics-pipeline-library-fast-linking`, `EXP-enable-multi-draw`, `EXP-enable-pixel-merging`, `EXP-enable-render-to-single-sampled`, `EXP-group-vertex-attributes` | 1 patch each | Turn the ones of `patchs-performance` on. Only with `--exp all`. |
+| `EXP-native-float16` | 1 patch | 16-bit floats use `F16SOP`, the instruction of the hardware for them, instead of 32 bits. Only tested on the BXE-2-32. |
+| `EXP-framebuffer-compression` | 1 patch | With `PVR_DEBUG=fbc`, the PBE compresses color attachments that are only drawn to and sampled. Only tested on the BXE-2-32. |
+| `EXP-queue-sparse-binds` | 1 patch | `vkQueueBindSparse` gives its binds and semaphores to the kernel (`DRM_IOCTL_PVR_VM_BIND`) and does not wait on the CPU. It tries the ioctl with a call that does nothing; if the kernel does not have it, nothing changes. Tested on the BXE-2-32 with both. |
 | `EXP-report-vulkan-1.4` | 1 patch | Reports Vulkan 1.4 on the BXE-2-32 and the BXM-4-64. Only with `--exp`, and only with the other ones (the ones for sparse and for the optional features are not needed). |
 
 Vulkan 1.4 has its own document, with what each patch does and how it was tested:
@@ -84,7 +97,7 @@ ninja -C build install
 ```
 
 Then run Vulkan programs with
-`VK_ICD_FILENAMES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json`.
+`VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json`.
 
 ## Result
 

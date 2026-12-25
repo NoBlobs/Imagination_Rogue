@@ -1,4 +1,4 @@
-From 9eeed068de6bf31afc8fc08696489b9f8515280a Mon Sep 17 00:00:00 2001
+From b7fef7b5afa1d46a48fea6db209829cfe405656b Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Fri, 25 Dec 2026 00:17:14 -0300
 Subject: [PATCH 3/3] pvr: link the libraries of graphics pipelines without
@@ -17,12 +17,12 @@ It is only used if graphicsPipelineLibraryFastLinking is true.
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
  src/imagination/vulkan/pvr_arch_device.c   |   18 +-
- src/imagination/vulkan/pvr_arch_pipeline.c | 1415 +++++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_pipeline.c | 1416 +++++++++++++++++++-
  src/imagination/vulkan/pvr_device.h        |   12 +
- 3 files changed, 1405 insertions(+), 40 deletions(-)
+ 3 files changed, 1406 insertions(+), 40 deletions(-)
 
 diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
-index 109b95a..bd30e67 100644
+index 109b95ae0da..bd30e678300 100644
 --- a/src/imagination/vulkan/pvr_arch_device.c
 +++ b/src/imagination/vulkan/pvr_arch_device.c
 @@ -729,6 +729,13 @@ static VkResult pvr_device_check_status(struct vk_device *vk_device)
@@ -74,7 +74,7 @@ index 109b95a..bd30e67 100644
     pvr_winsys_destroy(device->ws);
     p_atomic_dec(&device->instance->active_device_count);
 diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
-index 06202c0..166a1a3 100644
+index 06202c0c56b..2863bc872dc 100644
 --- a/src/imagination/vulkan/pvr_arch_pipeline.c
 +++ b/src/imagination/vulkan/pvr_arch_pipeline.c
 @@ -441,6 +441,11 @@ struct pvr_graphics_pipeline_info {
@@ -453,7 +453,7 @@ index 06202c0..166a1a3 100644
  
     shaders_out->fs = (struct pvr_compiled_shader){
        .binary = pco_shader_binary_data(*fs),
-@@ -3531,6 +3660,1174 @@ err_free_shader_data:
+@@ -3531,6 +3660,1175 @@ err_free_shader_data:
     return result;
  }
  
@@ -1001,7 +1001,8 @@ index 06202c0..166a1a3 100644
 +   const struct vk_color_blend_state *const cb = state->cb;
 +   uint8_t written = 0;
 +
-+   for (uint32_t i = 0; i < cb->attachment_count; i++) {
++   /* There is no blend state without color attachments. */
++   for (uint32_t i = 0; cb && i < cb->attachment_count; i++) {
 +      const uint8_t location = state->cal ? state->cal->color_map[i] : i;
 +
 +      if (location < MESA_VK_MAX_COLOR_ATTACHMENTS &&
@@ -1012,7 +1013,7 @@ index 06202c0..166a1a3 100644
 +
 +   if (outputs->dual_src) {
 +      /* The place of the second source depends on all of the locations. */
-+      if (pvr_blend_uses_dual_src(cb))
++      if (cb && pvr_blend_uses_dual_src(cb))
 +         return;
 +
 +      outputs->dual_src = false;
@@ -1320,7 +1321,7 @@ index 06202c0..166a1a3 100644
 +   fs->blend_consts = epilog_data.fs.blend_consts;
 +   fs->blend_consts_needed = epilog_data.fs.blend_consts_needed;
 +   fs->meta_present = epilog_data.fs.meta_present;
-+   fs->uses.fbfetch |= epilog_data.fs.uses.fbfetch;
++   fs->uses.fbfetch = epilog_data.fs.uses.fbfetch;
 +   fs->uses.sample_shading |= epilog_data.fs.uses.sample_shading;
 +   fs->uses.alpha_to_coverage = epilog_data.fs.uses.alpha_to_coverage;
 +
@@ -1628,7 +1629,7 @@ index 06202c0..166a1a3 100644
  /* Compiles, or finds in the cache, and uploads shaders and PDS programs. */
  static VkResult
  pvr_graphics_pipeline_compile(struct pvr_device *const device,
-@@ -3588,12 +4885,26 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3588,12 +4886,26 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     if (!found) {
        *cache_hit_out = false;
  
@@ -1656,7 +1657,7 @@ index 06202c0..166a1a3 100644
        result = pvr_graphics_shaders_compile(device,
                                              gfx_info,
                                              gfx_pipeline,
-@@ -3884,6 +5195,7 @@ static VkResult pvr_graphics_pipeline_create_vs(
+@@ -3884,6 +5196,7 @@ static VkResult pvr_graphics_pipeline_create_vs(
                        MESA_VK_DYNAMIC_CB_BLEND_ADVANCED);
  
     info.state = &state;
@@ -1664,7 +1665,7 @@ index 06202c0..166a1a3 100644
  
     return pvr_graphics_pipeline_create(device,
                                         cache,
-@@ -4129,6 +5441,10 @@ static void pvr_saved_pipeline_info_finish(struct pvr_device *device,
+@@ -4129,6 +5442,10 @@ static void pvr_saved_pipeline_info_finish(struct pvr_device *device,
     if (saved->info.layout)
        vk_pipeline_layout_unref(&device->vk, saved->info.layout);
  
@@ -1675,7 +1676,7 @@ index 06202c0..166a1a3 100644
     ralloc_free(saved->stage_mem_ctx);
     vk_free(&device->vk.alloc, saved->state_mem);
  }
-@@ -4156,6 +5472,9 @@ pvr_saved_pipeline_info_init(struct pvr_device *device,
+@@ -4156,6 +5473,9 @@ pvr_saved_pipeline_info_init(struct pvr_device *device,
        pvr_render_pass_ref(saved->info.pass);
     if (saved->info.layout)
        vk_pipeline_layout_ref(saved->info.layout);
@@ -1685,7 +1686,7 @@ index 06202c0..166a1a3 100644
  
     /* The compilation doesn't belong to a call that can refuse it anymore. */
     saved->info.flags &=
-@@ -4379,6 +5698,7 @@ pvr_graphics_variant_create(struct pvr_device *device,
+@@ -4379,6 +5699,7 @@ pvr_graphics_variant_create(struct pvr_device *device,
  
     BITSET_ANDNOT(state.dynamic, state.dynamic, base->variant_states);
     info.state = &state;
@@ -1693,7 +1694,7 @@ index 06202c0..166a1a3 100644
  
     return pvr_graphics_pipeline_create(device,
                                         NULL,
-@@ -4539,9 +5859,10 @@ err_free_pipeline:
+@@ -4539,9 +5860,10 @@ err_free_pipeline:
  
  /* The shaders need the state of all of the parts: the fragment shader does the
   * blending and the vertex shader reads the formats of the attributes, and both
@@ -1707,7 +1708,7 @@ index 06202c0..166a1a3 100644
   */
  struct pvr_graphics_library {
     struct pvr_pipeline base;
-@@ -4712,6 +6033,13 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+@@ -4712,6 +6034,13 @@ static VkResult pvr_graphics_pipeline_create_from_api(
           gfx_info.subpass = info->subpass;
        }
  
@@ -1721,7 +1722,7 @@ index 06202c0..166a1a3 100644
        if (info->layout) {
           assert(layout_count < ARRAY_SIZE(layouts) - 1);
           layouts[layout_count++] = info->layout;
-@@ -4744,7 +6072,7 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+@@ -4744,7 +6073,7 @@ static VkResult pvr_graphics_pipeline_create_from_api(
                                              0,
                                              NULL);
     if (result != VK_SUCCESS)
@@ -1730,7 +1731,7 @@ index 06202c0..166a1a3 100644
  
     for (uint32_t i = 0; parts & PVR_LIBRARY_SHADERS &&
                          i < pCreateInfo->stageCount; i++) {
-@@ -4776,9 +6104,15 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+@@ -4776,9 +6105,15 @@ static VkResult pvr_graphics_pipeline_create_from_api(
                                         layout_count,
                                         &gfx_info.layout);
     if (result != VK_SUCCESS)
@@ -1747,7 +1748,7 @@ index 06202c0..166a1a3 100644
        result = pvr_graphics_library_create(device,
                                             &gfx_info,
                                             allocator,
-@@ -4809,6 +6143,11 @@ out_unref_layout:
+@@ -4809,6 +6144,11 @@ out_unref_layout:
     if (gfx_info.layout)
        vk_pipeline_layout_unref(&device->vk, gfx_info.layout);
  
@@ -1760,7 +1761,7 @@ index 06202c0..166a1a3 100644
  }
  
 diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
-index 07fcf84..68bec88 100644
+index 07fcf84e1e5..68bec889249 100644
 --- a/src/imagination/vulkan/pvr_device.h
 +++ b/src/imagination/vulkan/pvr_device.h
 @@ -140,6 +140,18 @@ struct pvr_device {
@@ -1783,5 +1784,5 @@ index 07fcf84..68bec88 100644
     struct {
        struct pvr_rt_dataset *rt_dataset;
 -- 
-2.47.3
+2.56.1
 

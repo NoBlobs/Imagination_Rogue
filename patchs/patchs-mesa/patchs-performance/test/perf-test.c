@@ -6,7 +6,7 @@
 // Environment: VKLIB = driver to load without the loader; NOGPU=1 = the device doesn't run the
 // shaders (drm-shim): the results that it would have written aren't checked; VERBOSE=1 = each failure
 // of msrtss and link; SPLIT=1..5 = the pipelines of all of the tests are linked from libraries;
-// LINKS=n = how many pipelines link makes; MSFORMAT=0..3 = msrtss with only one of the formats, to run them at the same time.
+// LINKS=n = how many pipelines link makes, SEED=n = other ones; MSFORMAT=0..3 = msrtss with only one of the formats, to run them at the same time.
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -315,7 +315,7 @@ static VkPipeline library_(const Pso* p, int parts, int n, const VkPipeline* lib
   if (!(parts & L_FS)) gp.pDepthStencilState = 0;
   if (!(parts & L_FO)) gp.pColorBlendState = 0;
   if (!(parts & (L_FS | L_FO))) gp.pMultisampleState = 0;
-  gp.stageCount = !!(parts & L_PR) + !!(parts & L_FS);
+  gp.stageCount = !!(parts & L_PR) + (parts & L_FS && p->gp.stageCount > 1);
   if (!(parts & L_PR)) gp.pStages++;
   if (!(parts & (L_PR | L_FS)) && !link) gp.layout = 0;
   if (part_layout[0] && !link && (parts & (L_PR | L_FS)) == L_PR) gp.layout = part_layout[0];
@@ -794,10 +794,10 @@ static const VkDynamicState sd[S_N] = {VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_D
     VK_DYNAMIC_STATE_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE_EXT, VK_DYNAMIC_STATE_VERTEX_INPUT_EXT,
     VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE};
 typedef struct { uint32_t v[S_N]; } St;
+static uint32_t seed_ = 1;
 static uint32_t rnd_(void) {
-  static uint32_t x = 1;
-  x = x * 1103515245u + 12345;
-  return x >> 12;
+  seed_ = seed_ * 1103515245u + 12345;
+  return seed_ >> 12;
 }
 static int can(int s) {
   switch (s) {
@@ -2026,6 +2026,165 @@ static void t_merge(void) {
   buf_free(&vb);
 }
 
+// ---- attachments that a draw doesn't change, because of the write mask, keep what they had
+static void t_masked(void) {
+  if (!v10.features.independentBlend) {
+    skip("masked", "no independentBlend");
+    return;
+  }
+  Buf vb = buf(12 * sizeof(Vtx)), pb = buf(2 * SZ * SZ * 4);
+  const VkImageUsageFlags us = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  Img im[2] = {image(VK_FORMAT_R8G8B8A8_UNORM, 1, us, 0), image(VK_FORMAT_R8G8B8A8_UNORM, 1, us, 0)};
+  quad(vb.p, 0, 0, SZ, SZ, 0xff00ff00);
+  // a draw before it, of the left half, so that the GPU has another shader
+  quad((Vtx*)vb.p + 6, 0, 0, SZ / 2, SZ, 0xffff0000);
+  Pso* p1 = pso(color_vert, sizeof color_vert, masked_frag, sizeof masked_frag);
+  p1->cs.attachmentCount = p1->ri.colorAttachmentCount = 2;
+  VkPipeline g1 = pipe_(p1);
+  for (int k = 0; k < (fgl.graphicsPipelineLibrary ? 2 : 1); k++)
+    for (int m = 0; m < 5; m++) {  // the mask of each attachment, and then a shader without the second output
+      const int mask[2] = {m == 4 || m & 1 ? 15 : 0, m < 4 && m & 2 ? 15 : 0};
+      Pso* p = m < 4 ? pso(color_vert, sizeof color_vert, masked_frag, sizeof masked_frag)
+                     : pso(color_vert, sizeof color_vert, masked1_frag, sizeof masked1_frag);
+      p->cs.attachmentCount = p->ri.colorAttachmentCount = 2;
+      p->ba[0].colorWriteMask = mask[0], p->ba[1].colorWriteMask = mask[1];
+      split = k;
+      VkPipeline g = pipe_(p);
+      split = 0;
+      begin();
+      VkRenderingAttachmentInfo ca[2];
+      for (int i = 0; i < 2; i++) {
+        general(im[i].i);
+        ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = im[i].v,
+                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                            .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue.color = {{1, 0, 0, 1}}};
+      }
+      vkCmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, {{0, 0}, {SZ, SZ}}, 1, 0, 2, ca});
+      vkCmdBindVertexBuffers(cb, 0, 1, &vb.b, &(VkDeviceSize){0});
+      vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g1);
+      vkCmdDraw(cb, 6, 1, 6, 0);
+      vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g);
+      vkCmdDraw(cb, 6, 1, 0, 0);
+      vkCmdEndRendering(cb);
+      barrier();
+      for (int i = 0; i < 2; i++)
+        vkCmdCopyImageToBuffer(cb, im[i].i, VK_IMAGE_LAYOUT_GENERAL, pb.b, 1,
+                               &(VkBufferImageCopy){i * SZ * SZ * 4, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                                    .imageExtent = {SZ, SZ, 1}});
+      end();
+      int bad[2] = {0};
+      for (int i = 0; i < 2; i++)
+        for (int j = 0; j < SZ * SZ; j++) bad[i] += ((uint32_t*)pb.p)[i * SZ * SZ + j] != (mask[i] ? 0xff00ff00 : j % SZ < SZ / 2 ? 0xffff0000 : 0xff0000ff);
+      char d[200];
+      snprintf(d, sizeof d, "masks %2d and %2d%s%s: %d and %d wrong pixels, the first of each half are %08x %08x and %08x %08x", mask[0], mask[1],
+               m < 4 ? "" : ", the shader has one output", k ? ", linked" : "", bad[0], bad[1], ((uint32_t*)pb.p)[0],
+               ((uint32_t*)pb.p)[SZ / 2], ((uint32_t*)pb.p)[SZ * SZ], ((uint32_t*)pb.p)[SZ * SZ + SZ / 2]);
+      res("masked", !nogpu && (bad[0] || bad[1]), d);
+      free_libs();
+      vkDestroyPipeline(dev, g, 0);
+      free(p);
+    }
+  vkDestroyPipeline(dev, g1, 0);
+  free(p1);
+  buf_free(&vb), buf_free(&pb);
+}
+
+// ---- shaders with more values than registers: the others go to memory and come back
+static void spill_c(const uint32_t* v, uint32_t id, uint32_t o[4]) {  // the same as in spill.glsl
+  uint32_t t[320], y = id;
+  for (int n = 0; n < 320; n++) t[n] = (v[(id + n) & 255] ^ n) * (2 * n + 1);
+  for (int n = 0; n < 160; n++) y = y * 3 + (t[n] * t[319 - n] ^ t[(n * 7 + 3) % 320]);
+  o[0] = t[100] + t[17] * t[250], o[1] = t[203] + t[17] * t[33], o[2] = t[51] + t[300] * t[121], o[3] = y + t[222] * t[10];
+}
+static void t_spill(void) {
+  Buf b = buf(256 * 4 + 256 * 16), vb = buf(6 * sizeof(Vtx));
+  uint32_t *v = b.p, *o = v + 256, w[4];
+  char d[200];
+  for (int i = 0; i < 256; i++) v[i] = rnd_() * 2654435761u;
+  VkDescriptorPool po;
+  VkDescriptorSet se;
+  VkPipeline g;
+  CK(vkCreateDescriptorPool(dev,
+                            &(VkDescriptorPoolCreateInfo){VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 1, 1,
+                                                          &(VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}},
+                            0, &po));
+  CK(vkAllocateDescriptorSets(
+      dev, &(VkDescriptorSetAllocateInfo){VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, po, 1, &sl0}, &se));
+  vkUpdateDescriptorSets(dev, 1,
+                         &(VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, se, 0, 0, 1,
+                                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0,
+                                                 &(VkDescriptorBufferInfo){b.b, 0, b.sz}},
+                         0, 0);
+  double t = now(), u;
+  CK(vkCreateComputePipelines(dev, 0, 1,
+                              &(VkComputePipelineCreateInfo){VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                                             .stage = STG(COMPUTE, spill_comp), .layout = pl0},
+                              0, &g));
+  t = now() - t;
+  begin();
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g);
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl0, 0, 1, &se, 0, 0);
+  vkCmdDispatch(cb, 8, 1, 1);
+  u = now();
+  end();
+  u = now() - u;
+  int bad[4] = {0};
+  for (int id = 0; id < 256; id++) {
+    spill_c(v, id, w);
+    for (int c = 0; c < 4; c++) bad[c] += o[id * 4 + c] != w[c];
+  }
+  snprintf(d, sizeof d, "compute: %d %d %d %d of 256 values are wrong in each component, compiled in %.0f ms, %.2f ms in the GPU", bad[0],
+           bad[1], bad[2], bad[3], t, u);
+  res("spill", !nogpu && (bad[0] || bad[1] || bad[2] || bad[3]), d);
+  vkDestroyPipeline(dev, g, 0);
+
+  quad(vb.p, 0, 0, SZ, SZ, 0);
+  Img rt = image(VK_FORMAT_R32_UINT, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0);
+  // the samples of a pixel share the registers; the last one runs the shader for each of the samples
+  static const int smp[] = {1, 2, 4, 4};
+  for (int m = 0; m < 4; m++) {
+    const int all = m == 3;
+    if (all && !v10.features.sampleRateShading) break;
+    Img ms = {0};
+    if (m) ms = image(VK_FORMAT_R32_UINT, smp[m], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
+    Pso* p = pso(color_vert, sizeof color_vert, spill_frag, sizeof spill_frag);
+    p->f[0] = VK_FORMAT_R32_UINT;
+    p->ms.rasterizationSamples = smp[m];
+    p->ms.sampleShadingEnable = all, p->ms.minSampleShading = 1;
+    t = now();
+    g = pipe_(p);
+    t = now() - t;
+    begin();
+    general(rt.i);
+    if (m) general(ms.i);
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = m ? ms.v : rt.v,
+                                    .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                    .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    if (m) ca.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT, ca.resolveImageView = rt.v, ca.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdBeginRendering(cb, &(VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, {{0, 0}, {SZ, SZ}}, 1, 0, 1, &ca});
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g);
+    vkCmdBindVertexBuffers(cb, 0, 1, &vb.b, &(VkDeviceSize){0});
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl0, 0, 1, &se, 0, 0);
+    vkCmdDraw(cb, 6, 1, 0, 0);
+    vkCmdEndRendering(cb);
+    readback(rt.i);
+    u = now();
+    end();
+    u = now() - u;
+    int wrong = 0;
+    for (int i = 0; i < SZ * SZ; i++) {
+      spill_c(v, i % SZ + i / SZ * 64, w);
+      wrong += px(i % SZ, i / SZ) != (w[0] ^ w[1] * 3 ^ w[2] * 5 ^ w[3] * 7);
+    }
+    snprintf(d, sizeof d, "fragment, %d samples%s: %d of %d pixels are wrong, compiled in %.0f ms, %.2f ms in the GPU", smp[m],
+             all ? ", all shaded" : "", wrong, SZ * SZ, t, u);
+    res("spill", !nogpu && wrong, d);
+    vkDestroyPipeline(dev, g, 0);
+    free(p);
+  }
+  buf_free(&b), buf_free(&vb);
+}
+
 // ---- how long floats of 16 bits take, against the ones of 32 bits
 static void t_half(void) {
   VkPhysicalDeviceVulkan12Features* f = 0;
@@ -2114,6 +2273,8 @@ static void t_link(void) {
   VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = {
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT};
   vkGetPhysicalDeviceProperties2(pd, &(VkPhysicalDeviceProperties2){VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &gp});
+  // the same pipelines, whatever ran before
+  seed_ = getenv("SEED") ? atoi(getenv("SEED")) : 1;
   enum { NV = 24, ST = 16 };
   const int n = getenv("LINKS") ? atoi(getenv("LINKS")) : 200, verbose = !!getenv("VERBOSE");
   static Img im[LFN][2][3], ds[2];
@@ -2180,7 +2341,7 @@ static void t_link(void) {
     }
     for (int i = 0; i < NV; i++) {
       float* x = (float*)((char*)vb.p + i * ST * 4);
-      x[0] = (rnd_() % 2000) / 1000.f - 1, x[1] = (rnd_() % 2000) / 1000.f - 1;
+      x[0] = (rnd_() % 2000) / 1000.f - 1, x[1] = (rnd_() % 2000) / 1000.f - 1, x[2] = 0, x[3] = 0.5f;
       for (int j = 0; j < 3; j++) {
         void* w = &x[4 + j * 4];
         for (int c = 0; c < 4; c++) {
@@ -2224,6 +2385,10 @@ static void t_link(void) {
       if (!im[tf[i]][ms][i].i) im[tf[i]][ms][i] = image(p->f[i], ms ? 4 : 1, us, 0);
       if (ms && !im[tf[i]][0][i].i) im[tf[i]][0][i] = image(p->f[i], 1, us, 0);
     }
+    // what this shader doesn't write is undefined
+    if (f == 7)
+      for (int i = 0; i < nt; i++) p->ba[i].blendEnable = 0, p->ba[i].colorWriteMask &= "\3\0\1"[i];
+    if (f == 8 && r % 2) p->ba[0].colorWriteMask = 0;
     if (!v10.features.independentBlend)
       for (int i = 1; i < nt; i++) p->ba[i] = p->ba[0];
     p->cs.logicOpEnable = logic, p->cs.logicOp = rnd_() % 16;
@@ -2247,7 +2412,10 @@ static void t_link(void) {
     Pso* sh = 0;
     if (nofs || f == 10) {
       sh = pso(color_vert, sizeof color_vert, color_frag, sizeof color_frag);
-      sh->vb[0].stride = 0;
+      sh->vb[0].stride = ST * 4;
+      sh->va[1].offset = 16;
+      sh->va[2].format = VK_FORMAT_R32_SFLOAT, sh->va[2].offset = 8;
+      sh->va[3].offset = 12;
       sh->ri = p->ri, sh->ri.pColorAttachmentFormats = sh->f, sh->f[0] = p->f[0];
       sh->ms.rasterizationSamples = p->ms.rasterizationSamples;
       sh->gp.pDepthStencilState = &dss;
@@ -2321,7 +2489,13 @@ static void t_link(void) {
         vkCmdCopyImageToBuffer(cb, im[tf[i]][0][i].i, VK_IMAGE_LAYOUT_GENERAL, pb.b, 1,
                                &(VkBufferImageCopy){i * SZ * SZ * 16, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                                     .imageExtent = {SZ, SZ, 1}});
+      if (verbose && f == 14)
+        printf("pipeline %d: shaders %d %d, split %d, %d attachments, %d samples%s, depth %d, blend %d %d %d, formats %d %d %d, masks %x %x %x, compiled in %.0f ms, libraries %.0f ms, %s\n", r, vs, f, how, nt,
+               ms ? 4 : 1, p->ms.sampleShadingEnable ? " (all shaded)" : "", depth, p->ba[0].blendEnable, p->ba[1].blendEnable, p->ba[2].blendEnable, tf[0], tf[1], tf[2],
+               p->ba[0].colorWriteMask, p->ba[1].colorWriteMask, p->ba[2].colorWriteMask, tc, tl, k ? "linked" : "whole"), fflush(stdout);
+      t = now();
       end();
+      if (verbose && f == 14) printf("  %.2f ms in the GPU\n", now() - t), fflush(stdout);
       for (int i = 0; i < nt; i++) memcpy(out[k][i], (char*)pb.p + i * SZ * SZ * 16, SZ * SZ * 16);
     }
     // the compiler can round in another way when it sees both shaders, so some pixels can differ a little
@@ -2373,7 +2547,7 @@ static const struct {
 } tests[] = {{"pcache", t_pcache}, {"cached", t_cached}, {"multi", t_multi}, {"order", t_order},
              {"dynamic", t_dyn},   {"range", t_clip},   {"libs", t_libs},   {"msrtss", t_ms},
              {"levels", t_lvl}, {"attributes", t_attr}, {"merge", t_merge},
-             {"half", t_half},   {"link", t_link}};
+             {"half", t_half},   {"spill", t_spill}, {"masked", t_masked}, {"link", t_link}};
 
 int main(int ac, char** av) {
   nogpu = !!getenv("NOGPU");

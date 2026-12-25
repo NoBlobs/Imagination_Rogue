@@ -1,0 +1,81 @@
+From cef7a484aa1d7338f1c2e0bde648066de34b258c Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 07:24:27 -0300
+Subject: [PATCH] pco: Keep the attachments that an opaque shader doesn't write
+
+A shader with early fragment tests is drawn as opaque if it doesn't store
+any output, so the hardware doesn't shade what was behind it, and the
+pixels are stored without a value. This happens when the write masks of all
+of the attachments are zero, and then the attachments have to keep what
+they had.
+
+Treat these shaders as the ones that read the framebuffer, so that what is
+behind them is shaded first.
+
+Found on a BXE-2-32: the pixels turned black, or went back to what was
+there before the last draw.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c | 38 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 4d0ef392260..210e9465096 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -271,6 +271,43 @@ static bool gather_fs_data_pass(struct nir_builder *b,
+    return false;
+ }
+ 
++/* An opaque object hides what was drawn before it, so its shader has to write
++ * all of the attachments. If it doesn't write one of them, which is allowed
++ * when the write mask is zero, the old value has to be there. This is only
++ * for shaders with early tests and without outputs: the other ones have the
++ * fragment feedback, or read the old value when they store.
++ */
++static bool fs_leaves_attachments(nir_shader *nir, const pco_fs_data *fs)
++{
++   uint64_t written = 0;
++
++   if (nir->info.internal)
++      return false;
++
++   nir_foreach_function_impl (impl, nir) {
++      nir_foreach_block (block, impl) {
++         nir_foreach_instr (instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (intr->intrinsic == nir_intrinsic_store_output) {
++               written |=
++                  BITFIELD64_BIT(nir_intrinsic_io_semantics(intr).location);
++            }
++         }
++      }
++   }
++
++   for (unsigned u = FRAG_RESULT_DATA0; u < FRAG_RESULT_MAX; ++u) {
++      if (fs->output_formats[u] != PIPE_FORMAT_NONE &&
++          !(written & BITFIELD64_BIT(u)))
++         return true;
++   }
++
++   return false;
++}
++
+ /**
+  * \brief Gathers fragment shader data.
+  *
+@@ -293,6 +330,7 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
+    }
+ 
+    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
++   data->fs.uses.fbfetch |= fs_leaves_attachments(nir, &data->fs);
+    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+ 
+    data->fs.uses.sample_shading |= nir->info.fs.uses_sample_shading;
+-- 
+2.56.1
+

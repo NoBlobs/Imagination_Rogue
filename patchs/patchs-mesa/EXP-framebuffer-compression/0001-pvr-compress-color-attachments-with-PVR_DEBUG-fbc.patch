@@ -1,0 +1,297 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 06:39:27 -0300
+Subject: [PATCH] pvr: compress color attachments with PVR_DEBUG=fbc
+
+The PBE can compress what it writes, without losses, and the texture unit
+reads it. The image doesn't get smaller, only the bandwidth does: each
+block has 256 bytes for its data, and a header of 8 bytes below the
+address of the image.
+
+Do it for 2D images with one level, layer and sample and up to 32 bits per
+texel, if they are only color attachments and sampled. The other units
+don't know the format, so images that can be copied are not compressed.
+
+The PBE writes whole blocks of 16x16. A render area that ends inside a
+block stores all of the block, which is right if the attachment was loaded.
+With other load operations the pixels of the block outside the area are
+lost, so this is not on by default.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_debug.c            |  2 +
+ src/imagination/common/pvr_debug.h            |  1 +
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 22 +++++++
+ src/imagination/vulkan/pvr_arch_image.c       |  3 +
+ src/imagination/vulkan/pvr_arch_job_common.c  |  5 ++
+ .../vulkan/pvr_arch_job_transfer.c            |  2 +-
+ src/imagination/vulkan/pvr_arch_tex_state.c   |  5 ++
+ src/imagination/vulkan/pvr_image.c            | 61 +++++++++++++++++++
+ src/imagination/vulkan/pvr_image.h            |  6 ++
+ src/imagination/vulkan/pvr_job_common.h       |  1 +
+ src/imagination/vulkan/pvr_tex_state.h        |  3 +
+ 11 files changed, 110 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/common/pvr_debug.c b/src/imagination/common/pvr_debug.c
+index e910f4b217f..95f30e29457 100644
+--- a/src/imagination/common/pvr_debug.c
++++ b/src/imagination/common/pvr_debug.c
+@@ -38,6 +38,8 @@ static const struct debug_named_value debug_control[] = {
+      "Dump descriptor set and pipeline layouts." },
+    { "info", PVR_DEBUG_INFO,
+      "Display information about the driver and device." },
++   { "fbc", PVR_DEBUG_FB_COMPRESSION,
++     "Compress the color attachments that are only rendered to and sampled." },
+    DEBUG_NAMED_VALUE_END
+ };
+ /* clang-format on */
+diff --git a/src/imagination/common/pvr_debug.h b/src/imagination/common/pvr_debug.h
+index 33d22424ab1..698d7ab3fec 100644
+--- a/src/imagination/common/pvr_debug.h
++++ b/src/imagination/common/pvr_debug.h
+@@ -38,6 +38,7 @@ extern uint32_t PVR_DEBUG;
+ #define PVR_DEBUG_TRACK_BOS BITFIELD_BIT(1)
+ #define PVR_DEBUG_VK_DUMP_DESCRIPTOR_SET_LAYOUT BITFIELD_BIT(2)
+ #define PVR_DEBUG_INFO BITFIELD_BIT(3)
++#define PVR_DEBUG_FB_COMPRESSION BITFIELD_BIT(4)
+ 
+ void pvr_process_debug_variable(void);
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 1101f543898..366a07b65fe 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1213,6 +1213,7 @@ static void pvr_setup_pbe_state(
+    surface_params.height = iview->vk.extent.height;
+    surface_params.z_only_render = false;
+    surface_params.down_scale = down_scale;
++   surface_params.fb_compressed = image->fb_compressed;
+ 
+    /* Setup render parameters. */
+ 
+@@ -1262,6 +1263,27 @@ static void pvr_setup_pbe_state(
+ 
+ #undef PVR_DEC_IF_NOT_ZERO
+ 
++   /* The PBE writes whole blocks, and zeros where the clip region leaves pixels
++    * out. Store what the tile has there instead, which is what the image had if
++    * the attachment was loaded.
++    */
++   if (image->fb_compressed) {
++      render_params.min_x_clip =
++         ROUND_DOWN_TO(render_params.min_x_clip, PVR_FB_COMPRESSION_BLOCK_SIZE);
++      render_params.min_y_clip =
++         ROUND_DOWN_TO(render_params.min_y_clip, PVR_FB_COMPRESSION_BLOCK_SIZE);
++      render_params.max_x_clip =
++         MIN2(rstate->width,
++              align(render_params.max_x_clip + 1,
++                    PVR_FB_COMPRESSION_BLOCK_SIZE)) -
++         1;
++      render_params.max_y_clip =
++         MIN2(rstate->height,
++              align(render_params.max_y_clip + 1,
++                    PVR_FB_COMPRESSION_BLOCK_SIZE)) -
++         1;
++   }
++
+    render_params.slice = iview->vk.storage.z_slice_offset;
+ 
+    render_params.mrt_index = mrt_index;
+diff --git a/src/imagination/vulkan/pvr_arch_image.c b/src/imagination/vulkan/pvr_arch_image.c
+index 2c4b1db0042..384aa6ff095 100644
+--- a/src/imagination/vulkan/pvr_arch_image.c
++++ b/src/imagination/vulkan/pvr_arch_image.c
+@@ -121,6 +121,9 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
+    info.sample_count = image->vk.samples;
+    info.addr = image->dev_addr;
+ 
++   if (image->fb_compressed)
++      info.flags |= PVR_TEXFLAGS_FB_COMPRESSED;
++
+    info.format = pCreateInfo->format;
+    info.layer_size = plane->layer_size;
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_job_common.c b/src/imagination/vulkan/pvr_arch_job_common.c
+index f420deb6969..29272a31a3b 100644
+--- a/src/imagination/vulkan/pvr_arch_job_common.c
++++ b/src/imagination/vulkan/pvr_arch_job_common.c
+@@ -141,6 +141,11 @@ void pvr_arch_pbe_pack_state(
+    pvr_csb_pack (&pbe_reg_words[0], PBESTATE_REG_WORD0, reg) {
+       reg.tilerelative = true;
+ 
++      if (surface_params->fb_compressed) {
++         reg.compression = ROGUE_PBESTATE_COMPRESSION_ENABLED;
++         reg.compress_size = ROGUE_PBESTATE_COMPRESS_SIZE_BLOCK_8X8;
++      }
++
+       switch (surface_params->mem_layout) {
+       case PVR_MEMLAYOUT_TWIDDLED:
+          reg.memlayout = ROGUE_PBESTATE_MEMLAYOUT_TWIDDLE_2D;
+diff --git a/src/imagination/vulkan/pvr_arch_job_transfer.c b/src/imagination/vulkan/pvr_arch_job_transfer.c
+index 7a36ea94999..1bd0f74314c 100644
+--- a/src/imagination/vulkan/pvr_arch_job_transfer.c
++++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
+@@ -1126,7 +1126,7 @@ static VkResult pvr_pbe_setup(const struct pvr_transfer_cmd *transfer_cmd,
+    uint32_t pbe_setup_words[PVR_TRANSFER_MAX_RENDER_TARGETS *
+                             ROGUE_NUM_PBESTATE_STATE_WORDS];
+    struct pvr_pbe_render_params render_params;
+-   struct pvr_pbe_surf_params surf_params;
++   struct pvr_pbe_surf_params surf_params = { 0 };
+    VkResult result;
+ 
+    if (state->custom_mapping.pass_count > 0U)
+diff --git a/src/imagination/vulkan/pvr_arch_tex_state.c b/src/imagination/vulkan/pvr_arch_tex_state.c
+index 8233913f926..a5b94af20e7 100644
+--- a/src/imagination/vulkan/pvr_arch_tex_state.c
++++ b/src/imagination/vulkan/pvr_arch_tex_state.c
+@@ -312,6 +312,11 @@ VkResult pvr_arch_pack_tex_state(struct pvr_device *device,
+              vk_format_is_compressed(info->format))
+             word1.tpu_image_state_v2_compression_mode =
+                ROGUE_TEXSTATE_COMPRESSION_MODE_TPU;
++
++         if (info->flags & PVR_TEXFLAGS_FB_COMPRESSED) {
++            word1.tpu_image_state_v2_compression_mode =
++               ROGUE_TEXSTATE_COMPRESSION_MODE_FB_DIRECT_8X8;
++         }
+       }
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_image.c b/src/imagination/vulkan/pvr_image.c
+index a168d2813b2..38a83866414 100644
+--- a/src/imagination/vulkan/pvr_image.c
++++ b/src/imagination/vulkan/pvr_image.c
+@@ -30,6 +30,7 @@
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ #include "pvr_buffer.h"
++#include "pvr_debug.h"
+ #include "pvr_device.h"
+ #include "pvr_device_info.h"
+ #include "pvr_entrypoints.h"
+@@ -265,9 +266,68 @@ static void pvr_image_plane_setup_mip_levels(struct pvr_image *image, uint8_t i)
+    plane->size = plane->layer_size * image->vk.array_layers;
+ }
+ 
++/**
++ * \brief Decides if the PBE compresses the image.
++ *
++ * The compression is lossless. The surface doesn't get smaller: every block has
++ * 256 bytes for its data, and a header of 8 bytes that is below the address of
++ * the surface. What can be saved is bandwidth.
++ *
++ * Only the PBE and the texture unit know the format, so the image can't be used
++ * for anything but as an attachment and with a sampler. The texture unit can't
++ * read more than 32 bits per texel, or many layers with a single view, and it
++ * expects that images that are smaller than a block aren't compressed.
++ */
++static void pvr_image_init_fb_compression(const struct pvr_device *device,
++                                          struct pvr_image *image)
++{
++   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
++   const VkImageUsageFlags needed =
++      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++   const VkImageUsageFlags allowed =
++      needed | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++
++   image->fb_compressed = false;
++
++   if (!PVR_IS_DEBUG_SET(FB_COMPRESSION))
++      return;
++
++   /* TFBC in lossless mode. */
++   if (PVR_GET_FEATURE_VALUE(dev_info, fbcdc_algorithm, 0U) != 50U)
++      return;
++
++   if (image->vk.tiling != VK_IMAGE_TILING_OPTIMAL ||
++       image->memlayout != PVR_MEMLAYOUT_TWIDDLED ||
++       image->vk.image_type != VK_IMAGE_TYPE_2D || image->vk.create_flags ||
++       image->vk.external_handle_types || image->vk.mip_levels > 1 ||
++       image->vk.array_layers > 1 || image->vk.samples > 1) {
++      return;
++   }
++
++   if ((image->vk.usage & needed) != needed || (image->vk.usage & ~allowed))
++      return;
++
++   if (image->plane_count != 1 ||
++       vk_format_is_block_compressed(image->vk.format) ||
++       vk_format_get_blocksize(image->vk.format) > 4) {
++      return;
++   }
++
++   image->fb_compressed =
++      image->vk.extent.width >= PVR_FB_COMPRESSION_BLOCK_SIZE &&
++      image->vk.extent.height >= PVR_FB_COMPRESSION_BLOCK_SIZE;
++}
++
+ static void pvr_image_setup_mip_levels(struct pvr_image *image)
+ {
+    VkDeviceSize offset = 0;
++
++   /* Headers. */
++   if (image->fb_compressed) {
++      pvr_image_plane_setup_mip_levels(image, 0);
++      offset = DIV_ROUND_UP(image->planes[0].size, 256) * 8;
++   }
++
+    for (uint8_t plane = 0; plane < image->plane_count; plane++) {
+       pvr_image_plane_setup_mip_levels(image, plane);
+ 
+@@ -404,6 +464,7 @@ void pvr_image_init(struct pvr_device *device,
+ 
+    pvr_image_init_memlayout(image);
+    pvr_image_init_physical_extent(image, pCreateInfo, pbe_stride_align);
++   pvr_image_init_fb_compression(device, image);
+    pvr_image_setup_mip_levels(image);
+ 
+    /* This is only the alignment of the memory, it doesn't change the layout. */
+diff --git a/src/imagination/vulkan/pvr_image.h b/src/imagination/vulkan/pvr_image.h
+index 5b59806ef7a..997f2736cb8 100644
+--- a/src/imagination/vulkan/pvr_image.h
++++ b/src/imagination/vulkan/pvr_image.h
+@@ -61,6 +61,9 @@ struct pvr_twiddle {
+    uint32_t z_mask;
+ };
+ 
++/* Biggest side of a block of the frame buffer compression, in texels. */
++#define PVR_FB_COMPRESSION_BLOCK_SIZE 16U
++
+ struct pvr_image {
+    struct vk_image vk;
+ 
+@@ -79,6 +82,9 @@ struct pvr_image {
+    VkDeviceSize alignment;
+    VkDeviceSize total_size;
+ 
++   /* The PBE compresses the image, see pvr_image_init_fb_compression(). */
++   bool fb_compressed;
++
+    uint8_t plane_count;
+    struct pvr_image_plane planes[PVR_MAX_PLANE_COUNT];
+ };
+diff --git a/src/imagination/vulkan/pvr_job_common.h b/src/imagination/vulkan/pvr_job_common.h
+index 977aa3d3129..41d69880e13 100644
+--- a/src/imagination/vulkan/pvr_job_common.h
++++ b/src/imagination/vulkan/pvr_job_common.h
+@@ -88,6 +88,7 @@ struct pvr_pbe_surf_params {
+ 
+    bool z_only_render;
+    bool down_scale;
++   bool fb_compressed;
+ };
+ 
+ /**
+diff --git a/src/imagination/vulkan/pvr_tex_state.h b/src/imagination/vulkan/pvr_tex_state.h
+index fe48892f234..55ff7c8cf7e 100644
+--- a/src/imagination/vulkan/pvr_tex_state.h
++++ b/src/imagination/vulkan/pvr_tex_state.h
+@@ -46,6 +46,9 @@
+  */
+ #define PVR_TEXFLAGS_BUFFER BITFIELD_BIT(2U)
+ 
++/* The surface was written with frame buffer compression, in blocks of 8x8. */
++#define PVR_TEXFLAGS_FB_COMPRESSED BITFIELD_BIT(3U)
++
+ /** Parameters for #pvr_pack_tex_state(). */
+ struct pvr_texture_state_info {
+    VkFormat format;

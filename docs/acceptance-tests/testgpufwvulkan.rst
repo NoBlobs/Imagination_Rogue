@@ -5,218 +5,249 @@
 testGpuFwVulkan
 =================
 
-`testGpuFwVulkan <https://github.com/NoBlobs/testGpuFwVulkan>`_
-is the firmware's main Vulkan test battery: headless workloads that go through
-Mesa ``pvr``, the ``powervr`` kernel driver and the firmware, with **every
-result checked on the CPU**, pixel by pixel or word by word. A test passes only
-if every fence signals in time and every value read back matches, so a
-firmware that skips work or renders garbage fails even when nothing faults.
-How it is built and run is described in :doc:`/firmware/test-harness`; the
-test catalogue is in the repository's ``docs/tests.rst``.
+`testGpuFwVulkan <https://github.com/NoBlobs/testGpuFwVulkan>`_ is the main Vulkan
+test battery of the firmware. It has no window: its workloads go through Mesa ``pvr``,
+the ``powervr`` kernel driver and the firmware, and **every result is checked on the
+CPU**, pixel by pixel or word by word.
 
-``all`` runs every group except ``hwr`` and ``prio``, which are run on their
-own.
+A test passes only if every fence signals in time and every value read back is right. A
+firmware that skips work or draws garbage fails, even when nothing faults.
 
-Results BXE-2-32
-================
+The battery is in its own repository, next to this one (``../testGpuFwVulkan``), and is
+the same for both GPUs. It uses only the public Vulkan API. The expected values were
+also checked on the GPU of a PC (:exp:`E044`).
 
-Run on 2026-11-30.
+Build and run
+=============
 
-Setup:
-
-.. list-table::
-   :widths: 24 76
-
-   * - Board
-     - Banana Pi BPI-F3 8 GB (SpacemiT K1), Arch Linux on the eMMC
-   * - Firmware
-     - ``free_rogue_36.29.52.182_v1.1.fw`` (SHA-256 ``c34472b3…``), installed as
-       ``powervr/rogue_36.29.52.182_v1.fw``; the kernel logs
-       ``FW version v1.1 (build 1 OS)``
-   * - Kernel
-     - ``7.4.0-rc4-00014-g1aec6762d79e`` (``patchs/linux``),
-       ``Initialized powervr 1.1.0``
-   * - Mesa
-     - main ``ad9b5de2dbe7`` with ``patchs/mesa`` 01 and 02, built on the board
-       into ``~/mesa-dev``
-   * - testGpuFwVulkan
-     - 0.2 (``a7fc168``)
-
-Commands:
+It needs GCC 14 or newer, the Vulkan headers and loader, and ``glslangValidator``:
 
 .. code-block:: sh
 
-   export VK_ICD_FILENAMES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
+   make                                      # build/testGpuFwVulkan
+   export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
    export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
-   testGpuFwVulkan -k -L 120 -B baselines/mainline-mesa-pvr-bxe-2-32-manufacturer-fw-1.1.txt all
-   testGpuFwVulkan -k -L 180 group:hwr group:prio
+   build/testGpuFwVulkan -k all              # goes on after a failure
+   build/testGpuFwVulkan -k -L 60 group:hwr group:prio
+   build/testGpuFwVulkan -j bigpb -t 2M      # one test, with a line of JSON
+   build/testGpuFwVulkan list
 
-``all``: **48 pass, 0 fail, 0 timeout, 0 lost, 0 error, 2 skip**, in 61 s.
-Against the baseline of the same Mesa with the manufacturer's open firmware
-(published in :dc:`testGpuFwVulkan-results`): **50 same, 0 better, 0 worse**. The
-kernel log of the run has no fault, lockup or failed poll.
+``tools/deploy.sh testGpuFwVulkan`` sends the sources to the board and builds them there. All of
+the options are in the ``README.md`` of the suite. ``-B FILE`` compares the results with those
+of another run, and then only a test that got worse is a failure.
 
 .. list-table::
    :header-rows: 1
-   :widths: 14 10 76
+   :widths: 16 84
+
+   * - Exit code
+     - Meaning
+   * - ``0``
+     - Pass
+   * - ``1``
+     - A value is wrong
+   * - ``2``
+     - A fence did not signal in time
+   * - ``3``
+     - The device was lost
+   * - ``4``
+     - Error in the setup, or a wrong option
+   * - ``77``
+     - Skipped
+
+Tests
+=====
+
+``all`` runs every group except ``hwr``, ``prio`` and ``bench``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 44 44
 
    * - Group
-     - Result
      - Tests
-   * - render
-     - 19/20
-     - ``multiframe``, ``pre-ta``, ``bigpb``, ``bigpb-layers``,
+     - Parts of the firmware
+   * - ``render``
+     - ``multiframe``, ``pre-ta``, ``bigpb``, ``bigpb-layers``, ``partial-render``,
        ``input-attach``, ``rta``, ``zs-load``, ``msaa``, ``mrt``, ``sizes``,
-       ``vertex``, ``indirect``, ``queries``, ``formats``, ``secondary``,
-       ``multiview``, ``raster``, ``load-store-none``, ``vertex-ext``: pass.
-       ``local-read``: skip
-   * - second
-     - 8/8
-     - ``second-same``, ``second-resubmit``, ``second-newfb``,
-       ``second-newall``, ``second-compute``, ``second-xfer``,
-       ``second-split``, ``second-barrier``
-   * - compute
-     - 4/4
-     - ``pre-cdm``, ``resources``, ``compute-dims``, ``subgroups``
-   * - transfer
-     - 5/5
-     - ``xfer``, ``buffers``, ``ds-copy``, ``blit-mips``, ``image-copy``
-   * - texture
-     - 2/2
+       ``render-cread``, ``vertex``, ``indirect``, ``queries``, ``formats``,
+       ``secondary``, ``multiview``, ``raster``, ``load-store-none``, ``local-read``,
+       ``vertex-ext``
+     - Geometry and fragment jobs, both HWRT data of a render target, layers. ``bigpb`` and
+       ``partial-render`` run out of parameter memory: the free list grows, then a partial
+       render
+   * - ``second``
+     - ``second-same``, ``second-resubmit``, ``second-newfb``, ``second-newall``,
+       ``second-compute``, ``second-xfer``, ``second-split``, ``second-barrier``
+     - A second render after other work
+   * - ``compute``
+     - ``pre-cdm``, ``resources``, ``compute-dims``, ``subgroups``, ``bda``, ``overlap``
+     - Compute jobs, alone and next to renders
+   * - ``transfer``
+     - ``xfer``, ``buffers``, ``ds-copy``, ``blit-mips``, ``image-copy``, ``xfer-async``,
+       ``xfer-msaa``
+     - Transfer jobs, alone and next to multisampled renders
+   * - ``texture``
      - ``texture``, ``texture2``
-   * - sync
-     - 2/2
-     - ``sync``, ``sync2``
-   * - memory
-     - 1/2
-     - ``memory``: pass. ``sparse``: skip
-   * - robust
-     - 1/1
+     - Texture unit
+   * - ``sync``
+     - ``sync``, ``sync2``, ``submit-flood``, ``timestamp-load``
+     - Fences and semaphores, full client CCBs, timestamps
+   * - ``memory``
+     - ``memory``, ``sparse``
+     - Mappings that change, MMU caches
+   * - ``robust``
      - ``robust``
-   * - power
-     - 2/2
-     - ``suspend-after``, ``idle-resume``
-   * - stress
-     - 4/4
-     - ``stress``, ``soak``, ``churn``, ``ctx-switch``
+     - Accesses out of bounds
+   * - ``power``
+     - ``idle-resume``, ``suspend-after``, ``late-signal``
+     - Power-off and warm boot, also with work that waits
+   * - ``stress``
+     - ``stress``, ``soak``, ``churn``, ``ctx-switch``, ``contexts``, ``prio-mix``,
+       ``pb-contexts``
+     - Many contexts, more than there are page catalogue slots, that come and go
+   * - ``hwr``
+     - ``hwr-lockup``, ``hwr-frag``, ``hwr-fault``, ``hwr-3d-fault``, and others
+     - Recovery from endless shaders and page faults. Then new devices have to work
+   * - ``prio``
+     - ``prio-3d``, ``prio-ta``, ``prio-cdm``
+     - A long job of low priority, with short ones of high priority next to it. With
+       ``--require-preempt``, a late one is a failure
 
-The two skips are features Mesa ``pvr`` does not expose, with any firmware:
-``dynamicRenderingLocalRead`` (``local-read``) and sparse residency
-(``sparse``). Since 2026-12-24 the patches of ``patchs/patchs-mesa/patchs-vk1.4`` with
-``--exp all`` implement both: 51 pass, 0 fail, 0 skip on the BXE-2-32 and on the BXM-4-64.
-With version 0.4 and the patches of ``patchs-performance`` too, the BXM-4-64 gives 61 pass,
-0 fail (:exp:`36.56.104.183/E005`); the BXE-2-32 has not run that version yet.
+Results
+=======
 
-``prio`` (3/3) and ``hwr`` (0/4):
-
-.. list-table::
-   :header-rows: 1
-   :widths: 16 10 74
-
-   * - Test
-     - Result
-     - Detail
-   * - ``prio-3d``
-     - pass
-     - Probes delayed behind the low-priority job (no preemption: the kernel
-       leaves ``ctx_switch`` at 0)
-   * - ``prio-ta``
-     - pass
-     - The same for geometry
-   * - ``prio-cdm``
-     - pass
-     - The same for compute
-   * - ``hwr-lockup``
-     - fail
-     - Recovered after 30 s (kernel: context reset, *guilty overrunning*);
-       ``multiframe`` and ``pre-cdm`` pass on new devices afterwards. Fails
-       because the guilty fence signals without ``VK_ERROR_DEVICE_LOST``
-   * - ``hwr-frag``
-     - fail
-     - The same for a fragment-shader lockup
-   * - ``hwr-fault``
-     - fail
-     - No page fault reaches the driver; the device keeps working
-   * - ``hwr-3d-fault``
-     - fail
-     - The same for the 3D pipe
-
-The ``hwr`` results are not a regression: the previous firmware (2026-11-29)
-gives exactly the same, and the lockup behaviour (fence signalled, no device
-lost) is also the manufacturer's firmware's (:doc:`/firmware/status-and-experiments`).
-
-Results BXM-4-64
-================
-
-Run on 2026-12-01, during the bring-up of the BXM firmware (``bvnc/36.56.104.183``).
-
-Setup:
+BXE-2-32
+--------
 
 .. list-table::
    :widths: 24 76
 
+   * - Date
+     - 2026-12-25
    * - Board
-     - SpacemiT K3 Pico-ITX (BXM-4-64 MC1, ``36.56.104.183``), Arch Linux on the UFS
+     - Banana Pi BPI-F3 (SpacemiT K1)
    * - Firmware
-     - ``free_rogue_36.56.104.183_v1.1.fw`` (SHA-256 ``dcb44399…``), installed as
-       ``powervr/rogue_36.56.104.183_v1.fw``; the kernel logs
-       ``FW version v1.1 (build 1 OS)``
+     - v1.2 of this repository (sha256 ``907a3bdeac7b8aa4…``)
    * - Kernel
-     - ``7.4.0-rc4-00021-g39f8ac690b24`` (``patchs/linux``), ``powervr`` loaded with
-       ``exp_hw_support=1``
+     - ``7.4.0-00022-gc83ecaf35c99``, with ``patchs/patchs-linux``
    * - Mesa
-     - cross-compiled on the PC: main ``ad9b5de2dbe7`` without patches, the same with
-       ``patchs/mesa`` 01 and 02, and main ``d6ad437c38f`` without and with the patches
-   * - testGpuFwVulkan
-     - 0.3
+     - ``f725b21c8d5`` with all of ``patchs/patchs-mesa`` (``--exp all``)
 
-``all`` (``-k -L 30``):
+All of the 88 tests pass. ``all``: **62 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
+in the kernel log.
 
 .. list-table::
    :header-rows: 1
-   :widths: 46 18 18 18
+   :widths: 20 20 20 20 20
 
-   * - Mesa
-     - Pass
-     - Fail
-     - Skip
-   * - main ``ad9b5de2dbe7``, no patches
-     - 10
-     - 39
-     - 2
-   * - main ``ad9b5de2dbe7`` + 01 + 02
-     - 10
-     - 39
-     - 2
-   * - main ``d6ad437c38f``, no patches
-     - 11
-     - 38
-     - 2
-   * - main ``d6ad437c38f`` + 01 + 02
-     - 11
-     - 38
-     - 2
+   * - render
+     - second
+     - compute
+     - transfer
+     - texture
+   * - 22/22
+     - 8/8
+     - 6/6
+     - 7/7
+     - 2/2
 
-Passing with every Mesa: ``queries``, ``formats``, the four compute tests (``pre-cdm``,
-``resources``, ``compute-dims``, ``subgroups``), ``image-copy``, ``texture2``, ``sync`` and
-``robust``; main ``d6ad437c38f`` also passes ``render-cread``. ``local-read`` and ``sparse`` are
-skipped, as on the BXE. ``hwr`` and ``prio`` were not run.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 20 20 20
 
-Almost every other test fails for one reason: **a transfer (TQ) larger than about ten 16×16
-tiles faults on the BXM**, and the battery reads results back with ``vkCmdCopyImageToBuffer``,
-which is such a transfer. The failures therefore say little about the render itself:
+   * - sync
+     - memory
+     - robust
+     - power
+     - stress
+   * - 4/4
+     - 2/2
+     - 1/1
+     - 3/3
+     - 7/7
 
-- ``sizes -s WxH`` passes up to 32×64, 64×32 and 65×32 and fails from 64×33, 96×32 and 64×64
-  up; ``image-copy`` passes because its copies are 32×32.
-- ``render-cread`` (the same render read back by a compute shader) passes at 64×64 and
-  256×256, so the render is right there. With main ``ad9b5de2dbe7`` one 16×16 tile of the
-  128×16 render is wrong; main ``d6ad437c38f`` renders it right.
-- The firmware trace of a failing transfer: it is a ``FAST_SCALE`` transfer
-  (``isp_render`` = 3); the first tile is right and the fault follows on the second. The
-  transfer command is the same as on the BXE except ``ISP_CTL`` (6 ISP pipes instead of 2);
-  forcing 2 pipes changes nothing.
-- The patches change no result on the BXM: the tests they fix read back through a transfer
-  and fail before them.
+The other 26 are not in ``all``. They pass too:
 
-The large-transfer fault is open.
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
+   * - Tests
+     - What they show
+   * - ``hwr-lockup``, ``hwr-frag``, ``hwr-geom-lockup``
+     - A shader that never ends is stopped after 30 s, and new devices work
+   * - ``hwr-fault``, ``hwr-3d-fault``, ``hwr-cs-fault``, ``hwr-fs-fault``,
+       ``hwr-geom-fault``, ``hwr-xfer-fault``
+     - A page fault of each kind of job. A device that works at the same time gives
+       the right pixels, or gets its loss reported if the reset took its job
+   * - ``hwr-repeat``, ``bench-recovery``
+     - 8 and 5 faults in a row
+   * - ``mmu-busy``, ``mmu-xfer``
+     - Memory that is mapped and unmapped, and sparse binds, while jobs run
+   * - ``contexts-many``, ``xfer-crowd``, ``kill-busy``
+     - 20 and 12 devices at once, and 8 processes killed while their jobs run
+   * - the other ``bench-*`` (7)
+     - The time of small and of long jobs. A small dispatch takes 0.8 ms from the submission to the
+       fence, a render 2.2 ms, a copy 0.7 ms; 0.9 ms more when the GPU was powered off
+   * - ``prio-3d``, ``prio-ta``, ``prio-cdm``
+     - The results are right. There is no preemption, so work of high priority waits for
+       the job that runs: 1.4 s at worst here
+
+BXM-4-64
+--------
+
+Run on 2026-12-24 on the K3 Pico-ITX, with the firmware v1.2 of that day, Linux 7.4 and the same
+Mesa (:exp:`36.56.104.183/E005`). ``all`` of version 0.4: **61 pass, 0 fail**, without a reset.
+
+The firmware, the kernel and the Mesa patches of 2026-12-25 have not run there yet, nor the
+test that was added since.
+
+Older results
+-------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 20 26 38
+
+   * - Date
+     - GPU
+     - ``all``
+     - Notes
+   * - 2026-11-30
+     - BXE-2-32
+     - 48 pass, 2 skip
+     - The same as the firmware of the manufacturer, test by test, with the same kernel and Mesa
+       (:dc:`testGpuFwVulkan-results`)
+   * - 2026-12-01
+     - BXM-4-64
+     - 11 pass, 38 fail, 2 skip
+     - First runs. Large transfers faulted; fixed since then
+       (:exp:`36.56.104.183/E001`, :exp:`36.56.104.183/E002`)
+   * - 2026-12-24
+     - Both
+     - 51 pass
+     - Version 0.3, with sparse resources and local reads in Mesa
+
+Acceptance oracle
+=================
+
+``tools/oracle.sh`` runs some of these tests in stages, and also looks for the jobs in the trace of
+the firmware: a stage passes only if the test passes and the trace has the kicks and no failure.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 86
+
+   * - Stage
+     - Tests
+   * - B
+     - ``multiframe``, ``pre-ta``, ``pre-cdm``, ``xfer``, ``bigpb``, ``input-attach``, ``rta``
+   * - D
+     - ``xfer``, with the GPU suspended before
+   * - E
+     - ``hwr-lockup``, ``hwr-fault``. Only with ``oracle.sh E``
+   * - F
+     - The other tests and ``prio-*``. Only with ``oracle.sh F``
+
+``TESTGPUFWVULKAN`` and ``TESTGPUFWVULKAN_ARGS`` give another binary and more options.

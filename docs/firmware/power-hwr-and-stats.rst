@@ -19,17 +19,19 @@ writing ``1`` to ``*fwptr(osdata.power_sync_fw_addr)``:
   ``pow_state = FORCED_IDLE``, sync = ``1``.
 * ``FORCED_IDLE_REQ`` (cancel): clears ``g.forced_idle``, restores
   ``pow_state = IDLE``, sync = ``1``.
-* ``OFF_REQ``: traces ``POW_59`` and ``MAIN_145``/``MAIN_144``, flushes the
-  whole SLC (``bvnc_pow_off()``), calls ``tlb_flush_dynamic()``, sets
+* ``OFF_REQ``: traces ``POW_59`` and ``MAIN_145``/``MAIN_144``, saves the state
+  of the parameter manager (``pm_power_off_save()``), flushes the whole SLC (``bvnc_pow_off()``), calls ``tlb_flush_dynamic()``, sets
   ``pow_state = OFF``, masks the CP0 timer interrupt, sets
   ``g.powered_off = true``, sync = ``1``.
 * ``NUM_UNITS_CHANGE`` / ``APM_LATENCY_CHANGE``: acknowledges with sync =
   ``1``.
 
-A power-off between a geometry and its fragment is not handled: the fragment
-fails and its job is lost (:exp:`E071`, Q47). The kernel patch
-``patchs-bug-fix/06-power-between-geometry-and-fragment`` avoids it: the driver
-keeps the GPU on until the fragment is submitted.
+A render whose fragment is kicked after a power-off keeps its state: the stack
+pointers and catalogue bases go to the HWRTData and the free lists are stored at
+``OFF_REQ``, and the next kick loads them again (:exp:`E075`). This was tested on
+the BXE-2-32 only. The kernel patch
+``patchs-bug-fix/06-power-between-geometry-and-fragment``, which keeps the GPU on
+until the fragment is submitted, stays until the BXM-4-64 passes without it.
 
 Per-job dust power (``POW_RASCALDUST``) is not needed because mainline
 ``powervr`` does not enable it; dusts are powered on at boot and after HWR.
@@ -43,12 +45,27 @@ Triggered by either:
   with ``BIF_FAULT_BANK0_MMU_STATUS`` and ``REQ_STATUS``), or
 * ``hwr_watchdog()`` on the 1 ms timer tick whenever a DM has been busy for
   longer than its context's ``max_deadline_ms`` (30 s from mainline host,
-  30 s fallback; :exp:`E021`).
+  30 s fallback; :exp:`E021`), or
+* ``progress_check()``, on the same tick, when nothing moved in a DM for several
+  checks (BXE-2-32 only, ``BVNC_PROGRESS_CHECK``; :exp:`E074`). It samples the
+  registers and the USC slots of the DM every 31250 ticks of ``CR_TIMER``: about
+  0.1 s for a geometry, fragment or transfer, and 0.4 s for compute. A shader that
+  waits for memory changes the state of its slots in few of the reads, so a check
+  reads them up to 32 times before it says that nothing moved (:exp:`E084`).
 
 Every data master that runs at the reset loses its command. Only the one that
 caused it is reported as guilty, with the fault address; the others are
-reported as innocent (:exp:`E070`). A hang without a page fault is only found
-by the deadline (Q45).
+reported as innocent (:exp:`E070`). If several ran at a lockup, none can be
+blamed and all are reported as innocent. An endless loop makes progress, so only
+the deadline ends it. The BXM-4-64 has only the deadline.
+
+A render that only waits can be lost too: its geometry is done, and the reset loses
+the pages. When the host marks its HWRTData as ``HWR``, ``hwrt_discard()`` retires the
+fragment job without running it (Q42) and reports its context as innocent
+(:exp:`E085`; whether the reference reports it is Q54).
+
+A context store is never forced: ``hcs_deadline_ms`` is ignored, as in the
+reference (Q44). ``EXP="-DEXP_HCS_MS=n"`` forces it after ``n`` ms.
 
 ``hwr_recover()`` executes the reset sequence (:dc:`hardware-recovery`,
 verified in :exp:`E019` at ~0.28 ms):
@@ -57,8 +74,9 @@ verified in :exp:`E019` at ~0.28 ms):
    ``sysdata.hwr_state_flags``.
 2. Flush and invalidate the SLC and wait for idle.
 3. Clear ``PM_PARTIAL_RENDER_ENABLE = 0``.
-4. Pulse ``SOFT_RESET`` via broadcast: ``0x13FFFC1D`` / ``0xFFEFFE00`` →
-   ``0`` (leaves the MIPS core and MTS wrapper running).
+4. Pulse ``SOFT_RESET`` via broadcast (leaves the MIPS core and MTS wrapper
+   running). On the BXE-2-32: ``0xF3FFFC1D`` / ``0xFFEFFFF8``, then the high word
+   with bit 2, then ``0x13FFFC1D`` / ``0xFFEFFE00``, then ``0``.
 5. Re-run ``gpu_power_on()``, ``gpu_units_init()`` and ``bif_rebuild()``.
 6. Clear all GPU events and discard the running command on every busy DM
    (its trailing UFO updates still execute so host fences complete).

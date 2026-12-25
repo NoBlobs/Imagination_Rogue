@@ -1,0 +1,98 @@
+.. SPDX-License-Identifier: MIT
+.. Copyright (C) 2026 Thalles Campagnani
+
+===============
+Shader compiler
+===============
+
+PCO (``src/imagination/pco/``) compiles the shaders for the USC. The application gives
+SPIR-V, Mesa turns it into NIR, its common format, and PCO does the rest.
+
+Steps
+=====
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Function
+     - What it does
+   * - ``pco_preprocess_nir()``
+     - Optimizes each shader alone, and replaces what the hardware does not have,
+       like 64-bit integers
+   * - ``pco_link_nir()``
+     - Removes outputs of a stage that the next one does not read
+   * - ``pco_lower_nir()``
+     - Uses what is known about the pipeline: descriptors, attachments, robustness,
+       samples
+   * - ``pco_postprocess_nir()``
+     - Last optimizations in NIR
+   * - ``pco_trans_nir()``
+     - NIR to the PCO IR, which has the instructions of the USC
+   * - ``pco_process_ir()``
+     - The passes on the PCO IR, below
+   * - ``pco_encode_ir()``
+     - PCO IR to the binary
+
+The passes of ``pco_process_ir()``, in order: constants, optimization, removal of dead
+code, booleans and control flow, scheduling, register allocation, and grouping. The USC
+executes *instruction groups*, which do several operations at once, so the last pass puts
+instructions that fit together in one group.
+
+``pco_isa.py``, ``pco_ops.py`` and ``pco_map.py`` describe the instructions, and Mesa
+generates the encoder from them.
+
+Registers
+=========
+
+Each invocation has at most 248 temporary registers of 32 bits. What does not fit goes to
+memory (*spilling*), which is slower.
+
+Only scalars can go to memory. If there are still too many registers when only vectors are left,
+``patchs-bug-fix/10-spilled-vectors`` allocates again, with a register for each component and a new
+vector before each use. Before it, the compiler aborted (:exp:`E082`).
+
+**With more than one sample there are fewer.** A fragment task takes the registers of all of
+its samples at once. On the BXE-2-32, if registers × samples is more than 384, the task never
+starts and the GPU hangs:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Samples
+     - Registers that run
+     - Registers that hang
+   * - 1
+     - 248 (all)
+     - —
+   * - 2
+     - 192
+     - 196
+   * - 4
+     - 96
+     - 100
+
+``patchs-bug-fix/08-multisample-registers`` limits them. The BXM-4-64 uses the same limits, which
+were not measured there (Q53, :exp:`E083`).
+
+Small types
+===========
+
+The registers have 32 bits. Integers of 8 and 16 bits are calculated in 32, and so are 16-bit
+floats, with a rounding after each operation. ``EXP-native-float16`` uses ``F16SOP``, which does
+two operations of 16 bits at once (:exp:`E079`).
+
+Linking without compiling
+=========================
+
+With ``patchs-performance/10-fast-linking``, a pipeline made of libraries is linked by putting
+binaries that already exist one after the other:
+
+.. code-block:: text
+
+   attribute prologs → vertex shader        fragment shader → epilog (blending, attachments)
+
+On the BXE-2-32 it takes 0.4 ms instead of 14 to 15 ms, for 187 of 200 random pipelines. The other
+ones still compile something. The code can be a bit slower, because the compiler does not see both
+shaders.

@@ -129,7 +129,12 @@ void body(uint self) {
 }
 void main() {
   uint self = SELF, id = gl_SubgroupInvocationID;
+  // the number of the subgroup. A helper invocation has the position of one that belongs to another subgroup
+#ifdef FRAG
+  uint first = subgroupMin(gl_HelperInvocation ? ~0u : self + 1);
+#else
   uint first = subgroupBroadcastFirst(self + 1);
+#endif
   // the quads are never divided
   if (CONTEXT == 0) {
     body(self);

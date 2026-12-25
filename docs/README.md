@@ -19,6 +19,7 @@ docs/
 ├── hardware/            GPU and SoC hardware as seen by the firmware (BXE-2-32 / K1 so far)
 ├── linux-driver/        mainline Linux powervr driver integration and host contract
 ├── firmware/            clean-room GPLv3 firmware implementation
+├── mesa-driver/         the Mesa pvr driver: compiler, kernel interface, patches
 ├── acceptance-tests/    the suites a firmware build must pass, with their results
 ├── firmware-source/     reference generated from the /** */ comments in src/ (Hawkmoth)
 ├── logRefs/<b.v.n.c>/   experiment log per GPU (E001…), raw dumps in logRefs/<b.v.n.c>/data/
@@ -32,9 +33,10 @@ docs/
 | Part | License (SPDX) | Contents |
 |---|---|---|
 | `hardware/` | `CC-BY-SA-4.0` | GPU architecture (BVNC `36.29.52.182`, MIPS32r2 microMIPS core, data masters), two-stage MIPS translation and wrapper remap, RGX register map with provenance and writable-bit probe, GPU bring-up / Parameter Manager / flush / HWR hardware behaviour, reference board (`BPI-F3`) and bench safety rules. |
-| `linux-driver/` | `GPL-2.0-only` | Host side of the contract with mainline `drm/imagination` (`powervr.ko`) and Mesa `pvr`, kernel branch `IMG-BXE-2-32` (K1 APMU power domain, DT node, experimental BVNC), `.fw` container and FWIF ABI, host-firmware protocol (KCCB, FWCCB, IRQ, runtime PM, stats, HWR log, debugfs trace), scripts and test workflow. |
+| `linux-driver/` | `GPL-2.0-only` | Host side of the contract with mainline `drm/imagination` (`powervr.ko`) and Mesa `pvr`, kernel branch `IMG-BXE-2-32` (K1 APMU power domain, DT node, experimental BVNC), `.fw` container and FWIF ABI, host-firmware protocol (KCCB, FWCCB, IRQ, runtime PM, stats, HWR log, debugfs trace), the UAPI with the local additions, scripts and test workflow. |
+| `mesa-driver/` | `MIT` | The Vulkan driver `pvr`: architecture, the PCO compiler, how it uses the kernel, build and debug, the patches and the features they turn on. |
 | `firmware-source/` | `GPL-3.0-or-later` | Reference of every source file, function, structure and constant in `src/`, generated from their Google-style `/** */` comments: C with Hawkmoth (libclang), `boot.S` / `vectors.S` with a directive in `conf.py`. |
-| `firmware/` | `GPL-3.0-or-later` | Clean-room implementation (`src/`): source files, interrupt-driven execution model, GCC microMIPS toolchain and experiment knobs, `boot.S` / TLB refill / `gpu_init.c`, client CCB scheduler and data-master kicks (CDM, TQ_3D, experimental GEOM/FRAG), power / HWR / stats, current status and experiment findings (`E001`–`E040`). |
+| `firmware/` | `GPL-3.0-or-later` | Clean-room implementation (`src/`): source files, interrupt-driven execution model, GCC microMIPS toolchain and experiment knobs, `boot.S` / TLB refill / `gpu_init.c`, client CCB scheduler and data-master kicks (CDM, TQ_3D, experimental GEOM/FRAG), power / HWR / stats, current status and experiment findings. |
 
 ### Licenses
 
@@ -43,7 +45,8 @@ Each section follows the license of its corresponding domain, stated in the
 
 - `hardware/` carries **`CC-BY-SA-4.0`**, matching `docsClean/`.
 - `linux-driver/` carries **`GPL-2.0-only`**, matching the Linux kernel.
-- `firmware/` and `firmware-source/` (and the Sphinx configuration/index files) carry **`GPL-3.0-or-later`**, matching the project `LICENSE`.
+- `mesa-driver/` carries **`MIT`**, matching Mesa.
+- `firmware/`, `firmware-source/` and `acceptance-tests/` (and the Sphinx configuration/index files) carry **`GPL-3.0-or-later`**, matching the project `LICENSE`.
 
 ## Building
 
@@ -67,8 +70,7 @@ make distclean  # also remove .venv/
 ## Writing
 
 - Start each new `.rst` page with its `.. SPDX-License-Identifier:` and
-  `.. Copyright (C)` lines according to its section (`hardware/`, `linux-driver/`,
-  or `firmware/`).
+  `.. Copyright (C)` lines according to its section (see "Licenses").
 - Add new pages to the `toctree` in that section's `index.rst`.
 - Cite using the link roles defined in `conf.py`:
 

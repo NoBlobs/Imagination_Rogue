@@ -169,6 +169,15 @@
 #define BVNC_POWER_UNITS_MASK           0u
 
 /**
+ * Detect a lockup from the lack of progress (off: the registers
+ * and the budget are those of the BXE-2-32 (Q45), not tried on this GPU).
+ * ``EXP="-DBVNC_PROGRESS_CHECK=<0 or 1>"`` overrides it.
+ */
+#ifndef BVNC_PROGRESS_CHECK
+#define BVNC_PROGRESS_CHECK             0
+#endif
+
+/**
  * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
  * invalidates the MMU caches, in microseconds (0: does not wait).
  * A workaround until Q48 is answered (E004): not in the specification.

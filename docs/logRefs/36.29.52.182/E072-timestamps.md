@@ -9,7 +9,7 @@ after a power-off?
 ## Set-up
 
 2026-12-24, K1 (BXE-2-32) and K3 (BXM-4-64), Linux 7.4 with the module of
-`patchs-linux/patchs-vk1.4` (UAPI 1.3.0), Mesa `f725b21` with the local patches, over the serial console.
+`patchs-linux/patchs-vk1.4` (UAPI 1.2.0, called 1.3.0 on that day), Mesa `f725b21` with the local patches, over the serial console.
 Test: `patchs/patchs-mesa/patchs-vk1.4/test`, `timestamps` and `DRIFT=50`.
 
 ## Observation

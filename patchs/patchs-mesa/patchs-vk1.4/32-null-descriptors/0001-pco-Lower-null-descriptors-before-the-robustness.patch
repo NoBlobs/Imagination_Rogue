@@ -1,0 +1,59 @@
+From 8b54a3d87653ea6080621ea6ed31df647487fe07 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 11:38:34 -0300
+Subject: [PATCH] pco: Lower null descriptors before the robustness
+
+nir_lower_robust_access gives a load that is out of bounds an alpha of one
+if the image has no format in the shader. A null descriptor has a size of
+zero, so its loads took this path and returned (0, 0, 0, 1). They have to
+return (0, 0, 0, 0) without a format.
+
+Lower the null descriptors first, so that the other checks are only done
+for the valid ones.
+
+Fixes dEQP-VK.robustness.robustness2.*.storage_texel_buffer.no_fmt_qual.
+null_descriptor.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c | 17 ++++++++++-------
+ 1 file changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 38b1a2f776f..1c9c65fd387 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1162,6 +1162,16 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+             nir_var_mem_push_const | nir_var_mem_shared,
+             nir_address_format_32bit_offset);
+ 
++   /* Before the robustness: a null descriptor has a size of zero, and a load that
++    * is out of bounds can return an alpha of one, which a null descriptor can't.
++    */
++   if (data->common.null_descriptor) {
++      NIR_PASS(_,
++               nir,
++               pco_nir_lower_null_descriptors,
++               pco_nir_lower_null_descriptor_all);
++   }
++
+    if (data->common.robust_buffer_access || data->common.robust_image_access) {
+       NIR_PASS(_,
+                nir,
+@@ -1192,13 +1202,6 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       data->cs.global_shmem = true;
+    }
+ 
+-   if (data->common.null_descriptor) {
+-      NIR_PASS(_,
+-               nir,
+-               pco_nir_lower_null_descriptors,
+-               pco_nir_lower_null_descriptor_all);
+-   }
+-
+    NIR_PASS(_, nir, pco_nir_lower_desc_indexing, data);
+    NIR_PASS(_, nir, pco_nir_lower_vk, data);
+    NIR_PASS(_, nir, pco_nir_lower_mem_buffer_descs, data);
+-- 
+2.56.1
+

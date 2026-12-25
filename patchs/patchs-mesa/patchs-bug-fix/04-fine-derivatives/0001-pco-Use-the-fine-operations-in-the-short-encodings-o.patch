@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 06:23:17 -0300
+Subject: [PATCH] pco: Use the fine operations in the short encodings of the
+ derivatives
+
+The encodings of FDSXF and FDSYF without source modifiers had the
+opcodes of FDSX and FDSY, which give the same derivative to the whole
+quad. So dFdxFine() and dFdyFine() were only fine when their source was
+negated or an absolute value.
+
+Found on a BXE-2-32: dFdxFine() returned the difference of the first row
+in both rows of a quad.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_map.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/pco/pco_map.py b/src/imagination/pco/pco_map.py
+index db99cb83f51..c383d67debe 100644
+--- a/src/imagination/pco/pco_map.py
++++ b/src/imagination/pco/pco_map.py
+@@ -1068,7 +1068,7 @@ encode_map(O_FDSXF,
+          ('s0neg', (RM_NEG, SRC(0))),
+          ('s0abs', (RM_ABS, SRC(0)))
+       ]),
+-      (I_SNGL, [('sngl_op', 'dsx')], [
++      (I_SNGL, [('sngl_op', 'dsxf')], [
+          (RM_NEG, SRC(0), '== false'),
+          (RM_ABS, SRC(0), '== false')
+       ])
+@@ -1104,7 +1104,7 @@ encode_map(O_FDSYF,
+          ('s0neg', (RM_NEG, SRC(0))),
+          ('s0abs', (RM_ABS, SRC(0)))
+       ]),
+-      (I_SNGL, [('sngl_op', 'dsy')], [
++      (I_SNGL, [('sngl_op', 'dsyf')], [
+          (RM_NEG, SRC(0), '== false'),
+          (RM_ABS, SRC(0), '== false')
+       ])

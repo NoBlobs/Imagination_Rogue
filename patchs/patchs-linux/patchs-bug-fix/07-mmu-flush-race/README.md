@@ -44,5 +44,6 @@ released before the reset of the GPU, because the reset waits for work that may 
 | After | 0 | 0 |
 
 - It compiles in a 7.4 tree (riscv64, GCC 14), and the patches of `../../patchs-vk1.4` apply after it.
-- **Not run on a board yet.** To test: `testGpuFwVulkan xfer-crowd kill-busy` and the `life` group of
-  `testGpuFwLinuxPvr`, with `CONFIG_PROVE_LOCKING` if possible.
+- On the K1 (2026-12-25), `testGpuFwVulkan xfer-crowd kill-busy` and all of `testGpuFwLinuxPvr` pass with it, without a warning.
+  The race itself was never seen there.
+- **Not run on the K3**, where the panic was, nor with `CONFIG_PROVE_LOCKING`.

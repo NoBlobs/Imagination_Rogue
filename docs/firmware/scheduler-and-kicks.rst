@@ -68,7 +68,9 @@ ones from starting. Only the BXM-4-64 waits, as a workaround for a page fault at
 address 0 (:exp:`36.56.104.183/E004`, Q48): at most ``BVNC_MMU_INVAL_WAIT_US``
 (100 ms; the host gives the command 1 s), and not while a geometry handles an
 out-of-memory event, which may need the host. A task that outlasts the wait is
-traced as ``DBG_2`` with ``0xE1004001`` and is not waited for again. Build with
+traced as ``DBG_2`` with ``0xE1004001`` and is not waited for again. The answer
+to Q48 says that no wait is needed, so it goes away once the BXM-4-64 passes
+without it. Build with
 ``EXP="-DBVNC_MMU_INVAL_WAIT_US=0"`` to compare without it.
 
 Each cCCB command begins with a ``0x28``-byte ``rogue_fwif_ccb_cmd_header``
@@ -127,13 +129,14 @@ BIF catalogue slot management (``src/kick.c``)
 Before kicking a DM, the context's ``fwmemcontext.pc_dev_paddr`` is bound to
 one of ``BIF_CAT_BASE1..7`` (slot 0 is never used for clients):
 
-* An already-bound context reuses its slot.
-* Otherwise the least recently used slot that no busy DM uses is chosen, and
-  one that a DM still selects in ``CAT_BASE_INDEX`` only if there is no other
-  (:exp:`36.56.104.183/E006`). Then the
-  SLC is flushed (:exp:`E015`), ``BIF_CAT_BASEn = pc & 0xFF_FFFF_F000`` is
-  written, ``BIF_CTRL_INVAL = 0xF`` invalidates PT/PD/PC/TLB, and the slot
-  index is stored back into ``fwmemcontext.page_cat_base_reg_set``.
+* A context reuses its slot, without an invalidation, if the base read back
+  from the register of the slot is still its own.
+* Otherwise the free slot that was released longest ago is chosen; a slot is in
+  use from the kick until its job is finished, stored or discarded. If none is
+  free, the kick waits. The SLC is flushed (:exp:`E015`),
+  ``BIF_CTRL_INVAL = 0x0C`` and the pulse on ``0x1348`` invalidate the MMU, and
+  only then ``BIF_CAT_BASEn = pc & 0xFF_FFFF_F000`` is written (:exp:`E076`).
+  The slot index is stored back into ``fwmemcontext.page_cat_base_reg_set``.
 * The DM's field in ``BIF_CAT_BASE_INDEX`` (``0x1240``) is pointed to the
   slot. ``bif_rebuild()`` restores all active bindings after HWR.
 
@@ -172,9 +175,8 @@ Follows the transfer table in :dc:`kick-compute-and-3d` (verified in
      (``isp_mtile_base``), ``0x0F28`` (``isp_rgn``) and ``0x0FC8/0x0FCC =
      0/0xE4`` (writing them unconditionally caused PBE writes to address 0;
      :exp:`E022`).
-   * Write ``0x0FA8/0x0FAC = 0x88888888`` only if ``isp_aa & 3``; otherwise
-     write ``0x0FA0 = 0x88``, because a multisampled render leaves its sample
-     positions there (:exp:`36.56.104.183/E006`); write
+   * Write ``0x0FA8/0x0FAC = 0x88888888`` only if ``isp_aa & 3``. ``0x0FA0``
+     keeps the ``0x88`` of the initialisation (:exp:`E076`); write
      ``0x0388 = 0``; leave ``0x06B0`` (``PDS_BGRND2``) untouched.
    * Set tiles-in-flight ``0x0FD8 = min(ISP_CTL[15:12] + 1, 2)``.
    * Program PBE in two planar banks: ``WORD0_MRTn = 0x1510 + 8n`` and
@@ -205,8 +207,8 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
 * **Fragment** (``src/frag.c``): loads PM context 1 (local/global free-list
   load commands ``0x0200``/``0x20A8``, ALIST/MLIST SP load commands
   ``0x0288``/``0x0190``; :exp:`E036`, :exp:`E037`), programs ZLS depth/stencil
-  registers (``0x0F48..0x0F68``), ``0x0F28 = 4 * mtile_stride``, multisample
-  words ``0x0FA0``/``0x0FA8``, ISP and PBE banks, launches via
+  registers (``0x0F48..0x0F68``), ``0x0F28 = 4 * mtile_stride``, the sample
+  positions ``0x0FA8`` (normal or flipped), ISP and PBE banks, launches via
   ``ISP_RENDER`` + ``0x0F00 = 1``, waits for ``PIXELBE_END_RENDER`` and
   ``PM_3D_MEM_FREE`` (:exp:`E038`), and writes back updated free-list counts.
   The wait for ``PM_3D_MEM_FREE`` is bounded by ``PM_3D_MEM_FREE_TIMEOUT_US``

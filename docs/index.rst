@@ -54,9 +54,10 @@ or investigated through experiments on our own firmware.
 
    hardware/index
    linux-driver/index
+   mesa-driver/index
    firmware/index
-   acceptance-tests/index
    firmware-source/index
+   acceptance-tests/index
    Git Repository <https://github.com/NoBlobs/Imagination_Rogue>
 
 Current status
@@ -65,7 +66,8 @@ Current status
 State on 2026-12-25, for both GPUs unless noted: the BXE-2-32 on a Banana Pi BPI-F3
 (SpacemiT K1) and the BXM-4-64 on a K3 Pico-ITX (SpacemiT K3), Linux 7.4 with the
 patches of ``patchs/patchs-linux``, and Mesa ``pvr`` with the ones of
-``patchs/patchs-mesa``.
+``patchs/patchs-mesa``. The BXM-4-64 has not run the firmware and the patches of that day yet:
+its last run is of 2026-12-24.
 
 .. list-table::
    :header-rows: 1
@@ -81,20 +83,24 @@ patches of ``patchs/patchs-linux``, and Mesa ``pvr`` with the ones of
      - Works. With more than 7 contexts at the same time the BXM-4-64 sometimes
        hangs a transfer (:exp:`36.56.104.183/E006`, Q51)
    * - Runtime PM (idle → power off → warm boot)
-     - Works, except between a geometry and its fragment (:exp:`E071`, Q47)
+     - Works. Between a geometry and its fragment, only the BXE-2-32 is known to keep the
+       render (:exp:`E071`, :exp:`E075`, Q47)
    * - Compute, transfer
      - Work
    * - Geometry and fragment, render-target arrays, partial renders
      - Work. Partial renders need a patch for Mesa (:exp:`E073`)
    * - Hardware recovery (HWR)
-     - Works. A hang without a page fault is only found by the 30 s deadline
-       (:exp:`E070`, Q45)
+     - Works. A hang without a page fault is found in 0.1 to 0.4 s on the BXE-2-32
+       (:exp:`E074`), and by the 30 s deadline on the BXM-4-64. Work of others that is lost
+       in the reset is reported to them (:exp:`E085`)
    * - Statistics, time correlation, timestamps of jobs
      - Work. Timestamps need the kernel patches (:exp:`E072`)
    * - Preemption (context switch)
      - Experimental, off by default (:exp:`E057`, :exp:`E060`)
    * - ``testGpuFwVulkan all``
      - No failure on either GPU (:doc:`acceptance-tests/testgpufwvulkan`)
+   * - ``testGpuFwLinuxPvr``
+     - 112 of 113 pass, and one cannot run, on the BXE-2-32 (:doc:`acceptance-tests/testgpufwlinuxpvr`)
 
 See :doc:`firmware/status-and-experiments` for what is open.
 
@@ -121,5 +127,6 @@ first line:
 
 * ``hardware/`` — ``CC-BY-SA-4.0`` (matching :dc:`docsClean/ <README>`);
 * ``linux-driver/`` — ``GPL-2.0-only`` (matching the Linux kernel);
-* ``firmware/``, ``firmware-source/`` and the top-level Sphinx files —
+* ``mesa-driver/`` — ``MIT`` (matching Mesa);
+* ``firmware/``, ``firmware-source/``, ``acceptance-tests/`` and the top-level Sphinx files —
   ``GPL-3.0-or-later`` (matching the project ``LICENSE``).

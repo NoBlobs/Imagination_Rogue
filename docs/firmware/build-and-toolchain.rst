@@ -266,7 +266,7 @@ Test harness
 ============
 
 ``tools/deploy.sh testGpuFwVulkan`` builds the ``testGpuFwVulkan`` Vulkan harness (repository
-``../testGpuFwVulkan``) on the board; see :doc:`test-harness`.
+``../testGpuFwVulkan``) on the board; see :doc:`/acceptance-tests/testgpufwvulkan`.
 
 Build-time checks
 =================

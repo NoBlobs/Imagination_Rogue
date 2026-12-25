@@ -262,6 +262,8 @@ uint32_t mmu_cache_op(const struct kccb_cmd *cmd);
 /* Invalidate GPU MMU caches (CR_BIF_CTRL_INVAL) and wait for completion (E063). */
 void bif_inval(uint32_t bits);
 void slc_flush_inval(void);
+/* SLC lines of the MMU, BIF caches and PM TLB, each polled (Q48, Q51). */
+bool mmu_inval_seq(uint32_t bits, bool pm_tlb);
 void tlb_flush_dynamic(void);
 bool gpu_read(fwaddr_t memctx, uint64_t va, void *buf, uint32_t len);
 bool gpu_zero(fwaddr_t memctx, uint64_t va, uint32_t len);

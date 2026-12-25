@@ -56,6 +56,9 @@ following tasks:
 Userspace stack (Mesa ``pvr``)
 ==============================
 
+The driver has its own section, :doc:`/mesa-driver/index`, and the ioctls that it uses
+are in :doc:`uapi`.
+
 Userspace Vulkan workloads run through Mesa's ``pvr`` ICD
 (``powervr_mesa_icd.riscv64.json``) with
 ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``:

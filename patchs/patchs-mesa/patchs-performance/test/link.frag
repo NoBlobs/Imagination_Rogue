@@ -58,8 +58,9 @@ layout(push_constant) uniform P { vec4 k; };
 layout(set = 0, binding = 0) buffer B { vec4 tab[16]; };
 
 #if V == 14  // more values than registers
-#define T(n) t[n] = fract(x * (n + 0.37) + tab[n & 15]);
-#define U(n) y = fract(y * 1.3 + t[n] * t[n].wxyz);
+// nothing here makes a difference in the rounding of the varyings larger
+#define T(n) t[n] = x * (n * 0.01 + 0.37) + tab[n & 15];
+#define U(n) y = y * 0.4 + t[n] * t[n].wxyz * 0.3;
 #define R(F, n) F(n) F(n + 1) F(n + 2) F(n + 3) F(n + 4) F(n + 5) F(n + 6) F(n + 7)
 #define ALL(F) R(F, 0) R(F, 8) R(F, 16) R(F, 24) R(F, 32) R(F, 40) R(F, 48) R(F, 56) R(F, 64) R(F, 72)
 #endif

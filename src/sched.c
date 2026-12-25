@@ -670,6 +670,7 @@ void sched_dm_done(uint32_t dm)
 	if (!s->busy)
 		return;
 	s->busy = false;
+	bif_release(s->bif_slot);
 	e = ctx_find(s->ctx, false);
 	if (e && e->freed) {
 		/* cleaned up while running: its memory is gone (FW 0002) */

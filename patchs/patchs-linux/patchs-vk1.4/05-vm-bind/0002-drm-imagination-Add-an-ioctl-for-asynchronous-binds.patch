@@ -1,0 +1,904 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 05:41:11 -0300
+Subject: [PATCH 2/2] drm/imagination: Add an ioctl for asynchronous binds
+
+Vulkan's sparse binding changes mappings in the order of a queue: after
+the semaphores that the operation waits for, and before those that it
+signals. DRM_IOCTL_PVR_VM_MAP takes effect at once, so userspace has to
+wait for the semaphores on the CPU.
+
+Add DRM_IOCTL_PVR_VM_BIND, which takes a list of map and unmap operations
+and sync objects to wait for and to signal. Each call is a job of a
+scheduler with one entity for each VM context, so the calls for one VM
+are executed in order and those of different VMs don't wait for each
+other's sync objects.
+
+The mappings and page tables that the operations need are allocated in
+the ioctl, so that the job allocates nothing while others may wait for
+its fence. The MMU caches are flushed before the fence signals.
+
+The scheduler belongs to the device and not to the VM context, because
+the fences of a VM may outlive it, and pvr_queue_fence_is_native() looks
+at the scheduler of a fence.
+
+DRM_IOCTL_PVR_VM_MAP and DRM_IOCTL_PVR_VM_UNMAP don't change, and the
+version of the driver stays 1.2.0. A call without operations tells
+userspace if the ioctl is there.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_device.h |   8 +
+ drivers/gpu/drm/imagination/pvr_drv.c    |  44 ++-
+ drivers/gpu/drm/imagination/pvr_drv.h    |   5 +-
+ drivers/gpu/drm/imagination/pvr_job.c    |   2 +-
+ drivers/gpu/drm/imagination/pvr_sync.c   |  23 +-
+ drivers/gpu/drm/imagination/pvr_sync.h   |   2 +-
+ drivers/gpu/drm/imagination/pvr_vm.c     | 395 ++++++++++++++++++++++-
+ drivers/gpu/drm/imagination/pvr_vm.h     |   6 +
+ include/uapi/drm/pvr_drm.h               | 102 ++++++
+ 9 files changed, 576 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index 9d3f611c3..f4d1717e1 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -13,6 +13,7 @@
+ #include <drm/drm_device.h>
+ #include <drm/drm_file.h>
+ #include <drm/drm_mm.h>
++#include <drm/gpu_scheduler.h>
+ 
+ #include <linux/bits.h>
+ #include <linux/compiler_attributes.h>
+@@ -344,6 +345,13 @@ struct pvr_device {
+ 	/** @sched_wq: Workqueue for schedulers. */
+ 	struct workqueue_struct *sched_wq;
+ 
++	/**
++	 * @vm_bind_sched: Scheduler for the jobs of %DRM_IOCTL_PVR_VM_BIND.
++	 * There is one for the device, with one entity for each VM context, so
++	 * that it outlives the fences of a VM context.
++	 */
++	struct drm_gpu_scheduler vm_bind_sched;
++
+ 	/**
+ 	 * @ctx_list_lock: Lock to be held when accessing the context list in
+ 	 *  struct pvr_file.
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index 2ef37bfee..e2ae87225 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -975,7 +975,7 @@ pvr_ioctl_create_vm_context(struct drm_device *drm_dev, void *raw_args,
+ 	return 0;
+ 
+ err_cleanup:
+-	pvr_vm_context_put(vm_ctx);
++	pvr_vm_context_close(vm_ctx);
+ 
+ err_drm_dev_exit:
+ 	drm_dev_exit(idx);
+@@ -1011,7 +1011,7 @@ pvr_ioctl_destroy_vm_context(struct drm_device *drm_dev, void *raw_args,
+ 	if (!vm_ctx)
+ 		return -EINVAL;
+ 
+-	pvr_vm_context_put(vm_ctx);
++	pvr_vm_context_close(vm_ctx);
+ 	return 0;
+ }
+ 
+@@ -1297,6 +1297,37 @@ pvr_set_uobj_array(const struct drm_pvr_obj_array *out, u32 min_stride, u32 obj_
+ 	return 0;
+ }
+ 
++/**
++ * pvr_ioctl_vm_bind() - IOCTL to queue map and unmap operations.
++ * @drm_dev: [IN] DRM device.
++ * @raw_args: [IN] Arguments passed to this IOCTL. This must be of type
++ *                 &struct drm_pvr_ioctl_vm_bind_args.
++ * @file: [IN] DRM file private data.
++ *
++ * Called from userspace with %DRM_IOCTL_PVR_VM_BIND.
++ *
++ * Return:
++ *  * 0 on success,
++ *  * -%EIO if the device is gone, or
++ *  * Any error returned by pvr_vm_bind().
++ */
++static int
++pvr_ioctl_vm_bind(struct drm_device *drm_dev, void *raw_args,
++		  struct drm_file *file)
++{
++	int idx;
++	int err;
++
++	if (!drm_dev_enter(drm_dev, &idx))
++		return -EIO;
++
++	err = pvr_vm_bind(to_pvr_file(file), raw_args);
++
++	drm_dev_exit(idx);
++
++	return err;
++}
++
+ #define DRM_PVR_IOCTL(_name, _func, _flags) \
+ 	DRM_IOCTL_DEF_DRV(PVR_##_name, pvr_ioctl_##_func, _flags)
+ 
+@@ -1318,6 +1349,7 @@ static const struct drm_ioctl_desc pvr_drm_driver_ioctls[] = {
+ 	DRM_PVR_IOCTL(DESTROY_HWRT_DATASET, destroy_hwrt_dataset, DRM_RENDER_ALLOW),
+ 	DRM_PVR_IOCTL(SUBMIT_JOBS, submit_jobs, DRM_RENDER_ALLOW),
+ 	DRM_PVR_IOCTL(GET_CONTEXT_STATE, get_context_state, DRM_RENDER_ALLOW),
++	DRM_PVR_IOCTL(VM_BIND, vm_bind, DRM_RENDER_ALLOW),
+ };
+ 
+ /* clang-format on */
+@@ -1457,6 +1489,10 @@ pvr_probe(struct platform_device *plat_dev)
+ 	if (err)
+ 		goto err_context_fini;
+ 
++	err = pvr_vm_bind_device_init(pvr_dev);
++	if (err)
++		goto err_queue_fini;
++
+ 	devm_pm_runtime_enable(&plat_dev->dev);
+ 	pm_runtime_mark_last_busy(&plat_dev->dev);
+ 
+@@ -1485,6 +1521,9 @@ pvr_probe(struct platform_device *plat_dev)
+ err_watchdog_fini:
+ 	pvr_watchdog_fini(pvr_dev);
+ 
++	pvr_vm_bind_device_fini(pvr_dev);
++
++err_queue_fini:
+ 	pvr_queue_device_fini(pvr_dev);
+ 
+ err_context_fini:
+@@ -1514,6 +1553,7 @@ static void pvr_remove(struct platform_device *plat_dev)
+ 	pm_runtime_enable(drm_dev->dev);
+ 
+ 	pvr_watchdog_fini(pvr_dev);
++	pvr_vm_bind_device_fini(pvr_dev);
+ 	pvr_queue_device_fini(pvr_dev);
+ 	pvr_context_device_fini(pvr_dev);
+ 	pvr_power_domains_fini(pvr_dev);
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.h b/drivers/gpu/drm/imagination/pvr_drv.h
+index 6a979d8f8..e156066c3 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.h
++++ b/drivers/gpu/drm/imagination/pvr_drv.h
+@@ -15,8 +15,8 @@
+  *  - 1.0: Initial interface
+  *  - 1.1: Add DRM_PVR_DEV_QUERY_FW_INFO_GET query
+  *  - 1.2: Add DRM_IOCTL_PVR_GET_CONTEXT_STATE, timestamp_addr to struct
+- *         drm_pvr_job, flags to struct drm_pvr_dev_query_fw_info and
+- *         DRM_PVR_BO_CPU_CACHED
++ *         drm_pvr_job, flags to struct drm_pvr_dev_query_fw_info,
++ *         DRM_PVR_BO_CPU_CACHED and DRM_IOCTL_PVR_VM_BIND
+  */
+ #define PVR_DRIVER_MAJOR 1
+ #define PVR_DRIVER_MINOR 2
+@@ -64,6 +64,7 @@ int pvr_set_uobj_array(const struct drm_pvr_obj_array *out, u32 min_stride, u32
+ #define PVR_UOBJ_MIN_SIZE(_obj_name) _Generic(_obj_name \
+ 	PVR_UOBJ_DECL(struct drm_pvr_job, hwrt) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_sync_op, value) \
++	PVR_UOBJ_DECL(struct drm_pvr_vm_bind_op, offset) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_dev_query_gpu_info, num_phantoms) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_dev_query_runtime_info, cdm_max_local_mem_size_regs) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_dev_query_quirks, _padding_c) \
+diff --git a/drivers/gpu/drm/imagination/pvr_job.c b/drivers/gpu/drm/imagination/pvr_job.c
+index 8f101b1a5..37918702c 100644
+--- a/drivers/gpu/drm/imagination/pvr_job.c
++++ b/drivers/gpu/drm/imagination/pvr_job.c
+@@ -342,7 +342,7 @@ prepare_job_syncs(struct pvr_file *pvr_file,
+ 
+ 	err = pvr_sync_add_deps_to_job(pvr_file, &job_data->job->base,
+ 				       job_data->sync_op_count,
+-				       job_data->sync_ops, signal_array);
++				       job_data->sync_ops, signal_array, true);
+ 	if (err)
+ 		return err;
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_sync.c b/drivers/gpu/drm/imagination/pvr_sync.c
+index 37b3dcb8d..f38fa3b8e 100644
+--- a/drivers/gpu/drm/imagination/pvr_sync.c
++++ b/drivers/gpu/drm/imagination/pvr_sync.c
+@@ -204,13 +204,18 @@ pvr_sync_signal_array_push_fences(struct xarray *array)
+ }
+ 
+ static int
+-pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f)
++pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f,
++			bool fw_waits)
+ {
+ 	struct dma_fence_unwrap iter;
+ 	u32 native_fence_count = 0;
+ 	struct dma_fence *uf;
+ 	int err = 0;
+ 
++	/* A job that the firmware doesn't run has to wait on the CPU. */
++	if (!fw_waits)
++		return drm_sched_job_add_dependency(job, f);
++
+ 	dma_fence_unwrap_for_each(uf, &iter, f) {
+ 		if (pvr_queue_fence_is_native(uf))
+ 			native_fence_count++;
+@@ -245,11 +250,23 @@ pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f)
+ 	return err;
+ }
+ 
++/**
++ * pvr_sync_add_deps_to_job() - Make a job wait for sync objects.
++ * @pvr_file: File that the sync objects belong to.
++ * @job: Target job.
++ * @sync_op_count: Number of elements of @sync_ops.
++ * @sync_ops: Sync operations. Those that signal are ignored.
++ * @signal_array: Fences that replace those of the sync objects.
++ * @fw_waits: %true if the job is run by the firmware, which can wait by itself
++ *            for the other jobs of this driver.
++ *
++ * Return: 0 on success, or a negative error code.
++ */
+ int
+ pvr_sync_add_deps_to_job(struct pvr_file *pvr_file, struct drm_sched_job *job,
+ 			 u32 sync_op_count,
+ 			 const struct drm_pvr_sync_op *sync_ops,
+-			 struct xarray *signal_array)
++			 struct xarray *signal_array, bool fw_waits)
+ {
+ 	int err = 0;
+ 
+@@ -281,7 +298,7 @@ pvr_sync_add_deps_to_job(struct pvr_file *pvr_file, struct drm_sched_job *job,
+ 				return err;
+ 		}
+ 
+-		err = pvr_sync_add_dep_to_job(job, fence);
++		err = pvr_sync_add_dep_to_job(job, fence, fw_waits);
+ 		if (err)
+ 			return err;
+ 	}
+diff --git a/drivers/gpu/drm/imagination/pvr_sync.h b/drivers/gpu/drm/imagination/pvr_sync.h
+index 48501ad27..e09c02e90 100644
+--- a/drivers/gpu/drm/imagination/pvr_sync.h
++++ b/drivers/gpu/drm/imagination/pvr_sync.h
+@@ -79,6 +79,6 @@ int
+ pvr_sync_add_deps_to_job(struct pvr_file *pvr_file, struct drm_sched_job *job,
+ 			 u32 sync_op_count,
+ 			 const struct drm_pvr_sync_op *sync_ops,
+-			 struct xarray *signal_array);
++			 struct xarray *signal_array, bool fw_waits);
+ 
+ #endif /* PVR_SYNC_H */
+diff --git a/drivers/gpu/drm/imagination/pvr_vm.c b/drivers/gpu/drm/imagination/pvr_vm.c
+index 62b05ede0..ce5d48892 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm.c
++++ b/drivers/gpu/drm/imagination/pvr_vm.c
+@@ -9,19 +9,27 @@
+ #include "pvr_mmu.h"
+ #include "pvr_rogue_fwif.h"
+ #include "pvr_rogue_heap_config.h"
++#include "pvr_sync.h"
+ 
+ #include <drm/drm_gem.h>
+ #include <drm/drm_gpuvm.h>
+ #include <drm/drm_print.h>
++#include <drm/gpu_scheduler.h>
++#include <uapi/drm/pvr_drm.h>
+ 
+ #include <linux/bug.h>
+ #include <linux/container_of.h>
++#include <linux/dma-fence.h>
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/gfp_types.h>
+ #include <linux/kref.h>
+ #include <linux/mutex.h>
++#include <linux/overflow.h>
++#include <linux/slab.h>
+ #include <linux/stddef.h>
++#include <linux/workqueue.h>
++#include <linux/xarray.h>
+ 
+ /**
+  * DOC: Memory context
+@@ -68,6 +76,28 @@ struct pvr_vm_context {
+ 	 * should use the @dummy_gem.resv and not their own _resv field.
+ 	 */
+ 	struct drm_gem_object dummy_gem;
++
++	/** @bind: State of %DRM_IOCTL_PVR_VM_BIND (userspace contexts only). */
++	struct {
++		/** @bind.entity: Queue of the jobs of this VM. */
++		struct drm_sched_entity entity;
++
++		/**
++		 * @bind.lock: Held while a job is queued, so that the order of
++		 * the queue is that of the fences, and nothing is queued after
++		 * the entity is gone.
++		 */
++		struct mutex lock;
++
++		/** @bind.closed: Userspace has destroyed the VM. */
++		bool closed;
++
++		/**
++		 * @bind.failed: A job has failed after its fence was given to
++		 * userspace, so the state of the mappings is not known.
++		 */
++		bool failed;
++	} bind;
+ };
+ 
+ static inline
+@@ -663,6 +693,7 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	vm_ctx->pvr_dev = pvr_dev;
++	mutex_init(&vm_ctx->bind.lock);
+ 
+ 	vm_ctx->mmu_ctx = pvr_mmu_context_create(pvr_dev);
+ 	err = PTR_ERR_OR_ZERO(vm_ctx->mmu_ctx);
+@@ -670,12 +701,20 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 		goto err_free;
+ 
+ 	if (is_userspace_context) {
++		struct drm_gpu_scheduler *sched = &pvr_dev->vm_bind_sched;
++
++		err = drm_sched_entity_init(&vm_ctx->bind.entity,
++					    DRM_SCHED_PRIORITY_KERNEL, &sched,
++					    1, NULL);
++		if (err)
++			goto err_page_table_destroy;
++
+ 		err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_fwmemcontext),
+ 					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+ 					   fw_mem_context_init, vm_ctx, &vm_ctx->fw_mem_ctx_obj);
+ 
+ 		if (err)
+-			goto err_page_table_destroy;
++			goto err_entity_destroy;
+ 	}
+ 
+ 	drm_gem_private_object_init(&pvr_dev->base, &vm_ctx->dummy_gem, 0);
+@@ -689,6 +728,9 @@ pvr_vm_create_context(struct pvr_device *pvr_dev, bool is_userspace_context)
+ 
+ 	return vm_ctx;
+ 
++err_entity_destroy:
++	drm_sched_entity_destroy(&vm_ctx->bind.entity);
++
+ err_page_table_destroy:
+ 	pvr_mmu_context_destroy(vm_ctx->mmu_ctx);
+ 
+@@ -719,6 +761,7 @@ pvr_vm_context_release(struct kref *ref_count)
+ 	pvr_mmu_context_destroy(vm_ctx->mmu_ctx);
+ 	drm_gem_private_object_fini(&vm_ctx->dummy_gem);
+ 	mutex_destroy(&vm_ctx->lock);
++	mutex_destroy(&vm_ctx->bind.lock);
+ 
+ 	drm_gpuvm_put(&vm_ctx->gpuvm_mgr);
+ }
+@@ -764,6 +807,30 @@ pvr_vm_context_put(struct pvr_vm_context *vm_ctx)
+ 	return true;
+ }
+ 
++/**
++ * pvr_vm_context_close() - Close the handle of a userspace VM context
++ * @vm_ctx: Target VM context.
++ *
++ * Cancels the jobs of %DRM_IOCTL_PVR_VM_BIND that have not started, and drops the
++ * reference of the handle. The cancelled jobs hold references of their own until
++ * the fences that they wait for have signaled.
++ */
++void
++pvr_vm_context_close(struct pvr_vm_context *vm_ctx)
++{
++	if (!vm_ctx)
++		return;
++
++	mutex_lock(&vm_ctx->bind.lock);
++	vm_ctx->bind.closed = true;
++	mutex_unlock(&vm_ctx->bind.lock);
++
++	/* Don't flush: what is queued may wait for a fence for a long time. */
++	drm_sched_entity_fini(&vm_ctx->bind.entity);
++
++	pvr_vm_context_put(vm_ctx);
++}
++
+ /**
+  * pvr_destroy_vm_contexts_for_file: Destroy any VM contexts associated with the
+  * given file.
+@@ -780,7 +847,7 @@ void pvr_destroy_vm_contexts_for_file(struct pvr_file *pvr_file)
+ 
+ 	xa_for_each(&pvr_file->vm_ctx_handles, handle, vm_ctx) {
+ 		/* vm_ctx is not used here because that would create a race with xa_erase */
+-		pvr_vm_context_put(xa_erase(&pvr_file->vm_ctx_handles, handle));
++		pvr_vm_context_close(xa_erase(&pvr_file->vm_ctx_handles, handle));
+ 	}
+ }
+ 
+@@ -907,6 +974,330 @@ pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx)
+ 				   vm_ctx->gpuvm_mgr.mm_range));
+ }
+ 
++/**
++ * DOC: Asynchronous binds
++ *
++ * The operations of one %DRM_IOCTL_PVR_VM_BIND are one job of
++ * &pvr_device.vm_bind_sched. The job is executed by the CPU, in
++ * pvr_vm_bind_run_job(), and its fence signals after the MMU caches were flushed.
++ *
++ * Memory reclaim may wait for that fence, so the job must not allocate anything:
++ * pvr_vm_bind_job_create() allocates the mappings and the page tables that the
++ * operations need in the worst case. What is left over, and what was unmapped, is
++ * freed by pvr_vm_bind_job_cleanup_work(), out of the fence signalling path.
++ */
++
++/**
++ * struct pvr_vm_bind_job - Job made of the operations of one ioctl.
++ */
++struct pvr_vm_bind_job {
++	/** @base: Inherit from drm_sched_job. */
++	struct drm_sched_job base;
++
++	/** @cleanup_work: Frees the job. */
++	struct work_struct cleanup_work;
++
++	/** @vm_ctx: VM context to change, with a reference. */
++	struct pvr_vm_context *vm_ctx;
++
++	/** @op_count: Number of initialised elements of @ops. */
++	u32 op_count;
++
++	/** @ops: Operations, in the order of their execution. */
++	struct pvr_vm_bind_op ops[] __counted_by(op_count);
++};
++
++#define to_pvr_vm_bind_job(job) container_of(job, struct pvr_vm_bind_job, base)
++
++static struct dma_fence *
++pvr_vm_bind_run_job(struct drm_sched_job *sched_job)
++{
++	struct pvr_vm_bind_job *job = to_pvr_vm_bind_job(sched_job);
++	struct pvr_vm_context *vm_ctx = job->vm_ctx;
++	int flush_err;
++	bool cookie;
++	int err = 0;
++
++	/* Nothing to do but to signal the fence. */
++	if (!job->op_count)
++		return NULL;
++
++	cookie = dma_fence_begin_signalling();
++	mutex_lock(&vm_ctx->lock);
++
++	if (READ_ONCE(vm_ctx->bind.failed))
++		err = -ECANCELED;
++
++	for (u32 i = 0; i < job->op_count && !err; i++)
++		err = pvr_vm_bind_op_exec(&job->ops[i]);
++
++	if (err)
++		WRITE_ONCE(vm_ctx->bind.failed, true);
++
++	mutex_unlock(&vm_ctx->lock);
++	dma_fence_end_signalling(cookie);
++
++	/*
++	 * This may have to power the device on, or to reset it, which are not
++	 * annotated for the signalling path. The jobs of the queues depend on
++	 * them in the same way.
++	 */
++	flush_err = pvr_mmu_flush_exec(vm_ctx->pvr_dev, true);
++	if (!err)
++		err = flush_err;
++
++	cookie = dma_fence_begin_signalling();
++	for (u32 i = 0; i < job->op_count; i++)
++		pvr_vm_bind_op_release_unmapped(&job->ops[i]);
++	dma_fence_end_signalling(cookie);
++
++	return err ? ERR_PTR(err) : NULL;
++}
++
++static void
++pvr_vm_bind_job_free(struct pvr_vm_bind_job *job)
++{
++	for (u32 i = 0; i < job->op_count; i++)
++		pvr_vm_bind_op_fini(&job->ops[i]);
++
++	pvr_vm_context_put(job->vm_ctx);
++	kvfree(job);
++}
++
++static void
++pvr_vm_bind_job_cleanup_work(struct work_struct *work)
++{
++	pvr_vm_bind_job_free(container_of(work, struct pvr_vm_bind_job,
++					  cleanup_work));
++}
++
++static void
++pvr_vm_bind_free_job(struct drm_sched_job *sched_job)
++{
++	struct pvr_vm_bind_job *job = to_pvr_vm_bind_job(sched_job);
++
++	drm_sched_job_cleanup(sched_job);
++
++	/* Not here, because the scheduler can't run other jobs meanwhile. */
++	queue_work(job->vm_ctx->pvr_dev->sched_wq, &job->cleanup_work);
++}
++
++static enum drm_gpu_sched_stat
++pvr_vm_bind_timedout_job(struct drm_sched_job *sched_job)
++{
++	WARN(1, "VM_BIND jobs have no timeout");
++	return DRM_GPU_SCHED_STAT_RESET;
++}
++
++static const struct drm_sched_backend_ops pvr_vm_bind_sched_ops = {
++	.run_job = pvr_vm_bind_run_job,
++	.timedout_job = pvr_vm_bind_timedout_job,
++	.free_job = pvr_vm_bind_free_job,
++};
++
++/**
++ * pvr_vm_bind_device_init() - Create the scheduler for %DRM_IOCTL_PVR_VM_BIND.
++ * @pvr_dev: Target PowerVR device. pvr_queue_device_init() must have been called.
++ *
++ * Return: 0 on success, or any error returned by drm_sched_init().
++ */
++int pvr_vm_bind_device_init(struct pvr_device *pvr_dev)
++{
++	const struct drm_sched_init_args sched_args = {
++		.ops = &pvr_vm_bind_sched_ops,
++		.submit_wq = pvr_dev->sched_wq,
++		.num_rqs = 1,
++		.credit_limit = 1,
++		.timeout = MAX_SCHEDULE_TIMEOUT,
++		.name = "pvr-vm-bind",
++		.dev = pvr_dev->base.dev,
++	};
++
++	return drm_sched_init(&pvr_dev->vm_bind_sched, &sched_args);
++}
++
++/**
++ * pvr_vm_bind_device_fini() - Destroy the scheduler for %DRM_IOCTL_PVR_VM_BIND.
++ * @pvr_dev: Target PowerVR device.
++ */
++void pvr_vm_bind_device_fini(struct pvr_device *pvr_dev)
++{
++	drm_sched_fini(&pvr_dev->vm_bind_sched);
++}
++
++static int
++pvr_vm_bind_op_init_from_user(struct pvr_vm_bind_op *bind_op,
++			      struct pvr_file *pvr_file,
++			      struct pvr_vm_context *vm_ctx,
++			      const struct drm_pvr_vm_bind_op *args)
++{
++	struct pvr_gem_object *pvr_obj;
++	int err;
++
++	if (args->flags || args->_padding_1c)
++		return -EINVAL;
++
++	switch (args->type) {
++	case DRM_PVR_VM_BIND_OP_TYPE_MAP:
++		pvr_obj = pvr_gem_object_from_handle(pvr_file, args->handle);
++		if (!pvr_obj)
++			return -ENOENT;
++
++		err = pvr_vm_bind_op_map_init(bind_op, vm_ctx, pvr_obj,
++					      args->offset, args->device_addr,
++					      args->size);
++		pvr_gem_object_put(pvr_obj);
++		return err;
++
++	case DRM_PVR_VM_BIND_OP_TYPE_UNMAP:
++		if (args->handle || args->offset ||
++		    !pvr_find_heap_containing(pvr_file->pvr_dev,
++					      args->device_addr, args->size))
++			return -EINVAL;
++
++		return pvr_vm_bind_op_unmap_init(bind_op, vm_ctx,
++						 args->device_addr, args->size);
++
++	default:
++		return -EINVAL;
++	}
++}
++
++static struct pvr_vm_bind_job *
++pvr_vm_bind_job_create(struct pvr_file *pvr_file, struct pvr_vm_context *vm_ctx,
++		       u32 op_count, const struct drm_pvr_vm_bind_op *ops)
++{
++	struct pvr_vm_bind_job *job;
++	int err;
++
++	job = kvzalloc(struct_size(job, ops, op_count), GFP_KERNEL);
++	if (!job)
++		return ERR_PTR(-ENOMEM);
++
++	INIT_WORK(&job->cleanup_work, pvr_vm_bind_job_cleanup_work);
++	job->vm_ctx = pvr_vm_context_get(vm_ctx);
++
++	for (u32 i = 0; i < op_count; i++) {
++		job->op_count++;
++		err = pvr_vm_bind_op_init_from_user(&job->ops[i], pvr_file,
++						    vm_ctx, &ops[i]);
++		if (err) {
++			/* It has cleaned up after itself. */
++			job->op_count--;
++			pvr_vm_bind_job_free(job);
++			return ERR_PTR(err);
++		}
++
++		cond_resched();
++	}
++
++	return job;
++}
++
++/**
++ * pvr_vm_bind() - Queue map and unmap operations on a VM context.
++ * @pvr_file: File of the caller.
++ * @args: Arguments of the ioctl.
++ *
++ * Return:
++ *  * 0 on success,
++ *  * -%EINVAL if an argument is not valid,
++ *  * -%ENOENT if a buffer object or a fence does not exist,
++ *  * -%EIO if an earlier job of the VM context has failed, or
++ *  * Any other error encountered while allocating the resources.
++ */
++int pvr_vm_bind(struct pvr_file *pvr_file, struct drm_pvr_ioctl_vm_bind_args *args)
++{
++	struct drm_pvr_vm_bind_op *ops = NULL;
++	struct drm_pvr_sync_op *sync_ops = NULL;
++	struct pvr_vm_context *vm_ctx;
++	struct xarray signal_array;
++	struct pvr_vm_bind_job *job;
++	int err;
++
++	if (args->flags)
++		return -EINVAL;
++
++	vm_ctx = pvr_vm_context_lookup(pvr_file, args->vm_context_handle);
++	if (!vm_ctx)
++		return -EINVAL;
++
++	xa_init_flags(&signal_array, XA_FLAGS_ALLOC);
++
++	if (args->ops.count) {
++		err = PVR_UOBJ_GET_ARRAY(ops, &args->ops);
++		if (err)
++			goto out_free;
++	}
++
++	if (args->sync_ops.count) {
++		err = PVR_UOBJ_GET_ARRAY(sync_ops, &args->sync_ops);
++		if (err)
++			goto out_free;
++	}
++
++	job = pvr_vm_bind_job_create(pvr_file, vm_ctx, args->ops.count, ops);
++	if (IS_ERR(job)) {
++		err = PTR_ERR(job);
++		goto out_free;
++	}
++
++	mutex_lock(&vm_ctx->bind.lock);
++
++	if (vm_ctx->bind.closed) {
++		err = -EINVAL;
++		goto err_free_job;
++	}
++
++	if (READ_ONCE(vm_ctx->bind.failed)) {
++		err = -EIO;
++		goto err_free_job;
++	}
++
++	err = drm_sched_job_init(&job->base, &vm_ctx->bind.entity, 1, vm_ctx,
++				 from_pvr_file(pvr_file)->client_id);
++	if (err)
++		goto err_free_job;
++
++	err = pvr_sync_signal_array_collect_ops(&signal_array,
++						from_pvr_file(pvr_file),
++						args->sync_ops.count, sync_ops);
++	if (err)
++		goto err_cleanup_job;
++
++	err = pvr_sync_add_deps_to_job(pvr_file, &job->base, args->sync_ops.count,
++				       sync_ops, &signal_array, false);
++	if (err)
++		goto err_cleanup_job;
++
++	/* The fence is exposed from here on, so nothing may fail anymore. */
++	drm_sched_job_arm(&job->base);
++	pvr_sync_signal_array_update_fences(&signal_array, args->sync_ops.count,
++					    sync_ops,
++					    &job->base.s_fence->finished);
++	drm_sched_entity_push_job(&job->base);
++	pvr_sync_signal_array_push_fences(&signal_array);
++	err = 0;
++	goto out_unlock;
++
++err_cleanup_job:
++	drm_sched_job_cleanup(&job->base);
++
++err_free_job:
++	pvr_vm_bind_job_free(job);
++
++out_unlock:
++	mutex_unlock(&vm_ctx->bind.lock);
++
++out_free:
++	pvr_sync_signal_array_cleanup(&signal_array);
++	kvfree(sync_ops);
++	kvfree(ops);
++	pvr_vm_context_put(vm_ctx);
++
++	return err;
++}
++
+ /* Static data areas are determined by firmware. */
+ static const struct drm_pvr_static_data_area static_data_areas[] = {
+ 	{
+diff --git a/drivers/gpu/drm/imagination/pvr_vm.h b/drivers/gpu/drm/imagination/pvr_vm.h
+index a87f7a7b8..635d7bc0e 100644
+--- a/drivers/gpu/drm/imagination/pvr_vm.h
++++ b/drivers/gpu/drm/imagination/pvr_vm.h
+@@ -22,6 +22,7 @@ struct pvr_vm_context;
+ 
+ /* Forward declaration from <uapi/drm/pvr_drm.h> */
+ struct drm_pvr_ioctl_get_heap_info_args;
++struct drm_pvr_ioctl_vm_bind_args;
+ 
+ /* Functions defined in pvr_vm.c */
+ 
+@@ -39,6 +40,10 @@ int pvr_vm_unmap_range(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size)
+ int pvr_vm_unmap(struct pvr_vm_context *vm_ctx, u64 device_addr, u64 size);
+ void pvr_vm_unmap_all(struct pvr_vm_context *vm_ctx);
+ 
++int pvr_vm_bind(struct pvr_file *pvr_file, struct drm_pvr_ioctl_vm_bind_args *args);
++int pvr_vm_bind_device_init(struct pvr_device *pvr_dev);
++void pvr_vm_bind_device_fini(struct pvr_device *pvr_dev);
++
+ dma_addr_t pvr_vm_get_page_table_root_addr(struct pvr_vm_context *vm_ctx);
+ struct dma_resv *pvr_vm_get_dma_resv(struct pvr_vm_context *vm_ctx);
+ 
+@@ -60,6 +65,7 @@ pvr_vm_get_fw_mem_context(struct pvr_vm_context *vm_ctx);
+ struct pvr_vm_context *pvr_vm_context_lookup(struct pvr_file *pvr_file, u32 handle);
+ struct pvr_vm_context *pvr_vm_context_get(struct pvr_vm_context *vm_ctx);
+ bool pvr_vm_context_put(struct pvr_vm_context *vm_ctx);
++void pvr_vm_context_close(struct pvr_vm_context *vm_ctx);
+ void pvr_destroy_vm_contexts_for_file(struct pvr_file *pvr_file);
+ 
+ #endif /* PVR_VM_H */
+diff --git a/include/uapi/drm/pvr_drm.h b/include/uapi/drm/pvr_drm.h
+index a37d97238..f7f1f5ef3 100644
+--- a/include/uapi/drm/pvr_drm.h
++++ b/include/uapi/drm/pvr_drm.h
+@@ -109,6 +109,7 @@ struct drm_pvr_obj_array {
+ #define DRM_IOCTL_PVR_DESTROY_HWRT_DATASET PVR_IOCTL(0x0c, DRM_IOW, destroy_hwrt_dataset)
+ #define DRM_IOCTL_PVR_SUBMIT_JOBS PVR_IOCTL(0x0d, DRM_IOW, submit_jobs)
+ #define DRM_IOCTL_PVR_GET_CONTEXT_STATE PVR_IOCTL(0x0e, DRM_IOWR, get_context_state)
++#define DRM_IOCTL_PVR_VM_BIND PVR_IOCTL(0x0f, DRM_IOW, vm_bind)
+ 
+ /**
+  * DOC: PowerVR IOCTL DEV_QUERY interface
+@@ -1401,6 +1402,107 @@ struct drm_pvr_ioctl_get_context_state_args {
+ 	__u64 fault_address;
+ };
+ 
++/**
++ * DOC: PowerVR IOCTL VM_BIND interface
++ *
++ * %DRM_IOCTL_PVR_VM_BIND queues a list of map and unmap operations on a VM
++ * context. They are executed in order, by the kernel, once all of the sync
++ * objects to wait for have signaled. The sync objects to signal do so when the
++ * device can use the new mappings, and no longer uses the old ones.
++ *
++ * The lists queued on one VM context are executed in the order of the calls.
++ * There is no order between them and %DRM_IOCTL_PVR_VM_MAP or
++ * %DRM_IOCTL_PVR_VM_UNMAP, which take effect at once, nor between them and the
++ * jobs, other than the one given by the sync objects.
++ *
++ * All of the arguments are checked, and all of the memory is allocated, before
++ * anything is queued: if the ioctl fails, it did nothing. If a queued operation
++ * fails nevertheless, which is not expected, the error is set on the fence and
++ * later calls for the VM context return -%EIO, because the state of its
++ * mappings is not known.
++ *
++ * Destroying the VM context cancels what has not started yet.
++ *
++ * Available since version 1.2 of the driver, but the first drivers with that
++ * version don't have it. A call without operations and sync objects succeeds if
++ * it's available, and fails with -%EINVAL if not.
++ */
++
++/** DOC: Types of &struct drm_pvr_vm_bind_op */
++/**
++ * DRM_PVR_VM_BIND_OP_TYPE_MAP - Map a buffer object. The mappings that already
++ * exist in the range are replaced.
++ */
++#define DRM_PVR_VM_BIND_OP_TYPE_MAP 0
++/**
++ * DRM_PVR_VM_BIND_OP_TYPE_UNMAP - Unmap a range. Unlike with
++ * %DRM_IOCTL_PVR_VM_UNMAP, it does not have to match a mapping: it may cover
++ * several, parts of them, or none.
++ */
++#define DRM_PVR_VM_BIND_OP_TYPE_UNMAP 1
++
++/**
++ * struct drm_pvr_vm_bind_op - One operation of %DRM_IOCTL_PVR_VM_BIND.
++ */
++struct drm_pvr_vm_bind_op {
++	/** @type: [IN] One of the ``DRM_PVR_VM_BIND_OP_TYPE_*`` values. */
++	__u32 type;
++
++	/** @flags: [IN] Flags of this operation. Currently always 0. */
++	__u32 flags;
++
++	/**
++	 * @device_addr: [IN] Device-virtual address at the start of the range.
++	 * The requirements are those of
++	 * &struct drm_pvr_ioctl_vm_map_args.device_addr.
++	 */
++	__u64 device_addr;
++
++	/**
++	 * @size: [IN] Size of the range. The requirements are those of
++	 * &struct drm_pvr_ioctl_vm_map_args.size.
++	 */
++	__u64 size;
++
++	/**
++	 * @handle: [IN] Handle of the buffer object to map. It may be closed as
++	 * soon as the ioctl returns. Must be zero for an unmap.
++	 */
++	__u32 handle;
++
++	/** @_padding_1c: Reserved. This field must be zeroed. */
++	__u32 _padding_1c;
++
++	/**
++	 * @offset: [IN] Offset into the buffer object at which the mapping
++	 * begins. Must be zero for an unmap.
++	 */
++	__u64 offset;
++};
++
++/**
++ * struct drm_pvr_ioctl_vm_bind_args - Arguments for %DRM_IOCTL_PVR_VM_BIND
++ */
++struct drm_pvr_ioctl_vm_bind_args {
++	/** @vm_context_handle: [IN] Handle of the VM context to change. */
++	__u32 vm_context_handle;
++
++	/** @flags: [IN] Currently always 0. */
++	__u32 flags;
++
++	/**
++	 * @ops: [IN] Array of &struct drm_pvr_vm_bind_op. It may be empty, in
++	 * which case only the order of the sync objects is affected.
++	 */
++	struct drm_pvr_obj_array ops;
++
++	/**
++	 * @sync_ops: [IN] Array of &struct drm_pvr_sync_op, with the sync
++	 * objects to wait for and to signal.
++	 */
++	struct drm_pvr_obj_array sync_ops;
++};
++
+ #if defined(__cplusplus)
+ }
+ #endif
+-- 
+2.56.1
+
