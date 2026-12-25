@@ -1,0 +1,20 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_shader_subgroup_extended_types_int64 : require
+layout(local_size_x=32) in;
+layout(std430,set=0,binding=0) buffer O { uint64_t o[]; }; layout(std430,set=0,binding=1) buffer I { uint64_t i[]; };
+layout(std140,set=0,binding=2) uniform U { u64vec2 u[16]; int64_t s; };
+layout(push_constant) uniform PC { uint64_t p; i64vec2 q; };
+shared uint64_t sh[32]; shared u64vec3 sv;
+void main(){ uint k=gl_GlobalInvocationID.x, w=k*32; uint64_t a=i[2*k], b=i[2*k+1]; int64_t c=int64_t(a), d=int64_t(b);
+o[w+0]=a+b; o[w+1]=a-b; o[w+2]=a*b; o[w+3]=a/max(b,1ul); o[w+4]=a%max(b,1ul); o[w+5]=uint64_t(c/(d==0?1l:d)); o[w+6]=a<<(k&63); o[w+7]=a>>(k&63); o[w+8]=uint64_t(c>>(k&63));
+o[w+9]=uint64_t(min(c,d)); o[w+10]=max(a,b); o[w+11]=uint64_t(abs(c)); o[w+12]=(a<b?1:0)|(c<d?2:0)|(a==b?4:0)|(c>=d?8:0); o[w+13]=(a&b)|(~a^b); o[w+14]=uint64_t(int64_t(float(c)));
+uint64_t f=1; for(uint j=0;j<k+3;j++){ f=f*a+j; if((f&7ul)==3ul) break; } o[w+15]=f;
+o[w+16]=u[k&15].x+u[(k+1)&15].y+uint64_t(s); o[w+17]=p+uint64_t(q[k&1]);
+sh[k&31]=a; if((k&31)==0) sv=u64vec3(a,b,a+b); barrier(); o[w+18]=sh[(k+5)&31]; o[w+19]=sv.x+sv.y*3+sv.z*5;
+o[w+20]=subgroupAdd(a); o[w+21]=uint64_t(subgroupMin(c)); o[w+22]=subgroupMax(a); o[w+23]=subgroupXor(a); o[w+24]=uint64_t(subgroupExclusiveMin(d)); o[w+25]=subgroupShuffle(a,(k*7)&31); o[w+26]=subgroupInclusiveMul(a);
+uint64_t t[4]=uint64_t[4](a,b,a+1,b+1); o[w+27]=t[k&3]; o[w+28]=k%3==0?a:b; o[w+29]=packUint2x32(unpackUint2x32(a).yx); o[w+30]=uint64_t(uint(a))+uint64_t(int64_t(int(uint(b)))); o[w+31]=0; }

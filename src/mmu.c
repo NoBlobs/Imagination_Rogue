@@ -10,7 +10,9 @@
 /**/
 #include "fw.h"
 #include "bvnc_seq.h"
+#include "kick.h"
 #include "mips.h"
+#include "pm.h"
 
 /** ``MMUCACHE`` flag: invalidate the page-table cache. */
 #define MMUCACHE_PT        0x1u
@@ -50,6 +52,51 @@ void bif_inval(uint32_t bits)
 		TRACE(SFID_DBG_2, 0xE0630001u);
 }
 
+#if BVNC_MMU_INVAL_WAIT_US > 0
+/** How often the wait looks for completed tasks, in microseconds. */
+#define DRAIN_STEP_US      20u
+
+/**
+ * Let the running tasks finish before the MMU caches are invalidated.
+ *
+ * On the BXM-4-64 an invalidation beside a running task is the likely cause
+ * of a page fault at address 0 (E004 of that GPU). The specification does not
+ * say what to do with the running tasks (Q48), so this waits for them:
+ *
+ * - no new task starts meanwhile (``g.hold_kicks``); completed ones are
+ *   retired here, because interrupts are masked while the KCCB is processed;
+ * - a geometry in out-of-memory handling is not waited for: it may need an
+ *   answer of the host, which comes after this command in the KCCB;
+ * - the wait ends after ``BVNC_MMU_INVAL_WAIT_US``, far below the 1 s the
+ *   host gives the command. Tasks that outlast it are not waited for again,
+ *   so a long one delays the host only once.
+ */
+static void drain_tasks(void)
+{
+	/* the latest kick that a wait has already given up on */
+	static uint64_t gave_up;
+	uint64_t last = 0;
+
+	g.hold_kicks = true;
+	for (uint32_t us = 0;; us += DRAIN_STEP_US) {
+		last = 0;
+		for (uint32_t d = 0; d < DM_MAX; d++)
+			if (dms[d].busy && dms[d].kick_time > last)
+				last = dms[d].kick_time;
+		if (!last || last == gave_up || (dms[DM_GEOM].busy && spm_active()))
+			break;
+		if (us >= BVNC_MMU_INVAL_WAIT_US) {
+			gave_up = last;
+			TRACE(SFID_DBG_2, 0xE1004001u);
+			break;
+		}
+		sched_poll();
+		udelay(DRAIN_STEP_US);
+	}
+	g.hold_kicks = false;
+}
+#endif
+
 /**
  * Handle a KCCB ``MMUCACHE`` command.
  *
@@ -58,7 +105,8 @@ void bif_inval(uint32_t bits)
  * requested MMU caches (``CR_BIF_CTRL_INVAL``) and the PM TLB are
  * invalidated, the dynamic MIPS TLB entries are flushed in case firmware
  * mappings changed too, and the sync value is written to the host's sync
- * word.
+ * word. A GPU with ``BVNC_MMU_INVAL_WAIT_US`` lets the running tasks finish
+ * first.
  *
  * Args:
  *     cmd: The command; ``cmd->data.mmucache`` holds the flags and the sync
@@ -79,6 +127,9 @@ uint32_t mmu_cache_op(const struct kccb_cmd *cmd)
 		inval |= 0x4;
 	if (f & MMUCACHE_TLB)
 		inval |= 0x8;
+#if BVNC_MMU_INVAL_WAIT_US > 0
+	drain_tasks();
+#endif
 	/*
 	 * The host rewrote page tables in DRAM: flush/invalidate the SLC first so
 	 * that the MMU does not walk stale lines (E015), then the MMU caches.
@@ -93,6 +144,9 @@ uint32_t mmu_cache_op(const struct kccb_cmd *cmd)
 		write_barrier();
 		*sync = cmd->data.mmucache.sync_value;
 	}
+#if BVNC_MMU_INVAL_WAIT_US > 0
+	sched_run();                    /* the held tasks may run now */
+#endif
 	return ok ? 0 : KCCB_RTN_POLL_FAILURE;
 }
 
@@ -192,6 +246,13 @@ static bool phys_rd(uint64_t pa, uint64_t *v, bool wide)
 }
 
 /**
+ * Bits of a GPU page-table entry (``ROGUE_MMUCTRL_PT_DATA_*``) of pages that a
+ * client can map but its GPU jobs cannot write: read-only (bit 1) and protected
+ * for the parameter manager (bit 62).
+ */
+#define PTE_NO_CLIENT_WRITE     (1ull << 62 | 1ull << 1)
+
+/**
  * Translate a GPU virtual address through a memory context's page tables.
  *
  * Walks the page catalogue (1 GiB per entry), the page directory (2 MiB per
@@ -201,11 +262,13 @@ static bool phys_rd(uint64_t pa, uint64_t *v, bool wide)
  * Args:
  *     memctx: Firmware address of the context's ``fwmemcontext``.
  *     va: GPU virtual address.
+ *     deny: Page-table entry bits that make the address invalid, for example
+ *         ``PTE_NO_CLIENT_WRITE``.
  *
  * Returns:
  *     The bus address, or 0 when any level is not valid.
  */
-static uint64_t gpu_va_to_pa(fwaddr_t memctx, uint64_t va)
+static uint64_t gpu_va_to_pa(fwaddr_t memctx, uint64_t va, uint64_t deny)
 {
 	static const uint8_t page_shift[6] = { 12, 14, 16, 18, 20, 21 };
 	static const uint8_t pt_base_shift[6] = { 12, 10, 8, 6, 5, 5 };
@@ -225,7 +288,8 @@ static uint64_t gpu_va_to_pa(fwaddr_t memctx, uint64_t va)
 	if (size > 5)
 		return 0;
 	pt = e & 0xFFFFFFFFFFull & ~((1ull << pt_base_shift[size]) - 1);
-	if (!phys_rd(pt + 8 * ((va & 0x1FFFFFull) >> page_shift[size]), &pte, true) || !(pte & 1))
+	if (!phys_rd(pt + 8 * ((va & 0x1FFFFFull) >> page_shift[size]), &pte, true) ||
+	    !(pte & 1) || (pte & deny))
 		return 0;
 	return (pte & 0xFFFFFFFFFFull & ~((1ull << page_shift[size]) - 1)) |
 	       (va & ((1ull << page_shift[size]) - 1));
@@ -249,7 +313,7 @@ static bool gpu_access(fwaddr_t memctx, uint64_t va, uint8_t *buf, uint32_t len,
 {
 	while (len) {
 		uint32_t n = 0x1000u - (uint32_t)(va & 0xFFFu);
-		uint64_t pa = gpu_va_to_pa(memctx, va);
+		uint64_t pa = gpu_va_to_pa(memctx, va, 0);
 		volatile uint8_t *p;
 
 		if (n > len)
@@ -302,4 +366,40 @@ bool gpu_read(fwaddr_t memctx, uint64_t va, void *buf, uint32_t len)
 bool gpu_zero(fwaddr_t memctx, uint64_t va, uint32_t len)
 {
 	return gpu_access(memctx, va, nullptr, len, true);
+}
+
+/**
+ * Write a :c:struct:`timestamp_result` for a client.
+ *
+ * The address comes from the client, so a page that its GPU jobs could not
+ * write is refused. The result never crosses a page because it is aligned to its
+ * size. The SLC is flushed and invalidated after the write, because it may hold
+ * an old copy of the line.
+ *
+ * Args:
+ *     memctx: Firmware address of the memory context.
+ *     va: GPU virtual address of the result.
+ *     ns: The time.
+ *
+ * Returns:
+ *     ``true`` when written, ``false`` when the address is not aligned, not
+ *     mapped or not writable.
+ */
+bool gpu_write_timestamp(fwaddr_t memctx, uint64_t va, uint64_t ns)
+{
+	uint64_t pa = gpu_va_to_pa(memctx, va, PTE_NO_CLIENT_WRITE);
+	volatile struct timestamp_result *t;
+
+	if ((va & (sizeof(*t) - 1)) || !pa)
+		return false;
+	t = (volatile struct timestamp_result *)phys_map(pa, true);
+	if (!t)
+		return false;
+	t->ns = ns;
+	t->reserved = 0;
+	write_barrier();
+	t->available = 1;
+	phys_unmap();
+	slc_flush_inval();
+	return true;
 }

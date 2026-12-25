@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 21:40:21 -0300
+Subject: [PATCH] drm/imagination: Wait for MMU flushes that another thread
+ sends
+
+pvr_mmu_flush_exec() takes the flush flags of the device and returns at
+once when none is set. But no flags does not mean that nothing is to be
+flushed: another thread may have taken them a moment ago, and its flush
+may still be in progress, or not even in the KCCB yet.
+
+ - An unmap then returns before the GPU has forgotten the pages, which
+   are freed while a job may still access them through stale
+   translations. This can corrupt any memory of the kernel. It needs a
+   job that still runs, as when a file is closed while its job hangs.
+ - A job submission may put its kick in the KCCB before the flush of the
+   pages that it uses.
+
+Hold a mutex from taking the flags until the flush has completed. A
+thread that finds no flags after getting the mutex knows that its own
+changes were flushed.
+
+Do not hold it during the reset that follows a failed flush, because the
+reset waits for work of the scheduler that may unmap memory too. Set the
+flags again before, so that nobody mistakes the failed flush for a
+complete one.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_device.h |  7 +++++++
+ drivers/gpu/drm/imagination/pvr_drv.c    |  1 +
+ drivers/gpu/drm/imagination/pvr_mmu.c    | 23 ++++++++++++++++++++---
+ 3 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index 4562751df..9d3f611c3 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -201,6 +201,13 @@ struct pvr_device {
+ 	 */
+ 	atomic_t mmu_flush_cache_flags;
+ 
++	/**
++	 * @mmu_flush_lock: Held from taking @mmu_flush_cache_flags until the
++	 * flush has completed, so that whoever finds no flags set knows that no
++	 * flush is in progress either.
++	 */
++	struct mutex mmu_flush_lock;
++
+ 	/**
+ 	 * @ctx_ids: Array of contexts belonging to this device. Array members
+ 	 *           are of type "struct pvr_context *".
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index c4e08b4ff..2ef37bfee 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -1449,6 +1449,7 @@ pvr_probe(struct platform_device *plat_dev)
+ 		return err;
+ 
+ 	init_rwsem(&pvr_dev->reset_sem);
++	mutex_init(&pvr_dev->mmu_flush_lock);
+ 
+ 	pvr_context_device_init(pvr_dev);
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_mmu.c b/drivers/gpu/drm/imagination/pvr_mmu.c
+index 67e73d7d5..e965c09e5 100644
+--- a/drivers/gpu/drm/imagination/pvr_mmu.c
++++ b/drivers/gpu/drm/imagination/pvr_mmu.c
+@@ -138,11 +138,19 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
+ 	if (!READ_ONCE(pvr_dev->fw_dev.initialised))
+ 		goto err_drm_dev_exit;
+ 
++	/*
++	 * Another thread may have taken the flags set by this one. Its flush must
++	 * complete before the caller frees pages or submits a job.
++	 */
++	mutex_lock(&pvr_dev->mmu_flush_lock);
++
+ 	cmd_mmu_cache_data->cache_flags =
+ 		atomic_xchg(&pvr_dev->mmu_flush_cache_flags, 0);
+ 
+-	if (!cmd_mmu_cache_data->cache_flags)
++	if (!cmd_mmu_cache_data->cache_flags) {
++		mutex_unlock(&pvr_dev->mmu_flush_lock);
+ 		goto err_drm_dev_exit;
++	}
+ 
+ 	cmd_mmu_cache.cmd_type = ROGUE_FWIF_KCCB_CMD_MMUCACHE;
+ 
+@@ -151,10 +159,19 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
+ 	cmd_mmu_cache_data->mmu_cache_sync_update_value = 0;
+ 
+ 	err = pvr_kccb_send_cmd(pvr_dev, &cmd_mmu_cache, &slot);
++	if (!err)
++		err = pvr_kccb_wait_for_completion(pvr_dev, slot, HZ, NULL);
++
++	/*
++	 * Nothing was flushed: let the threads waiting for the lock find the
++	 * flags. The lock can't be held during the reset, which waits for work
++	 * that may flush too.
++	 */
+ 	if (err)
+-		goto err_reset_and_retry;
++		pvr_mmu_set_flush_flags(pvr_dev, cmd_mmu_cache_data->cache_flags);
++
++	mutex_unlock(&pvr_dev->mmu_flush_lock);
+ 
+-	err = pvr_kccb_wait_for_completion(pvr_dev, slot, HZ, NULL);
+ 	if (err)
+ 		goto err_reset_and_retry;
+ 
+-- 
+2.47.3
+

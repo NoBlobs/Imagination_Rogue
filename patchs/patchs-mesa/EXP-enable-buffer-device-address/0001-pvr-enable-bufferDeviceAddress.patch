@@ -1,0 +1,35 @@
+From f29c939b6be3b4f0b0e5ad680f2c035c1ed085aa Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:20:44 -0300
+Subject: [PATCH] pvr: enable bufferDeviceAddress
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 664c097..c8c01fc 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -129,7 +129,7 @@ static void pvr_physical_device_get_supported_extensions(
+ {
+    *extensions = (struct vk_device_extension_table){
+       .KHR_bind_memory2 = true,
+-      .KHR_buffer_device_address = false,
++      .KHR_buffer_device_address = true,
+       .KHR_copy_commands2 = true,
+       .KHR_create_renderpass2 = true,
+       .KHR_dedicated_allocation = true,
+@@ -521,7 +521,7 @@ static void pvr_physical_device_get_supported_features(
+       .transformFeedback = true,
+ 
+       /* Vulkan 1.2 / VK_KHR_buffer_device_address */
+-      .bufferDeviceAddress = false,
++      .bufferDeviceAddress = true,
+       .bufferDeviceAddressCaptureReplay = false,
+       .bufferDeviceAddressMultiDevice = false,
+ 
+-- 
+2.47.3
+

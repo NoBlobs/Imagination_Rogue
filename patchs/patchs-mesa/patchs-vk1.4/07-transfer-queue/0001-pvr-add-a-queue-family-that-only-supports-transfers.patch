@@ -1,0 +1,203 @@
+From 27b295702de3247b0cc1fb837a7c23ca645203a9 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:20:51 -0300
+Subject: [PATCH] pvr: add a queue family that only supports transfers
+
+Vulkan 1.4 requires this or hostImageCopy when there is a graphics queue.
+The queue uses the same contexts and commands as the others.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_limits.h          |  1 +
+ src/imagination/vulkan/pvr_arch_queue.c      | 39 +++++++----
+ src/imagination/vulkan/pvr_physical_device.c | 70 ++++++++++++--------
+ src/imagination/vulkan/pvr_queue.h           |  6 ++
+ 4 files changed, 76 insertions(+), 40 deletions(-)
+
+diff --git a/src/imagination/common/pvr_limits.h b/src/imagination/common/pvr_limits.h
+index 1ce7e9346fb..ee13eae83b0 100644
+--- a/src/imagination/common/pvr_limits.h
++++ b/src/imagination/common/pvr_limits.h
+@@ -34,6 +34,7 @@
+ 
+ #define PVR_MAX_COLOR_ATTACHMENTS PVR_NUM_PBE_EMIT_REGS
+ #define PVR_MAX_QUEUES 2U
++#define PVR_MAX_TRANSFER_QUEUES 1U
+ #define PVR_MAX_VIEWPORTS 1U
+ #define PVR_MAX_NEG_OFFSCREEN_OFFSET 4096U
+ #define PVR_MAX_MULTIVIEW 6U
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 511e2b06b38..1671e7a8102 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -180,15 +180,22 @@ VkResult pvr_arch_queues_create(struct pvr_device *device,
+    }
+ 
+    /* Check requested queue families and queues */
+-   assert(pCreateInfo->queueCreateInfoCount == 1);
+-   assert(pCreateInfo->pQueueCreateInfos[0].queueFamilyIndex == 0);
+-   assert(pCreateInfo->pQueueCreateInfos[0].queueCount <= PVR_MAX_QUEUES);
+-
+-   const VkDeviceQueueCreateInfo *queue_create =
+-      &pCreateInfo->pQueueCreateInfos[0];
++   uint32_t queue_count = 0;
++   for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
++      const VkDeviceQueueCreateInfo *queue_create =
++         &pCreateInfo->pQueueCreateInfos[i];
++
++      assert(queue_create->queueFamilyIndex < PVR_QUEUE_FAMILY_COUNT);
++      assert(queue_create->queueCount <=
++             (queue_create->queueFamilyIndex == PVR_QUEUE_FAMILY_TRANSFER
++                 ? PVR_MAX_TRANSFER_QUEUES
++                 : PVR_MAX_QUEUES));
++
++      queue_count += queue_create->queueCount;
++   }
+ 
+    device->queues = vk_alloc(&device->vk.alloc,
+-                             queue_create->queueCount * sizeof(*device->queues),
++                             queue_count * sizeof(*device->queues),
+                              8,
+                              VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+    if (!device->queues)
+@@ -196,12 +203,20 @@ VkResult pvr_arch_queues_create(struct pvr_device *device,
+ 
+    device->queue_count = 0;
+ 
+-   for (uint32_t i = 0; i < queue_create->queueCount; i++) {
+-      result = pvr_queue_init(device, &device->queues[i], queue_create, i);
+-      if (result != VK_SUCCESS)
+-         goto err_queues_finish;
++   for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
++      const VkDeviceQueueCreateInfo *queue_create =
++         &pCreateInfo->pQueueCreateInfos[i];
+ 
+-      device->queue_count++;
++      for (uint32_t j = 0; j < queue_create->queueCount; j++) {
++         result = pvr_queue_init(device,
++                                 &device->queues[device->queue_count],
++                                 queue_create,
++                                 j);
++         if (result != VK_SUCCESS)
++            goto err_queues_finish;
++
++         device->queue_count++;
++      }
+    }
+ 
+    return VK_SUCCESS;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 2e5db7e8975..14cfb4dd769 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -36,6 +36,7 @@
+ #include "pvr_instance.h"
+ #include "pvr_macros.h"
+ #include "pvr_winsys.h"
++#include "pvr_queue.h"
+ #include "pvr_wsi.h"
+ 
+ #define VK_VENDOR_ID_IMAGINATION 0x1010
+@@ -1402,13 +1403,23 @@ err_out:
+    return result;
+ }
+ 
+-const static VkQueueFamilyProperties pvr_queue_family_properties = {
+-   .queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT |
+-                 VK_QUEUE_TRANSFER_BIT,
+-   .queueCount = PVR_MAX_QUEUES,
+-   .timestampValidBits = 0,
+-   .minImageTransferGranularity = { 1, 1, 1 },
+-};
++const static VkQueueFamilyProperties
++   pvr_queue_family_properties[PVR_QUEUE_FAMILY_COUNT] = {
++      [PVR_QUEUE_FAMILY_UNIVERSAL] = {
++         .queueFlags = VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT |
++                       VK_QUEUE_TRANSFER_BIT,
++         .queueCount = PVR_MAX_QUEUES,
++         .timestampValidBits = 0,
++         .minImageTransferGranularity = { 1, 1, 1 },
++      },
++      /* Vulkan 1.4 requires this or hostImageCopy. */
++      [PVR_QUEUE_FAMILY_TRANSFER] = {
++         .queueFlags = VK_QUEUE_TRANSFER_BIT,
++         .queueCount = PVR_MAX_TRANSFER_QUEUES,
++         .timestampValidBits = 0,
++         .minImageTransferGranularity = { 1, 1, 1 },
++      },
++   };
+ 
+ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+    VkPhysicalDevice physicalDevice,
+@@ -1420,27 +1431,30 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+                           pQueueFamilyProperties,
+                           pQueueFamilyPropertyCount);
+ 
+-   vk_outarray_append_typed (VkQueueFamilyProperties2, &out, p) {
+-      p->queueFamilyProperties = pvr_queue_family_properties;
+-
+-      vk_foreach_struct (sType, ext, p->pNext) {
+-         switch (sType) {
+-         case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES: {
+-            VkQueueFamilyGlobalPriorityProperties
+-               *pvr_queue_global_family_properties =
+-                  (VkQueueFamilyGlobalPriorityProperties *)ext;
+-            uint32_t priority_index = 0;
+-
+-            pvr_queue_global_family_properties->priorities[priority_index++] =
+-               VK_QUEUE_GLOBAL_PRIORITY_LOW;
+-            pvr_queue_global_family_properties->priorities[priority_index++] =
+-               VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
+-            pvr_queue_global_family_properties->priorityCount = priority_index;
+-            break;
+-         }
+-         default:
+-            vk_debug_ignored_stype(sType);
+-            break;
++   for (uint32_t i = 0; i < PVR_QUEUE_FAMILY_COUNT; i++) {
++      vk_outarray_append_typed (VkQueueFamilyProperties2, &out, p) {
++         p->queueFamilyProperties = pvr_queue_family_properties[i];
++
++         vk_foreach_struct (sType, ext, p->pNext) {
++            switch (sType) {
++            case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES: {
++               VkQueueFamilyGlobalPriorityProperties
++                  *pvr_queue_global_family_properties =
++                     (VkQueueFamilyGlobalPriorityProperties *)ext;
++               uint32_t priority_index = 0;
++
++               pvr_queue_global_family_properties->priorities[priority_index++] =
++                  VK_QUEUE_GLOBAL_PRIORITY_LOW;
++               pvr_queue_global_family_properties->priorities[priority_index++] =
++                  VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
++               pvr_queue_global_family_properties->priorityCount =
++                  priority_index;
++               break;
++            }
++            default:
++               vk_debug_ignored_stype(sType);
++               break;
++            }
+          }
+       }
+    }
+diff --git a/src/imagination/vulkan/pvr_queue.h b/src/imagination/vulkan/pvr_queue.h
+index ee6f7635841..246d99a0b48 100644
+--- a/src/imagination/vulkan/pvr_queue.h
++++ b/src/imagination/vulkan/pvr_queue.h
+@@ -26,6 +26,12 @@ struct pvr_render_ctx;
+ struct pvr_compute_ctx;
+ struct pvr_transfer_ctx;
+ 
++enum pvr_queue_family {
++   PVR_QUEUE_FAMILY_UNIVERSAL,
++   PVR_QUEUE_FAMILY_TRANSFER,
++   PVR_QUEUE_FAMILY_COUNT,
++};
++
+ struct pvr_queue {
+    struct vk_queue vk;
+ 
+-- 
+2.47.3
+

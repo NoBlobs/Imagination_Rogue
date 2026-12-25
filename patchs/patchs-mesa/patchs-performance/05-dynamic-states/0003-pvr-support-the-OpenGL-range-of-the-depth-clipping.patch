@@ -1,0 +1,207 @@
+From aea4df1154b81668505b48bf7b5a84fa73af57d6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:09:28 -0300
+Subject: [PATCH] pvr: support the OpenGL range of the depth clipping
+
+The range is a register of the geometry job, so a render is split if its draws
+don't agree. The vertex shaders that select a viewport do the transform, so
+they always use the range of Vulkan.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 67 ++++++++++++++++++--
+ src/imagination/vulkan/pvr_arch_job_render.c |  1 +
+ src/imagination/vulkan/pvr_cmd_buffer.h      |  9 +++
+ src/imagination/vulkan/pvr_job_render.h      |  1 +
+ 4 files changed, 72 insertions(+), 6 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 5d415bd..1b8d033 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1970,6 +1970,9 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+       job->ds_clear_value = default_ds_clear_value;
+    }
+ 
++   job->negative_one_to_one =
++      sub_cmd->clip_range == PVR_CLIP_RANGE_NEGATIVE_ONE_TO_ONE;
++
+    if (sub_cmd->samples) {
+       /* If the HW render pass has no color or depth/stencil attachments, we
+        * determine the sample count from the count given during pipeline
+@@ -2818,6 +2821,30 @@ static VkResult pvr_cmd_buffer_set_samples(struct pvr_cmd_buffer *cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++/* Sets the range of the depth of the clipping, which is the same for all of the
++ * draws of a render, so it is split.
++ */
++static VkResult pvr_cmd_buffer_set_clip_range(struct pvr_cmd_buffer *cmd_buffer,
++                                              enum pvr_clip_range range)
++{
++   struct pvr_sub_cmd_gfx *gfx = &cmd_buffer->state.current_sub_cmd->gfx;
++
++   if (range == PVR_CLIP_RANGE_ANY)
++      return VK_SUCCESS;
++
++   if (gfx->clip_range != PVR_CLIP_RANGE_ANY && gfx->clip_range != range) {
++      VkResult result = pvr_cmd_buffer_split_render(cmd_buffer);
++      if (result != VK_SUCCESS)
++         return result;
++
++      gfx = &cmd_buffer->state.current_sub_cmd->gfx;
++   }
++
++   gfx->clip_range = range;
++
++   return VK_SUCCESS;
++}
++
+ /**
+  * \brief Chooses the occlusion counters of the current render.
+  *
+@@ -6090,18 +6117,23 @@ struct pvr_viewport_transform {
+ };
+ 
+ static struct pvr_viewport_transform
+-pvr_get_viewport_transform(const VkViewport *viewport)
++pvr_get_viewport_transform(const struct vk_viewport_state *vp, uint32_t index)
+ {
++   const VkViewport *const viewport = &vp->viewports[index];
++   const float depth_range = viewport->maxDepth - viewport->minDepth;
++   const bool gl_depth = vp->depth_clip_negative_one_to_one;
++
+    return (struct pvr_viewport_transform){
+       .scale = {
+          viewport->width * 0.5f,
+          viewport->height * 0.5f,
+-         viewport->maxDepth - viewport->minDepth,
++         gl_depth ? depth_range * 0.5f : depth_range,
+       },
+       .offset = {
+          viewport->x + viewport->width * 0.5f,
+          viewport->y + viewport->height * 0.5f,
+-         viewport->minDepth,
++         gl_depth ? viewport->minDepth + depth_range * 0.5f
++                  : viewport->minDepth,
+       },
+    };
+ }
+@@ -6181,7 +6213,7 @@ pvr_upload_viewport_table(struct pvr_cmd_buffer *const cmd_buffer,
+ 
+       if (stage == PVR_STAGE_ALLOCATION_VERTEX_GEOMETRY) {
+          const struct pvr_viewport_transform transform =
+-            pvr_get_viewport_transform(viewport);
++            pvr_get_viewport_transform(vp, i);
+ 
+          for (uint32_t c = 0; c < 3; c++) {
+             table[i][c] = transform.scale[c] / shared.scale[c];
+@@ -6282,7 +6314,7 @@ static VkResult pvr_upload_prim_state(struct pvr_cmd_buffer *const cmd_buffer,
+    const struct pvr_viewport_transform transform =
+       vs_data->common.uses.viewports
+          ? pvr_get_shared_viewport_transform(&dynamic_state->vp)
+-         : pvr_get_viewport_transform(&dynamic_state->vp.viewports[0]);
++         : pvr_get_viewport_transform(&dynamic_state->vp, 0);
+    const bool front_is_ccw = rs->front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    uint32_t data[PCO_PRIM_ATTRIBS +
+                  MAX_VERTEX_GENERIC_ATTRIBS * PCO_PRIM_ATTRIB_DWORDS] = { 0 };
+@@ -8529,7 +8561,7 @@ static void pvr_setup_viewport(struct pvr_cmd_buffer *const cmd_buffer)
+    if (pvr_uses_viewport_table(cmd_buffer))
+       transform = pvr_get_shared_viewport_transform(&dynamic_state->vp);
+    else
+-      transform = pvr_get_viewport_transform(&dynamic_state->vp.viewports[0]);
++      transform = pvr_get_viewport_transform(&dynamic_state->vp, 0);
+ 
+    const uint32_t x_scale = fui(transform.scale[0]);
+    const uint32_t y_scale = fui(transform.scale[1]);
+@@ -9415,6 +9447,24 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+                                     dynamic_state->ms.rasterization_samples);
+       if (result != VK_SUCCESS)
+          return result;
++
++      /* The vertex shader does the transform if it selects the viewport, so its
++       * depth is always from zero to one.
++       */
++      result = pvr_cmd_buffer_set_clip_range(
++         cmd_buffer,
++         dynamic_state->vp.depth_clip_negative_one_to_one &&
++               !pvr_uses_viewport_table(cmd_buffer)
++            ? PVR_CLIP_RANGE_NEGATIVE_ONE_TO_ONE
++            : PVR_CLIP_RANGE_ZERO_TO_ONE);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   /* This is part of the transform. */
++   if (BITSET_TEST(dynamic_state->dirty,
++                   MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE)) {
++      BITSET_SET(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS);
+    }
+ 
+    if (state->vis_test_enabled) {
+@@ -11066,6 +11116,11 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+       if (result != VK_SUCCESS)
+          return result;
+ 
++      result = pvr_cmd_buffer_set_clip_range(cmd_buffer,
++                                             sec_sub_cmd->gfx.clip_range);
++      if (result != VK_SUCCESS)
++         return result;
++
+       primary_sub_cmd = state->current_sub_cmd;
+ 
+       if (!sec_sub_cmd->gfx.empty_cmd)
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index a29e46c..f56d398 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -745,6 +745,7 @@ static void pvr_geom_state_stream_init(struct pvr_render_ctx *ctx,
+    pvr_csb_pack (stream_ptr, CR_PPP_CTRL, value) {
+       value.wclampen = true;
+       value.fixed_point_format = 1;
++      value.opengl = job->negative_one_to_one;
+    }
+    stream_ptr += pvr_cmd_length(CR_PPP_CTRL);
+ 
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 6e7b6e1..b8674ac 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -144,6 +144,13 @@ struct pvr_dynamic_render_info {
+    struct pvr_renderpass_hwsetup_render hw_render;
+ };
+ 
++/* The depth that a draw keeps, divided by W. */
++enum pvr_clip_range {
++   PVR_CLIP_RANGE_ANY,
++   PVR_CLIP_RANGE_ZERO_TO_ONE,
++   PVR_CLIP_RANGE_NEGATIVE_ONE_TO_ONE,
++};
++
+ struct pvr_sub_cmd_gfx {
+    struct pvr_dynamic_render_info *dr_info;
+    struct pvr_renderpass_hwsetup_render *hw_render;
+@@ -207,6 +214,8 @@ struct pvr_sub_cmd_gfx {
+    /* Number of samples if there are no attachments, zero before a draw. */
+    uint32_t samples;
+ 
++   enum pvr_clip_range clip_range;
++
+    bool empty_cmd;
+ 
+    /* True if any fragment shader used in this sub command uses atomic
+diff --git a/src/imagination/vulkan/pvr_job_render.h b/src/imagination/vulkan/pvr_job_render.h
+index 1ce6219..ba270f6 100644
+--- a/src/imagination/vulkan/pvr_job_render.h
++++ b/src/imagination/vulkan/pvr_job_render.h
+@@ -73,6 +73,7 @@ struct pvr_render_job {
+    struct {
+       bool run_frag : 1;
+       bool geometry_terminate : 1;
++      bool negative_one_to_one : 1;
+       bool frag_uses_atomic_ops : 1;
+       bool disable_compute_overlap : 1;
+       bool enable_bg_tag : 1;
+-- 
+2.47.3
+

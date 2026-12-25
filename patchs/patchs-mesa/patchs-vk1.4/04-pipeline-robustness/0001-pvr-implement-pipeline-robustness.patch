@@ -1,0 +1,189 @@
+From 2e6f2fd6b4ff7d5092fa3f2ab5c4ff19baa6465e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:14:21 -0300
+Subject: [PATCH] pvr: implement pipeline robustness
+
+Take the robustness of each shader stage and of the vertex inputs from
+VkPipelineRobustnessCreateInfo, with the enabled device features as default.
+
+The compiler has one setting for uniform and storage buffers, so if one of
+them is robust, both are.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_pipeline.c   | 75 ++++++++++++++++----
+ src/imagination/vulkan/pvr_physical_device.c | 10 +++
+ 2 files changed, 70 insertions(+), 15 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index a949dacb32c..572b1d4af29 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -156,12 +156,13 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
+    struct pvr_device *const device,
+    const VkAllocationCallbacks *const allocator,
+    struct pvr_pds_vertex_primary_program_input *const input,
++   bool robust_vertex_inputs,
+    struct pvr_pds_attrib_program *const program_out)
+ {
+    const size_t const_entries_size_in_bytes =
+       pvr_pds_get_max_vertex_program_const_map_size_in_bytes(
+          &device->pdevice->dev_info,
+-         device->vk.enabled_features.robustBufferAccess);
++         robust_vertex_inputs);
+    struct pvr_pds_upload *const program = &program_out->program;
+    struct pvr_pds_info *const info = &program_out->info;
+    struct pvr_const_map_entry *new_entries;
+@@ -184,12 +185,11 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
+ 
+    info->entries_size_in_bytes = const_entries_size_in_bytes;
+ 
+-   pvr_pds_generate_vertex_primary_program(
+-      input,
+-      NULL,
+-      info,
+-      device->vk.enabled_features.robustBufferAccess,
+-      &device->pdevice->dev_info);
++   pvr_pds_generate_vertex_primary_program(input,
++                                           NULL,
++                                           info,
++                                           robust_vertex_inputs,
++                                           &device->pdevice->dev_info);
+ 
+    code_size_in_dwords = info->code_size_in_dwords;
+    staging_buffer_size = PVR_DW_TO_BYTES(info->code_size_in_dwords);
+@@ -205,12 +205,11 @@ static VkResult pvr_pds_vertex_attrib_program_create_and_upload(
+    }
+ 
+    /* This also fills in info->entries. */
+-   pvr_pds_generate_vertex_primary_program(
+-      input,
+-      staging_buffer,
+-      info,
+-      device->vk.enabled_features.robustBufferAccess,
+-      &device->pdevice->dev_info);
++   pvr_pds_generate_vertex_primary_program(input,
++                                           staging_buffer,
++                                           info,
++                                           robust_vertex_inputs,
++                                           &device->pdevice->dev_info);
+ 
+    assert(info->code_size_in_dwords <= code_size_in_dwords);
+ 
+@@ -285,6 +284,7 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
+    const struct pvr_pds_vertex_dma
+       dma_descriptions[static const PVR_MAX_VERTEX_ATTRIB_DMAS],
+    uint32_t dma_count,
++   bool robust_vertex_inputs,
+    pvr_pds_attrib_programs_array_ptr programs_out_ptr)
+ {
+    struct pvr_pds_vertex_primary_program_input input = {
+@@ -361,6 +361,7 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
+          pvr_pds_vertex_attrib_program_create_and_upload(device,
+                                                          allocator,
+                                                          &input,
++                                                         robust_vertex_inputs,
+                                                          &programs_out[i]);
+       if (result != VK_SUCCESS) {
+          for (uint32_t j = 0; j < i; j++) {
+@@ -2304,6 +2305,41 @@ static void pvr_postprocess_shader_data(pco_data *data,
+    /* TODO: common things, like large constants being put into shareds. */
+ }
+ 
++static bool
++pvr_is_robust_buffer_behavior(VkPipelineRobustnessBufferBehavior behavior)
++{
++   return behavior != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED;
++}
++
++static void pvr_pipeline_get_robustness(const struct pvr_device *device,
++                                        mesa_shader_stage stage,
++                                        const void *pCreateInfo,
++                                        struct vk_pipeline_robustness_state *rs)
++{
++   const void *pipeline_next = NULL;
++   const void *stage_next = NULL;
++
++   if (stage == MESA_SHADER_COMPUTE) {
++      const VkComputePipelineCreateInfo *info = pCreateInfo;
++
++      pipeline_next = info->pNext;
++      stage_next = info->stage.pNext;
++   } else {
++      const VkGraphicsPipelineCreateInfo *info = pCreateInfo;
++
++      pipeline_next = info->pNext;
++      for (uint32_t i = 0; i < info->stageCount; i++) {
++         if (vk_to_mesa_shader_stage(info->pStages[i].stage) == stage)
++            stage_next = info->pStages[i].pNext;
++      }
++   }
++
++   vk_pipeline_robustness_state_fill(&device->vk.robustness_state,
++                                     rs,
++                                     pipeline_next,
++                                     stage_next);
++}
++
+ static void pvr_early_init_shader_data(pco_data *data,
+                                        nir_shader *nir,
+                                        const void *pCreateInfo,
+@@ -2311,10 +2347,15 @@ static void pvr_early_init_shader_data(pco_data *data,
+ {
+    const VkGraphicsPipelineCreateInfo *pGraphicsCreateInfo = pCreateInfo;
+ 
++   struct vk_pipeline_robustness_state rs;
++   pvr_pipeline_get_robustness(device, nir->info.stage, pCreateInfo, &rs);
++
++   /* The uniform and the storage buffers share a setting. */
+    data->common.robust_buffer_access =
+-      device->vk.enabled_features.robustBufferAccess;
++      pvr_is_robust_buffer_behavior(rs.storage_buffers) ||
++      pvr_is_robust_buffer_behavior(rs.uniform_buffers);
+    data->common.robust_image_access =
+-      device->vk.enabled_features.robustImageAccess;
++      rs.images != VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED;
+ 
+    data->common.null_descriptor = device->vk.enabled_features.nullDescriptor;
+ 
+@@ -2880,12 +2921,16 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+          goto err_free_pipeline_xfb_state;
+    }
+ 
++   struct vk_pipeline_robustness_state rs;
++   pvr_pipeline_get_robustness(device, MESA_SHADER_VERTEX, pCreateInfo, &rs);
++
+    result = pvr_pds_vertex_attrib_programs_create_and_upload(
+       device,
+       allocator,
+       &gfx_pipeline->vs_data,
+       vtx_dma_descriptions,
+       vtx_dma_count,
++      pvr_is_robust_buffer_behavior(rs.vertex_inputs),
+       &vertex_state->pds_attrib_programs);
+    if (result != VK_SUCCESS)
+       goto err_free_fragment_bo;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 1f467929886..5841284bf17 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1005,6 +1005,16 @@ static bool pvr_physical_device_get_properties(
+       .nonStrictSinglePixelWideLinesUseParallelogram = false,
+       .nonStrictWideLinesUseParallelogram = true,
+ 
++      /* Vulkan 1.4 / VK_EXT_pipeline_robustness */
++      .defaultRobustnessStorageBuffers =
++         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED,
++      .defaultRobustnessUniformBuffers =
++         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED,
++      .defaultRobustnessVertexInputs =
++         VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED,
++      .defaultRobustnessImages =
++         VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED,
++
+       /* Vulkan 1.4 / VK_EXT_vertex_attribute_divisor / VK_KHR_vertex_attribute_divisor */
+       .maxVertexAttribDivisor = UINT32_MAX,
+       .supportsNonZeroFirstInstance = true,
+-- 
+2.47.3
+

@@ -5,8 +5,9 @@
 Test platform
 =============
 
-All board experiments in :lr:`docs/logRefs/ <>` run on a Banana Pi BPI-F3
-based on the SpacemiT K1 SoC.
+The experiments of the BXE-2-32 in :lr:`docs/logRefs/ <>` run on a Banana Pi BPI-F3
+based on the SpacemiT K1 SoC, which this page describes. The ones of the BXM-4-64 run on a K3
+Pico-ITX (SpacemiT K3).
 
 Reference board
 ===============
@@ -54,7 +55,7 @@ every script and manual test:
   truncated file in ``/lib/firmware/updates/powervr/`` causes the kernel to
   silently fall back to ``/lib/firmware/powervr/``, which contains the vendor
   firmware that the clean team must never run (:exp:`E010`). Always verify
-  the SHA-256 hash and check for ``FW version v1.1 (build 1 OS)`` in
+  the SHA-256 hash and check for ``FW version v1.2 (build 1 OS)`` in
   ``dmesg``.
 * **Run risky address-fetch experiments only when a power cycle is available.**
   Experiments that make GPU units fetch from new or unknown addresses can

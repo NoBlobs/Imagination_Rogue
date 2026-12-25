@@ -1,0 +1,55 @@
+From d81ee8f06594874284b222ebd0d594727dec3b2d Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:19:01 -0300
+Subject: [PATCH] pvr: enable VK_EXT_graphics_pipeline_library
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 202bf12..f30a016 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -164,6 +164,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .KHR_map_memory2 = true,
+       .KHR_multiview = true,
+       .KHR_pipeline_executable_properties = true,
++      .KHR_pipeline_library = true,
+       .KHR_present_id = PVR_USE_WSI_PLATFORM,
+       .KHR_present_id2 = PVR_USE_WSI_PLATFORM,
+       .KHR_present_wait = PVR_USE_WSI_PLATFORM,
+@@ -218,6 +219,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .EXT_external_memory_dma_buf = true,
+       .EXT_global_priority = true,
+       .EXT_global_priority_query = true,
++      .EXT_graphics_pipeline_library = true,
+       .EXT_host_query_reset = true,
+       .EXT_image_2d_view_of_3d = true,
+       .EXT_image_drm_format_modifier = true,
+@@ -500,6 +502,9 @@ static void pvr_physical_device_get_supported_features(
+       .memoryMapRangePlaced = false,
+       .memoryUnmapReserve = true,
+ 
++      /* VK_EXT_graphics_pipeline_library */
++      .graphicsPipelineLibrary = true,
++
+       /* VK_EXT_non_seamless_cube_map */
+       .nonSeamlessCubeMap = true,
+ 
+@@ -878,6 +883,11 @@ static bool pvr_physical_device_get_properties(
+       .standardSampleLocations = true,
+       .optimalBufferCopyOffsetAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+       .optimalBufferCopyRowPitchAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
++      /* VK_EXT_graphics_pipeline_library */
++      /* Linking compiles the shaders. */
++      .graphicsPipelineLibraryFastLinking = false,
++      .graphicsPipelineLibraryIndependentInterpolationDecoration = true,
++
+       /* VK_EXT_multi_draw */
+       .maxMultiDrawCount = 2048U,
+ 
+-- 
+2.47.3
+

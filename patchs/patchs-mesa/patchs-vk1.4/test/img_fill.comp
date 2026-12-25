@@ -1,0 +1,5 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x=1) in; layout(binding=5,r32ui) uniform uimage2D t; layout(binding=6,r32ui) uniform uimage2DArray ta;
+void main(){ ivec2 p=ivec2(gl_GlobalInvocationID.xy); imageStore(t,p,uvec4(p.y*16+p.x+1)); for(int l=0;l<4;l++) imageStore(ta,ivec3(p,l),uvec4(l*1000+p.y*16+p.x+1)); }

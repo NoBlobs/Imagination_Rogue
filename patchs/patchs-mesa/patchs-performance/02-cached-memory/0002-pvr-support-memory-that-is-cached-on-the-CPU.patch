@@ -1,0 +1,299 @@
+From f30ec5308a12f44ca1bf0087b3cdea6ae69a0e14 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:30:57 -0300
+Subject: [PATCH] pvr: support memory that is cached on the CPU
+
+All of the memory was write-combined, which the CPU reads slowly. The kernel
+can map it cached since the version 1.2 of the driver, and the application
+says what to clean and to invalidate, which doesn't need a system call.
+
+The memory that can be exported is still write-combined, and the images that
+the CPU copies can't use it.
+
+This doesn't add the memory type yet.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ include/drm-uapi/pvr_drm.h                    | 11 ++-
+ src/imagination/vulkan/pvr_device.c           | 86 +++++++++++++++++--
+ src/imagination/vulkan/pvr_device.h           |  3 +
+ src/imagination/vulkan/pvr_physical_device.c  | 13 ++-
+ .../vulkan/winsys/powervr/pvr_drm.c           |  2 +
+ .../vulkan/winsys/powervr/pvr_drm_bo.c        |  3 +
+ src/imagination/vulkan/winsys/pvr_winsys.h    |  8 ++
+ 7 files changed, 113 insertions(+), 13 deletions(-)
+
+diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
+index 5125140..a37d972 100644
+--- a/include/drm-uapi/pvr_drm.h
++++ b/include/drm-uapi/pvr_drm.h
+@@ -567,14 +567,21 @@ struct drm_pvr_ioctl_dev_query_args {
+  * CPU mapping options
+  *    :DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS: Allow userspace to map and access the contents of this
+  *       memory. It is not valid to specify this flag with DRM_PVR_BO_PM_FW_PROTECT.
++ *    :DRM_PVR_BO_CPU_CACHED: Map this memory cached on the CPU. By default, it is write-combined,
++ *       which is slow to read. Unless the device is DMA coherent, userspace has to clean the CPU
++ *       caches after writing and before the device reads, and to invalidate them after the device
++ *       writes and before reading. The kernel only does that when the object is created. It is only
++ *       valid with DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS, and the object can't be exported. Since
++ *       version 1.2.
+  */
+ #define DRM_PVR_BO_BYPASS_DEVICE_CACHE _BITULL(0)
+ #define DRM_PVR_BO_PM_FW_PROTECT _BITULL(1)
+ #define DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS _BITULL(2)
+-/* Bits 3..63 are reserved. */
++#define DRM_PVR_BO_CPU_CACHED _BITULL(3)
++/* Bits 4..63 are reserved. */
+ 
+ #define DRM_PVR_BO_FLAGS_MASK (DRM_PVR_BO_BYPASS_DEVICE_CACHE | DRM_PVR_BO_PM_FW_PROTECT | \
+-			       DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS)
++			       DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS | DRM_PVR_BO_CPU_CACHED)
+ 
+ /**
+  * struct drm_pvr_ioctl_create_bo_args - Arguments for %DRM_IOCTL_PVR_CREATE_BO
+diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
+index 150a422..c79a0d3 100644
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -59,6 +59,7 @@
+ #include "pvr_util.h"
+ #include "pvr_winsys.h"
+ #include "pvr_wsi.h"
++#include "util/cache_ops.h"
+ #include "util/log.h"
+ #include "util/macros.h"
+ #include "util/mesa-blake3.h"
+@@ -291,19 +292,23 @@ VkResult pvr_AllocateMemory(VkDevice _device,
+        * entire allocation can be mapped.
+        */
+       const uint64_t alignment = device->heaps.general_heap->page_size;
++      uint32_t flags = PVR_WINSYS_BO_FLAG_CPU_ACCESS;
+ 
+-      /* FIXME: Need to determine the flags based on
+-       * device->pdevice->memory.memoryTypes[pAllocateInfo->memoryTypeIndex].propertyFlags.
+-       *
+-       * The alternative would be to store the flags alongside the memory
+-       * types as an array that's indexed by pAllocateInfo->memoryTypeIndex so
+-       * that they can be looked up.
++      /* The memory that can be exported is always write-combined, since the
++       * others don't know that they'd have to take care of the CPU caches. It
++       * can be of this type too: the flushes just don't do anything.
+        */
++      if (!(mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &&
++          type == PVR_WINSYS_BO_TYPE_GPU && !mem->vk.export_handle_types) {
++         flags |= PVR_WINSYS_BO_FLAG_CPU_CACHED;
++         mem->is_cpu_cached = true;
++      }
++
+       result = device->ws->ops->buffer_create(device->ws,
+                                               pAllocateInfo->allocationSize,
+                                               alignment,
+                                               type,
+-                                              PVR_WINSYS_BO_FLAG_CPU_ACCESS,
++                                              flags,
+                                               &mem->bo);
+       if (result != VK_SUCCESS)
+          goto err_vk_device_memory_destroy;
+@@ -519,10 +524,46 @@ VkResult pvr_UnmapMemory2(VkDevice _device,
+    return result;
+ }
+ 
++/* Returns false if the memory is coherent, or if there is nothing in the
++ * range.
++ */
++static bool pvr_mapped_range_get(const VkMappedMemoryRange *range,
++                                 void **const start_out,
++                                 size_t *const size_out)
++{
++   VK_FROM_HANDLE(pvr_device_memory, mem, range->memory);
++
++   if (!mem->is_cpu_cached)
++      return false;
++
++   *start_out = (uint8_t *)mem->bo->map + range->offset;
++   *size_out = vk_device_memory_range(&mem->vk, range->offset, range->size);
++
++   return *size_out > 0;
++}
++
+ VkResult pvr_FlushMappedMemoryRanges(VkDevice _device,
+                                      uint32_t memoryRangeCount,
+                                      const VkMappedMemoryRange *pMemoryRanges)
+ {
++   bool flushed = false;
++   void *start;
++   size_t size;
++
++   for (uint32_t i = 0; i < memoryRangeCount; i++) {
++      if (!pvr_mapped_range_get(&pMemoryRanges[i], &start, &size))
++         continue;
++
++      if (!flushed)
++         util_pre_flush_fence();
++
++      util_flush_range_no_fence(start, size);
++      flushed = true;
++   }
++
++   if (flushed)
++      util_post_flush_fence();
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -531,6 +572,24 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
+                                  uint32_t memoryRangeCount,
+                                  const VkMappedMemoryRange *pMemoryRanges)
+ {
++   bool flushed = false;
++   void *start;
++   size_t size;
++
++   for (uint32_t i = 0; i < memoryRangeCount; i++) {
++      if (!pvr_mapped_range_get(&pMemoryRanges[i], &start, &size))
++         continue;
++
++      if (!flushed)
++         util_pre_flush_fence();
++
++      util_flush_inval_range_no_fence(start, size);
++      flushed = true;
++   }
++
++   if (flushed)
++      util_post_flush_inval_fence();
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -1237,11 +1296,20 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
+     *    if the memory type 'i' in the VkPhysicalDeviceMemoryProperties
+     *    structure for the physical device is supported for the resource.
+     *
+-    * All types are currently supported for images.
++    * All types are currently supported for images, except that the copies made
++    * by the CPU need coherent memory.
+     */
+-   const uint32_t memory_types =
++   uint32_t memory_types =
+       (1ul << device->pdevice->memory.memoryTypeCount) - 1;
+ 
++   if (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) {
++      u_foreach_bit (i, memory_types) {
++         if (!(device->pdevice->memory.memoryTypes[i].propertyFlags &
++               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
++            memory_types &= ~BITFIELD_BIT(i);
++      }
++   }
++
+    /* TODO: The returned size is aligned here in case of arrays/CEM (as is done
+     * in GetImageMemoryRequirements()), but this should be known at image
+     * creation time (pCreateInfo->arrayLayers > 1). This is confirmed in
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 22da0a8..07fcf84 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -225,6 +225,9 @@ struct pvr_device_memory {
+    /* Protects bo->map, that the copies to images made by the CPU use too. */
+    simple_mtx_t map_lock;
+    bool is_app_mapped;
++
++   /* The CPU caches this memory, and isn't coherent with the GPU. */
++   bool is_cpu_cached;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_device_memory,
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 863bc91..fce4399 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -16,6 +16,7 @@
+ 
+ #include "git_sha1.h"
+ 
++#include "util/cache_ops.h"
+ #include "util/disk_cache.h"
+ #include "util/ralloc.h"
+ #include "util/os_misc.h"
+@@ -869,7 +870,14 @@ static bool pvr_physical_device_get_properties(
+       .standardSampleLocations = true,
+       .optimalBufferCopyOffsetAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+       .optimalBufferCopyRowPitchAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+-      .nonCoherentAtomSize = 1U,
++      /* More than a cache line: when memset() writes the first line of 256 bytes,
++       * the SpacemiT X100 can write the other three back later, over what the
++       * GPU has written in the meantime.
++       */
++      .nonCoherentAtomSize =
++         pdevice->memory.memoryTypeCount > 1
++            ? MAX2(util_cache_granularity(), 256U)
++            : 1U,
+ 
+       /* Vulkan 1.1 */
+       .subgroupSize = ROGUE_MAX_INSTANCES_PER_TASK,
+@@ -1116,7 +1124,8 @@ static bool pvr_physical_device_get_properties(
+       .copySrcLayoutCount = ARRAY_SIZE(host_copy_layouts),
+       .pCopyDstLayouts = (VkImageLayout *)host_copy_layouts,
+       .copyDstLayoutCount = ARRAY_SIZE(host_copy_layouts),
+-      .identicalMemoryTypeRequirements = true,
++      /* See pvr_GetImageMemoryRequirements2(). */
++      .identicalMemoryTypeRequirements = pdevice->memory.memoryTypeCount == 1,
+ 
+       /* VK_KHR_line_rasterization */
+       .lineSubPixelPrecisionBits = line_sub_pixel_precision_bits,
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index 9690e92..7822688 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -919,6 +919,8 @@ VkResult pvr_drm_winsys_create(const int render_fd,
+ 
+    simple_mtx_init(&drm_ws->sparse_lock, mtx_plain);
+    drm_ws->base.features.supports_sparse = true;
++   drm_ws->base.features.supports_cpu_cached =
++      drm_ws->drm_version >= PVR_DRM_VERSION_PACK(1, 2, 0);
+ 
+    *ws_out = &drm_ws->base;
+ 
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+index 8a75979..a99e38c 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+@@ -178,6 +178,9 @@ static uint64_t pvr_drm_get_alloc_flags(uint32_t ws_flags)
+    if (ws_flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS)
+       drm_flags |= DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS;
+ 
++   if (ws_flags & PVR_WINSYS_BO_FLAG_CPU_CACHED)
++      drm_flags |= DRM_PVR_BO_CPU_CACHED;
++
+    return drm_flags;
+ }
+ 
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 76f65c4..6a037ae 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -114,6 +114,12 @@ enum pvr_winsys_bo_type {
+  * accessible to the Parameter Manager unit and firmware processor.
+  */
+ #define PVR_WINSYS_BO_FLAG_PM_FW_PROTECT BITFIELD_BIT(2U)
++/**
++ * \brief Flag passed to #pvr_winsys_ops.buffer_create to indicate that the CPU
++ * mapping should be cached. The caller has to keep the caches coherent. The
++ * buffer can't be exported.
++ */
++#define PVR_WINSYS_BO_FLAG_CPU_CACHED BITFIELD_BIT(3U)
+ 
+ struct pvr_winsys_bo {
+    struct pvr_winsys *ws;
+@@ -509,6 +515,8 @@ struct pvr_winsys {
+    struct {
+       bool supports_threaded_submit : 1;
+       bool supports_sparse : 1;
++      /** Whether PVR_WINSYS_BO_FLAG_CPU_CACHED can be used. */
++      bool supports_cpu_cached : 1;
+    } features;
+ 
+    const struct pvr_winsys_ops *ops;
+-- 
+2.47.3
+

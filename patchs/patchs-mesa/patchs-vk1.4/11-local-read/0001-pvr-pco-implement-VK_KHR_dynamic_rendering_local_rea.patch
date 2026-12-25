@@ -1,0 +1,428 @@
+From ecf5e28f83a49f92802f91d85e10b8c7541fd02c Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:36:24 -0300
+Subject: [PATCH] pvr, pco: implement VK_KHR_dynamic_rendering_local_read
+
+Use the locations of the color attachments and the indices of the input
+attachments that come from the runtime. The outputs are moved to their
+attachments after alpha to coverage, which uses the alpha of location 0
+whatever the attachment is.
+
+A barrier inside of a dynamic render has to flush the fragment work, like
+the one inside of a subpass does.
+
+Local reads of depth, stencil and multisampled attachments are not
+supported.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h               |   7 ++
+ src/imagination/pco/pco_internal.h           |   1 +
+ src/imagination/pco/pco_nir.c                |   6 +
+ src/imagination/pco/pco_nir_pvfio.c          |  66 +++++++++++
+ src/imagination/pco/pco_nir_vk.c             |   7 +-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c |   9 +-
+ src/imagination/vulkan/pvr_arch_pipeline.c   | 109 +++++++++++++------
+ src/imagination/vulkan/pvr_physical_device.c |   4 +
+ 8 files changed, 175 insertions(+), 34 deletions(-)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index f53d23c30b5..264fac59ef3 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -69,6 +69,9 @@ enum pco_front_face_op {
+    PCO_FRONT_FACE_OP_TRUE,
+ };
+ 
++/** Output location that isn't written to any color attachment. */
++#define PCO_FS_OUTPUT_UNUSED 0xff
++
+ /** PCO fragment shader-specific data. */
+ typedef struct _pco_fs_data {
+    /** Varyings/input mappings. */
+@@ -98,6 +101,10 @@ typedef struct _pco_fs_data {
+ 
+    gl_frag_result z_replicate;
+ 
++   /** Color attachment that each output location is written to. */
++   uint8_t output_map[8];
++   bool remap_outputs; /** Whether output_map has to be applied. */
++
+    /* Blend options. */
+    nir_lower_blend_options blend_opts;
+    pco_range blend_consts;
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 440aa27e109..daf8fb4139f 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1820,6 +1820,7 @@ bool pco_nir_link_multiview(nir_shader *producer,
+ bool pco_nir_lower_algebraic(nir_shader *shader);
+ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
++bool pco_nir_remap_fs_outputs(nir_shader *shader, pco_fs_data *fs);
+ bool pco_nir_lower_alu(nir_shader *shader);
+ bool pco_nir_lower_atomics(nir_shader *shader, pco_data *data);
+ bool pco_nir_lower_barriers(nir_shader *shader, pco_data *data);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index ec23a01bdcc..fbcd85a5ed6 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1148,6 +1148,12 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       if (!internal)
+          NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
+ 
++      /* Alpha to coverage uses the locations of the shader, everything after
++       * this uses the indices of the attachments.
++       */
++      if (data->fs.remap_outputs)
++         NIR_PASS(_, nir, pco_nir_remap_fs_outputs, &data->fs);
++
+       NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+ 
+       nir_opt_peephole_select_options peep_opts = {
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index ec2964ba4c6..51cfdfd761c 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -738,6 +738,72 @@ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader)
+    return true;
+ }
+ 
++static bool
++remap_fs_output(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   const pco_fs_data *fs = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_store_output)
++      return false;
++
++   struct nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++   if (sem.location < FRAG_RESULT_DATA0)
++      return false;
++
++   const unsigned location = sem.location - FRAG_RESULT_DATA0;
++   assert(location < ARRAY_SIZE(fs->output_map));
++   const unsigned attachment = fs->output_map[location];
++
++   if (attachment == location)
++      return false;
++
++   if (attachment == PCO_FS_OUTPUT_UNUSED) {
++      nir_instr_remove(&intr->instr);
++      return true;
++   }
++
++   sem.location = FRAG_RESULT_DATA0 + attachment;
++   nir_intrinsic_set_io_semantics(intr, sem);
++
++   return true;
++}
++
++/**
++ * \brief Changes the locations of the color outputs to the indices of the
++ * attachments that they are written to.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in] fs Fragment shader-specific data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_remap_fs_outputs(nir_shader *shader, pco_fs_data *fs)
++{
++   bool progress = nir_shader_intrinsics_pass(shader,
++                                              remap_fs_output,
++                                              nir_metadata_control_flow,
++                                              fs);
++
++   nir_foreach_shader_out_variable_safe(var, shader)
++   {
++      if (var->data.location < FRAG_RESULT_DATA0)
++         continue;
++
++      const unsigned location = var->data.location - FRAG_RESULT_DATA0;
++      assert(location < ARRAY_SIZE(fs->output_map));
++      const unsigned attachment = fs->output_map[location];
++
++      if (attachment == PCO_FS_OUTPUT_UNUSED)
++         exec_node_remove(&var->node);
++      else
++         var->data.location = FRAG_RESULT_DATA0 + attachment;
++   }
++
++   if (progress)
++      nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
++
++   return progress;
++}
++
+ static bool lower_alpha_to_one(nir_builder *b,
+                                nir_intrinsic_instr *intr,
+                                UNUSED void *cb_data)
+diff --git a/src/imagination/pco/pco_nir_vk.c b/src/imagination/pco/pco_nir_vk.c
+index c875d8501ed..feef41e3653 100644
+--- a/src/imagination/pco/pco_nir_vk.c
++++ b/src/imagination/pco/pco_nir_vk.c
+@@ -230,9 +230,12 @@ lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr, pco_data *data)
+ 
+    if (ia) {
+       unsigned ia_idx = var->data.index;
+-      bool onchip = data->fs.ia_formats[ia_idx] != PIPE_FORMAT_NONE;
++      /* Depth and stencil input attachments can have no index. */
++      bool onchip = ia_idx < ARRAY_SIZE(data->fs.ia_formats) &&
++                    data->fs.ia_formats[ia_idx] != PIPE_FORMAT_NONE;
+ 
+-      bool is_stencil = data->fs.ia_has_stencil & BITFIELD_BIT(ia_idx);
++      bool is_stencil = onchip &&
++                        (data->fs.ia_has_stencil & BITFIELD_BIT(ia_idx));
+       is_stencil &= glsl_get_sampler_result_type(glsl_without_array_or_matrix(
+                        var->type)) != GLSL_TYPE_FLOAT;
+       onchip &= !is_stencil;
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 651f6cd0bca..a1c340909e5 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -10418,8 +10418,15 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
+       case PVR_PIPELINE_STAGE_FRAG_BIT:
+          is_barrier_needed = false;
+ 
+-         if (!render_pass)
++         /* With dynamic rendering, a barrier inside of the render is for
++          * reading the attachments locally.
++          */
++         if (!render_pass &&
++             (!current_sub_cmd ||
++              current_sub_cmd->type != PVR_SUB_CMD_TYPE_GRAPHICS ||
++              !current_sub_cmd->is_dynamic_render)) {
+             break;
++         }
+ 
+          assert(current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 572b1d4af29..203ae6f622b 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -433,11 +433,13 @@ pvr_preprocess_shader_data(pco_data *data,
+                            struct usc_mrt_setup *mrt_setup,
+                            struct pvr_device *const device);
+ 
+-static void pvr_postprocess_shader_data(pco_data *data,
+-                                        nir_shader *nir,
+-                                        const void *pCreateInfo,
+-                                        struct vk_pipeline_layout *layout,
+-                                        struct usc_mrt_setup *setup);
++static void
++pvr_postprocess_shader_data(pco_data *data,
++                            nir_shader *nir,
++                            const void *pCreateInfo,
++                            struct vk_pipeline_layout *layout,
++                            const struct vk_graphics_pipeline_state *state,
++                            struct usc_mrt_setup *setup);
+ 
+ struct lower_ycbcr_state {
+    uint32_t set_layout_count;
+@@ -536,7 +538,12 @@ static VkResult pvr_compute_pipeline_compile(
+             &ycbcr_state);
+    pco_lower_nir(pco_ctx, nir, &shader_data);
+    pco_postprocess_nir(pco_ctx, nir, &shader_data);
+-   pvr_postprocess_shader_data(&shader_data, nir, pCreateInfo, layout, NULL);
++   pvr_postprocess_shader_data(&shader_data,
++                               nir,
++                               pCreateInfo,
++                               layout,
++                               NULL,
++                               NULL);
+ 
+    cs = pco_trans_nir(pco_ctx, nir, &shader_data, shader_mem_ctx);
+    if (!cs) {
+@@ -1522,9 +1529,11 @@ pvr_init_fs_outputs(pco_data *data,
+    }
+ }
+ 
+-static void pvr_init_fs_outputs_mrt(pco_data *data,
+-                                    const struct vk_render_pass_state *rp,
+-                                    const struct usc_mrt_setup *setup)
++static void
++pvr_init_fs_outputs_mrt(pco_data *data,
++                        const struct vk_render_pass_state *rp,
++                        const struct vk_color_attachment_location_state *cal,
++                        const struct usc_mrt_setup *setup)
+ {
+    unsigned u;
+    pco_fs_data *fs = &data->fs;
+@@ -1532,6 +1541,19 @@ static void pvr_init_fs_outputs_mrt(pco_data *data,
+    if (!vk_render_pass_state_has_attachment_info(rp))
+       goto early_exit;
+ 
++   if (cal) {
++      memset(fs->output_map, PCO_FS_OUTPUT_UNUSED, sizeof(fs->output_map));
++
++      for (u = 0; u < rp->color_attachment_count; u++) {
++         const unsigned location = cal->color_map[u];
++
++         if (location < ARRAY_SIZE(fs->output_map))
++            fs->output_map[location] = u;
++
++         fs->remap_outputs |= location != u;
++      }
++   }
++
+    for (u = 0; u < PVR_MAX_COLOR_ATTACHMENTS; u++) {
+       if (!(rp->attachments & MESA_VK_RP_ATTACHMENT_COLOR_BIT(u)))
+          continue;
+@@ -1699,10 +1721,19 @@ static void pvr_init_fs_input_attachments(
+    }
+ }
+ 
+-static void
+-pvr_init_fs_input_attachments_mrt(pco_data *data,
+-                                  const struct vk_render_pass_state *rp,
+-                                  const struct usc_mrt_setup *setup)
++/* Returns the InputAttachmentIndex that reads a color attachment. */
++static unsigned pvr_get_input_attachment_index(
++   const struct vk_input_attachment_location_state *ial,
++   unsigned color_attachment)
++{
++   return ial ? ial->color_map[color_attachment] : color_attachment;
++}
++
++static void pvr_init_fs_input_attachments_mrt(
++   pco_data *data,
++   const struct vk_render_pass_state *rp,
++   const struct vk_input_attachment_location_state *ial,
++   const struct usc_mrt_setup *setup)
+ {
+    pco_fs_data *fs = &data->fs;
+    for (unsigned u = 0; u < rp->color_attachment_count; u++) {
+@@ -1712,10 +1743,14 @@ pvr_init_fs_input_attachments_mrt(pco_data *data,
+       if (vk_format == VK_FORMAT_UNDEFINED)
+          continue;
+ 
+-      fs->ia_formats[u] = vk_format_to_pipe_format(vk_format);
+-      assert(fs->ia_formats[u] != PIPE_FORMAT_NONE);
++      const unsigned ia = pvr_get_input_attachment_index(ial, u);
++      if (ia >= ARRAY_SIZE(fs->ia_formats))
++         continue;
++
++      fs->ia_formats[ia] = vk_format_to_pipe_format(vk_format);
++      assert(fs->ia_formats[ia] != PIPE_FORMAT_NONE);
+       if (has_stencil)
+-         fs->ia_has_stencil |= BITFIELD_BIT(u);
++         fs->ia_has_stencil |= BITFIELD_BIT(ia);
+ 
+       const struct usc_mrt_resource *mrt_resource = &setup->mrt_resources[u];
+       bool tile_buffer = mrt_resource->type != USC_MRT_RESOURCE_TYPE_OUTPUT_REG;
+@@ -1723,7 +1758,7 @@ pvr_init_fs_input_attachments_mrt(pco_data *data,
+       if (tile_buffer) {
+          fs->num_tile_buffers =
+             MAX2(fs->num_tile_buffers, mrt_resource->mem.tile_buffer + 1);
+-         fs->ia_tile_buffers |= BITFIELD_BIT(u);
++         fs->ia_tile_buffers |= BITFIELD_BIT(ia);
+       }
+    }
+ }
+@@ -1809,17 +1844,23 @@ static void pvr_setup_fs_input_attachments(
+    }
+ }
+ 
+-static void pvr_setup_fs_input_attachments_mrt(pco_data *data,
+-                                               nir_shader *nir,
+-                                               struct usc_mrt_setup *setup)
++static void pvr_setup_fs_input_attachments_mrt(
++   pco_data *data,
++   nir_shader *nir,
++   const struct vk_input_attachment_location_state *ial,
++   struct usc_mrt_setup *setup)
+ {
+    pco_fs_data *fs = &data->fs;
+    for (unsigned u = 0; u < setup->num_render_targets; ++u) {
+       const struct usc_mrt_resource *mrt_resource = &setup->mrt_resources[u];
+ 
+-      bool tile_buffer = fs->ia_tile_buffers & BITFIELD_BIT(u);
++      const unsigned ia = pvr_get_input_attachment_index(ial, u);
++      if (ia >= ARRAY_SIZE(fs->ias_onchip))
++         continue;
+ 
+-      fs->ias_onchip[u] = (pco_range){
++      bool tile_buffer = fs->ia_tile_buffers & BITFIELD_BIT(ia);
++
++      fs->ias_onchip[ia] = (pco_range){
+          .start = tile_buffer ? mrt_resource->mem.tile_buffer
+                               : mrt_resource->reg.output_reg,
+          .count =
+@@ -1827,7 +1868,7 @@ static void pvr_setup_fs_input_attachments_mrt(pco_data *data,
+       };
+ 
+       if (tile_buffer)
+-         fs->ias_onchip[u].offset = mrt_resource->mem.offset_dw;
++         fs->ias_onchip[ia].offset = mrt_resource->mem.offset_dw;
+    }
+ }
+ 
+@@ -2196,8 +2237,11 @@ pvr_preprocess_shader_data(pco_data *data,
+          }
+ 
+       } else {
+-         pvr_init_fs_outputs_mrt(data, state->rp, mrt_setup);
+-         pvr_init_fs_input_attachments_mrt(data, state->rp, mrt_setup);
++         pvr_init_fs_outputs_mrt(data, state->rp, state->cal, mrt_setup);
++         pvr_init_fs_input_attachments_mrt(data,
++                                           state->rp,
++                                           state->ial,
++                                           mrt_setup);
+ 
+          d_format = state->rp->depth_attachment_format;
+       }
+@@ -2241,11 +2285,13 @@ pvr_preprocess_shader_data(pco_data *data,
+    /* TODO: common things, like large constants being put into shareds. */
+ }
+ 
+-static void pvr_postprocess_shader_data(pco_data *data,
+-                                        nir_shader *nir,
+-                                        const void *pCreateInfo,
+-                                        struct vk_pipeline_layout *layout,
+-                                        struct usc_mrt_setup *mrt_setup)
++static void
++pvr_postprocess_shader_data(pco_data *data,
++                            nir_shader *nir,
++                            const void *pCreateInfo,
++                            struct vk_pipeline_layout *layout,
++                            const struct vk_graphics_pipeline_state *state,
++                            struct usc_mrt_setup *mrt_setup)
+ {
+    const VkGraphicsPipelineCreateInfo *pGraphicsCreateInfo = pCreateInfo;
+ 
+@@ -2279,7 +2325,7 @@ static void pvr_postprocess_shader_data(pco_data *data,
+          pvr_setup_fs_input_attachments(data, nir, subpass, hw_subpass);
+       } else {
+          pvr_setup_fs_outputs_mrt(data, nir, mrt_setup);
+-         pvr_setup_fs_input_attachments_mrt(data, nir, mrt_setup);
++         pvr_setup_fs_input_attachments_mrt(data, nir, state->ial, mrt_setup);
+       }
+ 
+       pvr_setup_fs_blend(data);
+@@ -2810,6 +2856,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                                   nir_shaders[stage],
+                                   pCreateInfo,
+                                   layout,
++                                  state,
+                                   &mrt_setup);
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index effac441036..3313fc57e7f 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1010,6 +1010,10 @@ static bool pvr_physical_device_get_properties(
+       .nonStrictSinglePixelWideLinesUseParallelogram = false,
+       .nonStrictWideLinesUseParallelogram = true,
+ 
++      /* Vulkan 1.4 / VK_KHR_dynamic_rendering_local_read */
++      .dynamicRenderingLocalReadDepthStencilAttachments = false,
++      .dynamicRenderingLocalReadMultisampledAttachments = false,
++
+       /* Vulkan 1.4 / VK_KHR_maintenance6 */
+       .blockTexelViewCompatibleMultipleLayers = false,
+       .maxCombinedImageSamplerDescriptorCount = 1,
+-- 
+2.47.3
+

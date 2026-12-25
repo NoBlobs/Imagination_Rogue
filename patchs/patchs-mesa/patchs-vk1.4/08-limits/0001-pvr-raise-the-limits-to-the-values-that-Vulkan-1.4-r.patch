@@ -1,0 +1,167 @@
+From 6f72676709aacb9e1c9c84310b401997df18351f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:20:51 -0300
+Subject: [PATCH] pvr: raise the limits to the values that Vulkan 1.4 requires
+
+- maxPushConstantsSize: 256
+- maxBoundDescriptorSets: 7
+- maxUniformBufferRange: 65536
+- maxPerStageDescriptorUniformBuffers: 15
+- maxComputeWorkGroupInvocations and maxComputeWorkGroupSize: 256
+- maxFragmentCombinedOutputResources: 16
+- maxDescriptorSet*: the values for three shader stages
+
+maxPerStageResources only has to be the sum of the limits of each type of
+descriptor and maxColorAttachments, which is less than 200.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_limits.h          | 19 +++++++-
+ src/imagination/vulkan/pvr_physical_device.c | 46 +++++++++++---------
+ 2 files changed, 42 insertions(+), 23 deletions(-)
+
+diff --git a/src/imagination/common/pvr_limits.h b/src/imagination/common/pvr_limits.h
+index ee13eae83b0..e77e0dc999d 100644
+--- a/src/imagination/common/pvr_limits.h
++++ b/src/imagination/common/pvr_limits.h
+@@ -39,7 +39,7 @@
+ #define PVR_MAX_NEG_OFFSCREEN_OFFSET 4096U
+ #define PVR_MAX_MULTIVIEW 6U
+ 
+-#define PVR_MAX_PUSH_CONSTANTS_SIZE 128U
++#define PVR_MAX_PUSH_CONSTANTS_SIZE 256U
+ 
+ #define PVR_LINE_WIDTH_MIN (1.0f / 16.0f)
+ #define PVR_LINE_WIDTH_MAX 16.0f
+@@ -54,12 +54,27 @@
+ 
+ #define PVR_MAX_ARRAY_LAYERS (ROGUE_TEXSTATE_IMAGE_WORD1_DEPTH_MAX_SIZE + 1U)
+ 
+-#define PVR_MAX_DESCRIPTOR_SETS 4U
++#define PVR_MAX_DESCRIPTOR_SETS 7U
+ #define PVR_MAX_DESCRIPTOR_SET_UNIFORM_DYNAMIC_BUFFERS 8U
+ #define PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS 8U
+ 
+ #define PVR_MAX_DESCRIPTORS_PER_SET 1024U
+ 
++/* The descriptors of a stage are loaded in the shared registers, so these can't
++ * be much larger.
++ */
++#define PVR_MAX_PER_STAGE_UNIFORM_BUFFERS 15U
++#define PVR_MAX_PER_STAGE_STORAGE_BUFFERS 16U
++#define PVR_MAX_PER_STAGE_SAMPLED_IMAGES 16U
++#define PVR_MAX_PER_STAGE_STORAGE_IMAGES 4U
++#define PVR_MAX_PER_STAGE_INPUT_ATTACHMENTS 4U
++#define PVR_MAX_PER_STAGE_RESOURCES                                         \
++   (PVR_MAX_PER_STAGE_UNIFORM_BUFFERS + PVR_MAX_PER_STAGE_STORAGE_BUFFERS + \
++    PVR_MAX_PER_STAGE_SAMPLED_IMAGES + PVR_MAX_PER_STAGE_STORAGE_IMAGES +   \
++    PVR_MAX_PER_STAGE_INPUT_ATTACHMENTS + PVR_MAX_COLOR_ATTACHMENTS)
++
++#define PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS 256U
++
+ #define PVR_MAX_PUSH_DESCRIPTORS 32U
+ 
+ /* size in bytes of the largest descriptor */
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 14cfb4dd769..54e407fb0dc 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -666,14 +666,16 @@ static bool pvr_physical_device_get_properties(
+     */
+ 
+    /* Default value based on the minimum value found in all existing cores. */
+-   const uint32_t usc_slots = PVR_GET_FEATURE_VALUE(dev_info, usc_slots, 14);
++   ASSERTED const uint32_t usc_slots =
++      PVR_GET_FEATURE_VALUE(dev_info, usc_slots, 14);
+ 
+    /* Default value based on the minimum value found in all existing cores. */
+-   const uint32_t max_instances_per_pds_task =
++   ASSERTED const uint32_t max_instances_per_pds_task =
+       PVR_GET_FEATURE_VALUE(dev_info, max_instances_per_pds_task, 32U);
+ 
+-   UNUSED const uint32_t max_compute_work_group_invocations =
+-      (usc_slots * max_instances_per_pds_task >= 512U) ? 512U : 384U;
++   /* All the invocations of a workgroup have to fit at the same time. */
++   assert(usc_slots * max_instances_per_pds_task >=
++          PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS);
+ 
+    assert(pdevice->memory.memoryHeapCount == 1);
+    const VkDeviceSize max_memory_alloc_size =
+@@ -698,28 +700,29 @@ static bool pvr_physical_device_get_properties(
+       .maxImageDimensionCube = max_render_size,
+       .maxImageArrayLayers = rogue_get_render_size_max_z(dev_info),
+       .maxTexelBufferElements = 64U * 1024U,
+-      .maxUniformBufferRange = 16U * 1024U,
++      .maxUniformBufferRange = 64U * 1024U,
+       .maxStorageBufferRange = 128U * 1024U * 1024U,
+-      .maxPushConstantsSize = 128U,
++      .maxPushConstantsSize = PVR_MAX_PUSH_CONSTANTS_SIZE,
+       .maxMemoryAllocationCount = 4096U,
+       .maxSamplerAllocationCount = 4000U,
+       .bufferImageGranularity = 1U,
+       .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
+-      .maxBoundDescriptorSets = 4U,
++      .maxBoundDescriptorSets = PVR_MAX_DESCRIPTOR_SETS,
+       .maxPerStageDescriptorSamplers = 16,
+-      .maxPerStageDescriptorUniformBuffers = 13,
+-      .maxPerStageDescriptorStorageBuffers = 16,
+-      .maxPerStageDescriptorSampledImages = 16,
+-      .maxPerStageDescriptorStorageImages = 4,
+-      .maxPerStageDescriptorInputAttachments = 4,
+-      .maxPerStageResources = 57,
++      .maxPerStageDescriptorUniformBuffers = PVR_MAX_PER_STAGE_UNIFORM_BUFFERS,
++      .maxPerStageDescriptorStorageBuffers = PVR_MAX_PER_STAGE_STORAGE_BUFFERS,
++      .maxPerStageDescriptorSampledImages = PVR_MAX_PER_STAGE_SAMPLED_IMAGES,
++      .maxPerStageDescriptorStorageImages = PVR_MAX_PER_STAGE_STORAGE_IMAGES,
++      .maxPerStageDescriptorInputAttachments =
++         PVR_MAX_PER_STAGE_INPUT_ATTACHMENTS,
++      .maxPerStageResources = PVR_MAX_PER_STAGE_RESOURCES,
+       .maxDescriptorSetSamplers = 3U * 16U,
+-      .maxDescriptorSetUniformBuffers = 3U * 12U,
++      .maxDescriptorSetUniformBuffers = 3U * 15U,
+       .maxDescriptorSetUniformBuffersDynamic = 8U,
+-      .maxDescriptorSetStorageBuffers = 3U * 4U,
++      .maxDescriptorSetStorageBuffers = 3U * 16U,
+       .maxDescriptorSetStorageBuffersDynamic = 4U,
+       .maxDescriptorSetSampledImages = 3U * 16U,
+-      .maxDescriptorSetStorageImages = 3U * 4U,
++      .maxDescriptorSetStorageImages = 3U * 24U,
+       .maxDescriptorSetInputAttachments = 4U,
+ 
+       /* Vertex Shader Limits */
+@@ -752,7 +755,7 @@ static bool pvr_physical_device_get_properties(
+       .maxFragmentInputComponents = 64U,
+       .maxFragmentOutputAttachments = 4U,
+       .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
+-      .maxFragmentCombinedOutputResources = 4U,
++      .maxFragmentCombinedOutputResources = 16U,
+ 
+       /* Compute Shader Limits */
+       .maxComputeSharedMemorySize = 16U * 1024U,
+@@ -761,10 +764,10 @@ static bool pvr_physical_device_get_properties(
+          [1] = (64U * 1024U) - 1,
+          [2] = (64U * 1024U) - 1,
+       },
+-      .maxComputeWorkGroupInvocations = 128U,
++      .maxComputeWorkGroupInvocations = PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,
+       .maxComputeWorkGroupSize = {
+-        [0] = 128U,
+-        [1] = 128U,
++        [0] = PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,
++        [1] = PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,
+         [2] = 64U,
+       },
+ 
+@@ -983,7 +986,8 @@ static bool pvr_physical_device_get_properties(
+       /* Vulkan 1.3 / VK_EXT_subgroup_size_control */
+       .minSubgroupSize = ROGUE_MAX_INSTANCES_PER_TASK,
+       .maxSubgroupSize = ROGUE_MAX_INSTANCES_PER_TASK,
+-      .maxComputeWorkgroupSubgroups = 128U / ROGUE_MAX_INSTANCES_PER_TASK,
++      .maxComputeWorkgroupSubgroups =
++         PVR_MAX_COMPUTE_WORK_GROUP_INVOCATIONS / ROGUE_MAX_INSTANCES_PER_TASK,
+       .requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT,
+ 
+       /* Vulkan 1.2 / VK_KHR_timeline_semaphore */
+-- 
+2.47.3
+

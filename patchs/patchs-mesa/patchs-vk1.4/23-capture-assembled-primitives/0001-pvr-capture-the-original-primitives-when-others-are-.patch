@@ -1,0 +1,640 @@
+From 7c182591d9b02ae086c429fb54ee6abec3af5c4e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:42:10 -0300
+Subject: [PATCH] pvr: capture the original primitives when others are
+ assembled
+
+The transform feedback needs the primitives of the application, so the pipelines
+with it still drew the lines and polygons in the ways that the hardware has.
+
+Create a second pipeline for them, with the original vertex shader and without
+rasterization, and draw twice while the transform feedback is active: one draw
+only captures and the other one only rasterizes.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 196 ++++++++++++-------
+ src/imagination/vulkan/pvr_arch_pipeline.c   | 145 ++++++++++++--
+ src/imagination/vulkan/pvr_arch_xfb.c        |  35 ++--
+ src/imagination/vulkan/pvr_pipeline.h        |   5 +
+ 4 files changed, 280 insertions(+), 101 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index f8606dce6cc..b471369d73b 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -8237,6 +8237,16 @@ void PVR_PER_ARCH(set_xfb_main_program_ppp_state)(
+    pvr_setup_stream_out(cmd_buffer, temp_size, pds_program);
+ }
+ 
++/* Draws without capturing until the state of the main program is set again. */
++static void pvr_disable_stream_out(struct pvr_cmd_buffer *const cmd_buffer)
++{
++   struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++
++   memset(&state->ppp_state.stream_out, 0, sizeof(state->ppp_state.stream_out));
++   state->emit_header.pres_stream_out_program = false;
++   state->emit_header.pres_stream_out_size = true;
++}
++
+ static VkResult
+ setup_pds_fragment_program(struct pvr_cmd_buffer *const cmd_buffer,
+                            struct pvr_pds_upload *pds_fragment_program)
+@@ -9963,6 +9973,90 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+    pvr_csb_clear_relocation_mark(csb);
+ }
+ 
++struct pvr_draw_params {
++   uint32_t index_offset;
++   uint32_t first_index;
++   uint32_t index_count;
++   uint32_t instance_count;
++
++   /* Indirect draws. */
++   struct pvr_buffer *buffer;
++   VkDeviceSize offset;
++   uint32_t count;
++   uint32_t stride;
++   pvr_dev_addr_t count_addr;
++};
++
++static VkResult pvr_emit_draw(struct pvr_cmd_buffer *const cmd_buffer,
++                              const struct pvr_draw_params *const params)
++{
++   VkResult result;
++
++   result = pvr_validate_draw_state(cmd_buffer);
++   if (result != VK_SUCCESS)
++      return result;
++
++   /* Write the VDM control stream for the primitive. */
++   pvr_emit_vdm_index_list(cmd_buffer,
++                           &cmd_buffer->state.current_sub_cmd->gfx,
++                           params->index_offset,
++                           params->first_index,
++                           params->index_count,
++                           params->instance_count,
++                           params->buffer,
++                           params->offset,
++                           params->count,
++                           params->stride,
++                           params->count_addr);
++
++   return VK_SUCCESS;
++}
++
++static void pvr_switch_pipeline(struct pvr_cmd_buffer *const cmd_buffer,
++                                const struct pvr_graphics_pipeline *pipeline,
++                                bool rasterizer_discard)
++{
++   struct vk_dynamic_graphics_state *const dynamic_state =
++      &cmd_buffer->vk.dynamic_graphics_state;
++
++   cmd_buffer->state.gfx_pipeline = pipeline;
++   cmd_buffer->state.dirty.gfx_pipeline_binding = true;
++
++   dynamic_state->rs.rasterizer_discard_enable = rasterizer_discard;
++   vk_dynamic_graphics_state_dirty_all(dynamic_state);
++}
++
++static void pvr_draw(struct pvr_cmd_buffer *const cmd_buffer,
++                     const struct pvr_draw_params *const params)
++{
++   struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   const struct pvr_graphics_pipeline *const pipeline = state->gfx_pipeline;
++   VkResult result;
++
++   if (!state->xfb_state.is_active || !pipeline->capture_pipeline) {
++      pvr_emit_draw(cmd_buffer, params);
++      return;
++   }
++
++   const bool rasterizer_discard =
++      cmd_buffer->vk.dynamic_graphics_state.rs.rasterizer_discard_enable;
++
++   /* The vertex shader of this pipeline doesn't draw the primitives of the
++    * application, so another draw captures them.
++    */
++   pvr_switch_pipeline(cmd_buffer, pipeline->capture_pipeline, true);
++   result = pvr_emit_draw(cmd_buffer, params);
++   pvr_switch_pipeline(cmd_buffer, pipeline, rasterizer_discard);
++
++   if (result != VK_SUCCESS || rasterizer_discard)
++      return;
++
++   state->xfb_state.is_active = false;
++   pvr_disable_stream_out(cmd_buffer);
++   pvr_emit_draw(cmd_buffer, params);
++   state->xfb_state.is_active = true;
++}
++
+ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+                            uint32_t vertexCount,
+                            uint32_t instanceCount,
+@@ -9976,33 +10070,20 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+    };
+ 
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+-   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+-   VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+ 
+    PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW);
+ 
+-   pvr_update_draw_state(state, &draw_state);
++   pvr_update_draw_state(&cmd_buffer->state, &draw_state);
+ 
+-   result = pvr_validate_draw_state(cmd_buffer);
+-   if (result != VK_SUCCESS)
+-      goto end_cmd_draw;
++   pvr_draw(cmd_buffer,
++            &(struct pvr_draw_params){
++               .index_offset = firstVertex,
++               .index_count = vertexCount,
++               .instance_count = instanceCount,
++            });
+ 
+-   /* Write the VDM control stream for the primitive. */
+-   pvr_emit_vdm_index_list(cmd_buffer,
+-                           &state->current_sub_cmd->gfx,
+-                           firstVertex,
+-                           0U,
+-                           vertexCount,
+-                           instanceCount,
+-                           NULL,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           PVR_DEV_ADDR_INVALID);
+-
+-end_cmd_draw:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
+@@ -10022,33 +10103,21 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+    };
+ 
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+-   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+-   VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+ 
+    PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED);
+ 
+-   pvr_update_draw_state(state, &draw_state);
++   pvr_update_draw_state(&cmd_buffer->state, &draw_state);
+ 
+-   result = pvr_validate_draw_state(cmd_buffer);
+-   if (result != VK_SUCCESS)
+-      goto end_cmd_draw_indexed;
++   pvr_draw(cmd_buffer,
++            &(struct pvr_draw_params){
++               .index_offset = vertexOffset,
++               .first_index = firstIndex,
++               .index_count = indexCount,
++               .instance_count = instanceCount,
++            });
+ 
+-   /* Write the VDM control stream for the primitive. */
+-   pvr_emit_vdm_index_list(cmd_buffer,
+-                           &state->current_sub_cmd->gfx,
+-                           vertexOffset,
+-                           firstIndex,
+-                           indexCount,
+-                           instanceCount,
+-                           NULL,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           PVR_DEV_ADDR_INVALID);
+-
+-end_cmd_draw_indexed:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
+@@ -10066,25 +10135,17 @@ static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
+       .indirect_addr = PVR_DEV_ADDR_OFFSET(buffer->dev_addr, offset),
+       .indirect_stride = stride,
+    };
+-   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+-
+-   pvr_update_draw_state(state, &draw_state);
+ 
+-   if (pvr_validate_draw_state(cmd_buffer) != VK_SUCCESS)
+-      return;
++   pvr_update_draw_state(&cmd_buffer->state, &draw_state);
+ 
+-   /* Write the VDM control stream for the primitive. */
+-   pvr_emit_vdm_index_list(cmd_buffer,
+-                           &state->current_sub_cmd->gfx,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           buffer,
+-                           offset,
+-                           draw_count,
+-                           stride,
+-                           count_addr);
++   pvr_draw(cmd_buffer,
++            &(struct pvr_draw_params){
++               .buffer = buffer,
++               .offset = offset,
++               .count = draw_count,
++               .stride = stride,
++               .count_addr = count_addr,
++            });
+ }
+ 
+ void PVR_PER_ARCH(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+@@ -10390,22 +10451,11 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+    if (result != VK_SUCCESS)
+       return;
+ 
+-   result = pvr_validate_draw_state(cmd_buffer);
+-   if (result != VK_SUCCESS)
+-      return;
+-
+-   /* Write the VDM control stream for the primitive. */
+-   pvr_emit_vdm_index_list(cmd_buffer,
+-                           &state->current_sub_cmd->gfx,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           &arg_buffer,
+-                           0U,
+-                           1U,
+-                           0U,
+-                           PVR_DEV_ADDR_INVALID);
++   pvr_draw(cmd_buffer,
++            &(struct pvr_draw_params){
++               .buffer = &arg_buffer,
++               .count = 1,
++            });
+ }
+ 
+ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index f60a96262a8..bf7e50b9408 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -806,6 +806,12 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
+                               const VkAllocationCallbacks *const allocator,
+                               struct pvr_graphics_pipeline *const gfx_pipeline)
+ {
++   if (gfx_pipeline->capture_pipeline) {
++      pvr_graphics_pipeline_destroy(device,
++                                    allocator,
++                                    gfx_pipeline->capture_pipeline);
++   }
++
+    const uint32_t num_vertex_attrib_programs =
+       ARRAY_SIZE(gfx_pipeline->shader_state.vertex.pds_attrib_programs);
+ 
+@@ -2739,8 +2745,7 @@ static bool pvr_build_fs_passthrough(bool no_fragment_shader,
+  */
+ static pco_prim_data
+ pvr_get_prim_data(const struct pvr_device *device,
+-                  const struct vk_graphics_pipeline_state *state,
+-                  const nir_shader *vs)
++                  const struct vk_graphics_pipeline_state *state)
+ {
+    const struct vk_rasterization_state *rs = state->rs;
+    const VkLineRasterizationModeKHR mode = rs->line.mode;
+@@ -2755,8 +2760,7 @@ pvr_get_prim_data(const struct pvr_device *device,
+          device->pdevice->vk.properties.lineSubPixelPrecisionBits,
+    };
+ 
+-   /* The transform feedback needs the original primitives. */
+-   if (rs->rasterizer_discard_enable || vs->xfb_info)
++   if (rs->rasterizer_discard_enable)
+       return (pco_prim_data){ 0 };
+ 
+    switch (state->ia->primitive_topology) {
+@@ -2785,6 +2789,18 @@ pvr_get_prim_data(const struct pvr_device *device,
+    return prim.enabled ? prim : (pco_prim_data){ 0 };
+ }
+ 
++static void pvr_remove_xfb(nir_shader *vs)
++{
++   nir_foreach_shader_out_variable (var, vs) {
++      var->data.explicit_xfb_buffer = false;
++      var->data.explicit_xfb_stride = false;
++   }
++
++   ralloc_free(vs->xfb_info);
++   vs->xfb_info = NULL;
++   vs->info.has_transform_feedback_varyings = false;
++}
++
+ /* Compiles and uploads shaders and PDS programs. */
+ static VkResult
+ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2792,7 +2808,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                               const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                               const VkAllocationCallbacks *const allocator,
+                               struct pvr_graphics_pipeline *const gfx_pipeline,
+-                              const struct vk_graphics_pipeline_state *state)
++                              const struct vk_graphics_pipeline_state *state,
++                              bool *const needs_capture_out)
+ {
+    struct vk_pipeline_layout *layout = gfx_pipeline->base.layout;
+    const uint32_t cache_line_size =
+@@ -2895,7 +2912,13 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+    }
+ 
+    shader_data[MESA_SHADER_VERTEX].common.prim =
+-      pvr_get_prim_data(device, state, nir_shaders[MESA_SHADER_VERTEX]);
++      pvr_get_prim_data(device, state);
++
++   /* The transform feedback needs the original primitives. */
++   *needs_capture_out = shader_data[MESA_SHADER_VERTEX].common.prim.enabled &&
++                        nir_shaders[MESA_SHADER_VERTEX]->xfb_info;
++   if (*needs_capture_out)
++      pvr_remove_xfb(nir_shaders[MESA_SHADER_VERTEX]);
+ 
+    for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+       if (!nir_shaders[stage])
+@@ -3240,7 +3263,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+                            struct vk_pipeline_cache *cache,
+                            const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                            const VkAllocationCallbacks *allocator,
+-                           struct pvr_graphics_pipeline *gfx_pipeline)
++                           struct pvr_graphics_pipeline *gfx_pipeline,
++                           bool *const needs_capture_out)
+ {
+    struct vk_dynamic_graphics_state *const dynamic_state =
+       &gfx_pipeline->dynamic_state;
+@@ -3318,7 +3342,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+                                           pCreateInfo,
+                                           allocator,
+                                           gfx_pipeline,
+-                                          &state);
++                                          &state,
++                                          needs_capture_out);
+    if (result != VK_SUCCESS)
+       goto err_pipeline_finish;
+ 
+@@ -3336,9 +3361,87 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+                              struct vk_pipeline_cache *cache,
+                              const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                              const VkAllocationCallbacks *allocator,
+-                             VkPipeline *const pipeline_out)
++                             struct pvr_graphics_pipeline **const pipeline_out);
++
++/* Creates the pipeline that captures the vertices for the transform feedback of
++ * another one, without rasterizing them.
++ */
++static VkResult pvr_graphics_pipeline_create_capture(
++   struct pvr_device *device,
++   struct vk_pipeline_cache *cache,
++   const VkGraphicsPipelineCreateInfo *pCreateInfo,
++   const VkAllocationCallbacks *allocator,
++   struct pvr_graphics_pipeline **const pipeline_out)
++{
++   VkPipelineRasterizationStateCreateInfo rs_info =
++      *pCreateInfo->pRasterizationState;
++   VkGraphicsPipelineCreateInfo info = *pCreateInfo;
++   VkPipelineDynamicStateCreateInfo dynamic_info;
++   VkPipelineShaderStageCreateInfo stage;
++   VkDynamicState *dynamic_states = NULL;
++   VkResult result;
++
++   for (uint32_t i = 0; i < pCreateInfo->stageCount; i++) {
++      if (pCreateInfo->pStages[i].stage == VK_SHADER_STAGE_VERTEX_BIT)
++         stage = pCreateInfo->pStages[i];
++   }
++
++   info.stageCount = 1;
++   info.pStages = &stage;
++
++   /* Only the stream has a meaning without the rasterization, and it's zero. */
++   rs_info.pNext = NULL;
++   rs_info.rasterizerDiscardEnable = VK_TRUE;
++   rs_info.polygonMode = VK_POLYGON_MODE_FILL;
++   info.pRasterizationState = &rs_info;
++
++   if (pCreateInfo->pDynamicState &&
++       pCreateInfo->pDynamicState->dynamicStateCount > 0) {
++      dynamic_info = *pCreateInfo->pDynamicState;
++      dynamic_states =
++         vk_alloc2(&device->vk.alloc,
++                   allocator,
++                   dynamic_info.dynamicStateCount * sizeof(*dynamic_states),
++                   8,
++                   VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
++      if (!dynamic_states)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      dynamic_info.dynamicStateCount = 0;
++      dynamic_info.pDynamicStates = dynamic_states;
++
++      for (uint32_t i = 0; i < pCreateInfo->pDynamicState->dynamicStateCount;
++           i++) {
++         const VkDynamicState state =
++            pCreateInfo->pDynamicState->pDynamicStates[i];
++
++         if (state != VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE)
++            dynamic_states[dynamic_info.dynamicStateCount++] = state;
++      }
++
++      info.pDynamicState = &dynamic_info;
++   }
++
++   result = pvr_graphics_pipeline_create(device,
++                                         cache,
++                                         &info,
++                                         allocator,
++                                         pipeline_out);
++
++   vk_free2(&device->vk.alloc, allocator, dynamic_states);
++
++   return result;
++}
++
++static VkResult
++pvr_graphics_pipeline_create(struct pvr_device *device,
++                             struct vk_pipeline_cache *cache,
++                             const VkGraphicsPipelineCreateInfo *pCreateInfo,
++                             const VkAllocationCallbacks *allocator,
++                             struct pvr_graphics_pipeline **const pipeline_out)
+ {
+    struct pvr_graphics_pipeline *gfx_pipeline;
++   bool needs_capture = false;
+    VkResult result;
+ 
+    gfx_pipeline = vk_zalloc2(&device->vk.alloc,
+@@ -3354,13 +3457,27 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+                                        cache,
+                                        pCreateInfo,
+                                        allocator,
+-                                       gfx_pipeline);
++                                       gfx_pipeline,
++                                       &needs_capture);
+    if (result != VK_SUCCESS) {
+       vk_free2(&device->vk.alloc, allocator, gfx_pipeline);
+       return result;
+    }
+ 
+-   *pipeline_out = pvr_pipeline_to_handle(&gfx_pipeline->base);
++   if (needs_capture) {
++      result =
++         pvr_graphics_pipeline_create_capture(device,
++                                              cache,
++                                              pCreateInfo,
++                                              allocator,
++                                              &gfx_pipeline->capture_pipeline);
++      if (result != VK_SUCCESS) {
++         pvr_graphics_pipeline_destroy(device, allocator, gfx_pipeline);
++         return result;
++      }
++   }
++
++   *pipeline_out = gfx_pipeline;
+ 
+    return VK_SUCCESS;
+ }
+@@ -3386,11 +3503,15 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
+       if (pvr_pipeline_compile_forbidden(flags)) {
+          local_result = VK_PIPELINE_COMPILE_REQUIRED;
+       } else {
++         struct pvr_graphics_pipeline *gfx_pipeline;
++
+          local_result = pvr_graphics_pipeline_create(device,
+                                                      cache,
+                                                      &pCreateInfos[i],
+                                                      pAllocator,
+-                                                     &pPipelines[i]);
++                                                     &gfx_pipeline);
++         if (local_result == VK_SUCCESS)
++            pPipelines[i] = pvr_pipeline_to_handle(&gfx_pipeline->base);
+       }
+ 
+       pvr_pipeline_write_feedback(pCreateInfos[i].pNext,
+diff --git a/src/imagination/vulkan/pvr_arch_xfb.c b/src/imagination/vulkan/pvr_arch_xfb.c
+index a4a1f641192..985b56370db 100644
+--- a/src/imagination/vulkan/pvr_arch_xfb.c
++++ b/src/imagination/vulkan/pvr_arch_xfb.c
+@@ -34,6 +34,18 @@
+ #include "vk_alloc.h"
+ #include "vk_command_buffer.h"
+ 
++static const struct pvr_xfb_shader_state *
++pvr_get_xfb_shader_state(const struct pvr_cmd_buffer *const cmd_buffer)
++{
++   const struct pvr_graphics_pipeline *pipeline =
++      cmd_buffer->state.gfx_pipeline;
++
++   if (pipeline->capture_pipeline)
++      pipeline = pipeline->capture_pipeline;
++
++   return &pipeline->shader_state.xfb_shader_state;
++}
++
+ static uint32_t
+ pvr_get_output_primitive_vertex_count(VkPrimitiveTopology topology)
+ {
+@@ -77,10 +89,8 @@ static VkResult pvr_create_xfb_streamout_program_config(
+ {
+    struct pvr_cmd_buffer_xfb_state *recording_state =
+       &cmd_buffer->state.xfb_state;
+-   const struct pvr_graphics_pipeline *pipeline =
+-      cmd_buffer->state.gfx_pipeline;
+    const struct pvr_xfb_shader_state *xfb_shader_state =
+-      &pipeline->shader_state.xfb_shader_state;
++      pvr_get_xfb_shader_state(cmd_buffer);
+    const VkAllocationCallbacks *const allocator = &cmd_buffer->device->vk.alloc;
+    struct pvr_xfb_binding *xfb_bindings;
+    struct vk_dynamic_graphics_state *const dynamic_state =
+@@ -188,8 +198,7 @@ pvr_setup_init_config(struct pvr_cmd_buffer *cmd_buffer,
+    init_input->data.varying_info_arr = input_config->data.varying_info_arr;
+ 
+    init_input->data.counter_buffer_offsets_addr =
+-      &cmd_buffer->state.gfx_pipeline->shader_state.xfb_shader_state
+-          .counter_buffer_offsets->dev_addr;
++      &pvr_get_xfb_shader_state(cmd_buffer)->counter_buffer_offsets->dev_addr;
+    init_input->primitive_type = input_config->primitive_type;
+ 
+    return VK_SUCCESS;
+@@ -203,10 +212,8 @@ pvr_setup_end_program_config(struct pvr_cmd_buffer *cmd_buffer,
+    const VkAllocationCallbacks *const allocator = &cmd_buffer->device->vk.alloc;
+    bool has_valid_counter_buffer = false;
+ 
+-   const struct pvr_graphics_pipeline *pipeline =
+-      cmd_buffer->state.gfx_pipeline;
+    const struct pvr_xfb_shader_state *xfb_shader_state =
+-      &pipeline->shader_state.xfb_shader_state;
++      pvr_get_xfb_shader_state(cmd_buffer);
+    struct vk_dynamic_graphics_state *const dynamic_state =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    const uint32_t prim_vert_count = pvr_get_output_primitive_vertex_count(
+@@ -527,10 +534,8 @@ static VkResult pvr_setup_xfb_event_program(struct pvr_cmd_buffer *cmd_buffer)
+    if (result != VK_SUCCESS)
+       goto out;
+ 
+-   const struct pvr_graphics_pipeline *pipeline =
+-      cmd_buffer->state.gfx_pipeline;
+    const struct pvr_xfb_shader_state *xfb_shader_state =
+-      &pipeline->shader_state.xfb_shader_state;
++      pvr_get_xfb_shader_state(cmd_buffer);
+ 
+    /* Build stream out program */
+    uint32_t group_varying_counts[PVR_XFB_MAX_BUFFERS] = { 0 };
+@@ -761,8 +766,6 @@ static VkResult pvr_xfb_start(struct pvr_cmd_buffer *cmd_buffer)
+ VkResult PVR_PER_ARCH(validate_xfb_state)(struct pvr_cmd_buffer *cmd_buffer)
+ {
+    struct pvr_cmd_buffer_xfb_state *xfb_state = &cmd_buffer->state.xfb_state;
+-   const struct pvr_graphics_pipeline *pipeline =
+-      cmd_buffer->state.gfx_pipeline;
+    const struct pvr_xfb_shader_state *xfb_shader_state;
+    struct vk_dynamic_graphics_state *const dynamic_state =
+       &cmd_buffer->vk.dynamic_graphics_state;
+@@ -772,7 +775,7 @@ VkResult PVR_PER_ARCH(validate_xfb_state)(struct pvr_cmd_buffer *cmd_buffer)
+    if (!xfb_state->is_active)
+       return VK_SUCCESS;
+ 
+-   xfb_shader_state = &pipeline->shader_state.xfb_shader_state;
++   xfb_shader_state = pvr_get_xfb_shader_state(cmd_buffer);
+ 
+    if (!xfb_shader_state->varying_count)
+       return VK_SUCCESS;
+@@ -880,7 +883,7 @@ void PVR_PER_ARCH(CmdBeginTransformFeedbackEXT)(
+       }
+    }
+ 
+-   if (state->gfx_pipeline->shader_state.xfb_shader_state.varying_count) {
++   if (pvr_get_xfb_shader_state(cmd_buffer)->varying_count) {
+       xfb_state->is_active = true;
+       xfb_state->output_primitive_vertex_count =
+          pvr_get_output_primitive_vertex_count(
+@@ -962,7 +965,7 @@ void PVR_PER_ARCH(CmdEndTransformFeedbackEXT)(
+       }
+    }
+ 
+-   if (state->gfx_pipeline->shader_state.xfb_shader_state.varying_count)
++   if (pvr_get_xfb_shader_state(cmd_buffer)->varying_count)
+       pvr_xfb_end(cmd_buffer);
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
+index f14d38e72aa..665ce1fc367 100644
+--- a/src/imagination/vulkan/pvr_pipeline.h
++++ b/src/imagination/vulkan/pvr_pipeline.h
+@@ -162,6 +162,11 @@ struct pvr_graphics_pipeline {
+       struct pvr_xfb_shader_state xfb_shader_state;
+    } shader_state;
+ 
++   /* If the vertex shader assembles other primitives, this one captures the
++    * original ones for the transform feedback. It has no fragment shader.
++    */
++   struct pvr_graphics_pipeline *capture_pipeline;
++
+    /* Debug Info */
+    struct pvr_stats *vs_stats;
+    struct pvr_stats *fs_stats;
+-- 
+2.47.3
+

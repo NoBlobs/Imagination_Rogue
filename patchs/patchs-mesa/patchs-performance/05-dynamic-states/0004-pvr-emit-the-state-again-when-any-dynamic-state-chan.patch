@@ -1,0 +1,79 @@
+From 3e2bd1fd36e1f06166dd25615b5bbc9aacfb4269 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:09:28 -0300
+Subject: [PATCH] pvr: emit the state again when any dynamic state changes it
+
+A draw could keep the culling, the clipping of the depth, or the vertex of the
+flat inputs of the previous one, if nothing else changed.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 27 +++++++++++++++-----
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 1b8d033..812d0dd 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -9083,6 +9083,10 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_REFERENCE) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_OP) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_DS_STENCIL_TEST_ENABLE) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_CULL_MODE) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_FRONT_FACE) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_ENABLE) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_LINE_WIDTH) ||
+           BITSET_TEST(dynamic_dirty,
+@@ -9119,6 +9123,8 @@ pvr_ppp_state_update_required(const struct pvr_cmd_buffer *cmd_buffer)
+           state->dirty.isp_userpass ||
+           state->push_consts[PVR_STAGE_ALLOCATION_FRAGMENT].dirty ||
+           pvr_ppp_dynamic_state_isp_faces_and_control_dirty(dynamic_dirty) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_VP_SCISSORS) ||
+@@ -9148,16 +9154,17 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+    if (!pvr_ppp_state_update_required(cmd_buffer))
+       return VK_SUCCESS;
+ 
+-   if (state->dirty.gfx_pipeline_binding) {
++   if (state->dirty.gfx_pipeline_binding)
++      pvr_setup_output_select(cmd_buffer);
++
++   if (state->dirty.gfx_pipeline_binding ||
++       pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
++          dynamic_state->dirty) ||
++       state->dirty.isp_userpass || state->dirty.vis_test) {
+       struct ROGUE_TA_STATE_ISPA ispa;
+ 
+-      pvr_setup_output_select(cmd_buffer);
+       pvr_setup_isp_faces_and_control(cmd_buffer, &ispa);
+       pvr_setup_triangle_merging_flag(cmd_buffer, &ispa);
+-   } else if (pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
+-                 dynamic_state->dirty) ||
+-              state->dirty.isp_userpass || state->dirty.vis_test) {
+-      pvr_setup_isp_faces_and_control(cmd_buffer, NULL);
+    }
+ 
+    bool skip_fs = fragment_state->is_passthrough &&
+@@ -9617,6 +9624,14 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+        BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_RS_FRONT_FACE) ||
+        BITSET_TEST(dynamic_state->dirty,
+                    MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
++       /* The programs of the fragment stage have these ones. */
++       BITSET_TEST(dynamic_state->dirty,
++                   MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) ||
++       BITSET_TEST(dynamic_state->dirty,
++                   MESA_VK_DYNAMIC_RS_DEPTH_BIAS_ENABLE) ||
++       BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX) ||
++       BITSET_TEST(dynamic_state->dirty,
++                   MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) ||
+        BITSET_TEST(dynamic_state->dirty,
+                    MESA_VK_DYNAMIC_VP_DEPTH_CLAMP_RANGE)) {
+       state->dirty.fragment_descriptors = true;
+-- 
+2.47.3
+

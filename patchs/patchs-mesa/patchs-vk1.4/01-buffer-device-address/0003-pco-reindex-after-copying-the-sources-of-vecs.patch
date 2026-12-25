@@ -1,0 +1,50 @@
+From 7a9e974e17759e5f29c1cee2bc05734ae080692b Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 00:48:26 -0300
+Subject: [PATCH] pco: reindex after copying the sources of vecs
+
+When a value is a source of more than one vec, preproc_vecs() copies it before
+each vec. A new instruction gets the next free index, not one that matches its
+position, and the instructions were only reindexed in the case that splits a
+vec. The live range of the vec then started at the vec instead of at the copy,
+so the copy could overwrite a register that the vec still had to read.
+
+With a store the vec has the address and the data, and the data was written
+over the address: a shader that stores the same value twice through a
+pointer had a page fault.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_ra.c | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index 64c111aa8cf..d616581f5a5 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -134,7 +134,6 @@ static bool preproc_vecs(pco_func *func)
+                                                      BITSET_WORDS(num_ssas));
+    struct hash_table_u64 *elem_uses = _mesa_hash_table_u64_create(mem_ctx);
+ 
+-   bool needs_reindex = false;
+    pco_foreach_instr_in_func (instr, func) {
+       if (instr->op != PCO_OP_VEC)
+          continue;
+@@ -219,7 +218,6 @@ static bool preproc_vecs(pco_func *func)
+             pco_builder_insert_instr(&b, instr);
+ 
+             pco_instr_delete(use->instr);
+-            needs_reindex = true;
+          }
+          progress = true;
+       }
+@@ -227,7 +225,8 @@ static bool preproc_vecs(pco_func *func)
+ 
+    ralloc_free(mem_ctx);
+ 
+-   if (needs_reindex)
++   /* The live ranges are calculated from the instruction indices. */
++   if (progress)
+       pco_index(func->parent_shader, false);
+ 
+    return progress;

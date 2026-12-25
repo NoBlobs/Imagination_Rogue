@@ -1,0 +1,10 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_buffer_reference : enable
+#extension GL_EXT_buffer_reference_uvec2 : enable
+layout(local_size_x=1) in;
+layout(std430, buffer_reference) buffer B { uint v[]; };
+layout(push_constant) uniform PC { uvec2 a; uvec2 b; uint n; uint m; };
+layout(std430,binding=0) buffer O { uint o[]; };
+void main(){ o[0]=B(a).v[gl_GlobalInvocationID.x]; }

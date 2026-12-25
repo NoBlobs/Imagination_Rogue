@@ -1,0 +1,86 @@
+From 03f032370c02834738e60209384b5358f3b29c7a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:26:17 -0300
+Subject: [PATCH] pco: support multisample storage images
+
+The samples of each pixel are next to each other in memory, which is what
+the atomic operations need to know to calculate the address.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir_tex.c | 25 +++++++++++++++++++++++++
+ src/imagination/pco/pco_nir_vk.c  |  1 +
+ 2 files changed, 26 insertions(+)
+
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index d1172284972..0dbb7fa3735 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -917,6 +917,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+ 
+    case nir_intrinsic_image_deref_atomic:
+    case nir_intrinsic_image_deref_atomic_swap:
++   case nir_intrinsic_image_deref_samples:
+       lod = nir_imm_int(b, 0);
+       break;
+ 
+@@ -943,6 +944,20 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+ 
+    nir_def *elem = nir_channel(b, intr->src[0].ssa, 2);
+ 
++   if (intr->intrinsic == nir_intrinsic_image_deref_samples) {
++      nir_def *tex_state = nir_load_tex_state_pco(b,
++                                                  ROGUE_NUM_TEXSTATE_DWORDS,
++                                                  elem,
++                                                  .desc_set = desc_set,
++                                                  .binding = binding);
++
++      nir_def_rewrite_uses(&intr->def, usclib_tex_state_samples(b, tex_state));
++      nir_instr_remove(&intr->instr);
++
++      data->common.uses.usclib = true;
++      return true;
++   }
++
+    if (intr->intrinsic == nir_intrinsic_image_deref_size) {
+       if (image_dim == GLSL_SAMPLER_DIM_BUF) {
+          assert(intr->def.num_components == 1);
+@@ -1238,6 +1253,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+          is_array = true;
+       } else if (image_dim == GLSL_SAMPLER_DIM_BUF) {
+          image_dim = GLSL_SAMPLER_DIM_1D;
++      } else if (image_dim == GLSL_SAMPLER_DIM_MS) {
++         image_dim = GLSL_SAMPLER_DIM_2D;
+       }
+ 
+       nir_def *twiddled_offset = NULL;
+@@ -1271,6 +1288,14 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+                                             nir_channels(b, size_comps, 0b11));
+          data->common.uses.usclib = true;
+ 
++         /* The samples of each pixel are next to each other. */
++         if (msaa) {
++            twiddled_offset = nir_imul(b,
++                                       twiddled_offset,
++                                       usclib_tex_state_samples(b, tex_state));
++            twiddled_offset = nir_iadd(b, twiddled_offset, sample_index);
++         }
++
+          twiddled_offset =
+             nir_imul_imm(b, twiddled_offset, util_format_get_blocksize(format));
+ 
+diff --git a/src/imagination/pco/pco_nir_vk.c b/src/imagination/pco/pco_nir_vk.c
+index 08fa78a0e91..594aad0054d 100644
+--- a/src/imagination/pco/pco_nir_vk.c
++++ b/src/imagination/pco/pco_nir_vk.c
+@@ -348,6 +348,7 @@ lower_vk_intr(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+    case nir_intrinsic_image_deref_atomic:
+    case nir_intrinsic_image_deref_atomic_swap:
+    case nir_intrinsic_image_deref_size:
++   case nir_intrinsic_image_deref_samples:
+       return lower_image_derefs(b, intr, data);
+ 
+    case nir_intrinsic_is_null_descriptor:
+-- 
+2.47.3
+

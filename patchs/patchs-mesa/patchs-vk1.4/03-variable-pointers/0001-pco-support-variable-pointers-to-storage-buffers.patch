@@ -1,0 +1,273 @@
+From f2be48c07ecd7d60425f9161ec95cd944f6e24c6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:14:21 -0300
+Subject: [PATCH] pco: support variable pointers to storage buffers
+
+A pointer that is selected at run time gives an access whose set and binding
+aren't constants, which the compiler needs to find the descriptor. Copy the
+access for each storage buffer that the shader uses and select the right one
+with the packed set and binding of the pointer.
+
+Shaders with one storage buffer, the common case, don't need the selection.
+
+Also handle vulkan_resource_reindex, which comes from pointer arithmetic on
+arrays of buffers.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_internal.h |   2 +
+ src/imagination/pco/pco_nir.c      |   2 +
+ src/imagination/pco/pco_nir_vk.c   | 182 ++++++++++++++++++++++++++++-
+ 3 files changed, 181 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index a703a4e6ad5..10fbf87e213 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1837,6 +1837,8 @@ bool pco_nir_lower_robust_txf(nir_shader *shader, pco_data *data);
+ 
+ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+ bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
++bool pco_nir_lower_variable_ptrs(nir_shader *shader);
++
+ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
+ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data);
+ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index ca3870809c8..5cbda1cd7f1 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1021,6 +1021,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+             nir_var_mem_ubo | nir_var_mem_ssbo,
+             nir_address_format_vec2_index_32bit_offset);
+ 
++   NIR_PASS(progress, nir, pco_nir_lower_variable_ptrs);
++
+    if (progress)
+       NIR_PASS(_, nir, nir_opt_idiv_const, 32);
+ 
+diff --git a/src/imagination/pco/pco_nir_vk.c b/src/imagination/pco/pco_nir_vk.c
+index bb071fb6ed8..c875d8501ed 100644
+--- a/src/imagination/pco/pco_nir_vk.c
++++ b/src/imagination/pco/pco_nir_vk.c
+@@ -16,6 +16,7 @@
+ #include "pco_builder.h"
+ #include "pco_internal.h"
+ #include "util/macros.h"
++#include "util/u_dynarray.h"
+ 
+ #include <assert.h>
+ #include <stdbool.h>
+@@ -33,6 +34,40 @@ set_resource_used(pco_common_data *common, unsigned desc_set, unsigned binding)
+    binding_data->used = true;
+ }
+ 
++/**
++ * \brief Finds the vulkan_resource_index that a load_vulkan_descriptor uses.
++ *
++ * \param[in] b NIR builder, or NULL if the array element isn't needed.
++ * \param[in] intr The load_vulkan_descriptor instruction.
++ * \param[out] elem The array element, with any reindexing applied.
++ * \return The vulkan_resource_index instruction.
++ */
++static nir_intrinsic_instr *
++chase_resource_index(nir_builder *b, nir_intrinsic_instr *intr, nir_def **elem)
++{
++   nir_def *offset = NULL;
++   nir_intrinsic_instr *res_idx = nir_src_as_intrinsic(intr->src[0]);
++
++   while (res_idx->intrinsic == nir_intrinsic_vulkan_resource_reindex) {
++      if (b) {
++         nir_def *delta = res_idx->src[1].ssa;
++         offset = offset ? nir_iadd(b, offset, delta) : delta;
++      }
++
++      res_idx = nir_src_as_intrinsic(res_idx->src[0]);
++   }
++
++   assert(res_idx->intrinsic == nir_intrinsic_vulkan_resource_index);
++
++   if (b) {
++      *elem = res_idx->src[0].ssa;
++      if (offset)
++         *elem = nir_iadd(b, *elem, offset);
++   }
++
++   return res_idx;
++}
++
+ /**
+  * \brief Lowers load_vulkan_descriptor.
+  *
+@@ -47,19 +82,18 @@ static bool lower_load_vulkan_descriptor(nir_builder *b,
+                                          nir_intrinsic_instr *intr,
+                                          pco_common_data *common)
+ {
+-   nir_intrinsic_instr *vk_res_idx = nir_src_as_intrinsic(intr->src[0]);
+-   assert(vk_res_idx->intrinsic == nir_intrinsic_vulkan_resource_index);
++   b->cursor = nir_before_instr(&intr->instr);
++
++   nir_def *elem = NULL;
++   nir_intrinsic_instr *vk_res_idx = chase_resource_index(b, intr, &elem);
+ 
+    assert(nir_intrinsic_desc_type(intr) == nir_intrinsic_desc_type(vk_res_idx));
+ 
+    unsigned desc_set = nir_intrinsic_desc_set(vk_res_idx);
+    unsigned binding = nir_intrinsic_binding(vk_res_idx);
+-   nir_def *elem = vk_res_idx->src[0].ssa;
+ 
+    set_resource_used(common, desc_set, binding);
+ 
+-   b->cursor = nir_before_instr(&intr->instr);
+-
+    uint32_t desc_set_binding = pco_pack_desc(desc_set, binding);
+    nir_def *desc_ref =
+       nir_vec3(b, nir_imm_int(b, desc_set_binding), elem, nir_imm_int(b, 0));
+@@ -319,6 +353,144 @@ lower_vk_intr(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+    return false;
+ }
+ 
++struct variable_ptr_state {
++   /* Packed set and binding of the storage buffers used by the shader. */
++   struct util_dynarray descs;
++};
++
++static bool collect_ssbo_descs(UNUSED nir_builder *b,
++                               nir_intrinsic_instr *intr,
++                               void *cb_data)
++{
++   struct variable_ptr_state *state = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_load_vulkan_descriptor)
++      return false;
++
++   if (nir_intrinsic_desc_type(intr) != nir_descriptor_type_storage_buffer)
++      return false;
++
++   nir_intrinsic_instr *res_idx = chase_resource_index(NULL, intr, NULL);
++   uint32_t desc = pco_pack_desc(nir_intrinsic_desc_set(res_idx),
++                                 nir_intrinsic_binding(res_idx));
++
++   util_dynarray_foreach (&state->descs, uint32_t, it) {
++      if (*it == desc)
++         return false;
++   }
++
++   util_dynarray_append(&state->descs, desc);
++   return false;
++}
++
++/* Emits a copy of the instruction for each buffer that the pointer can point
++ * to, and returns the result of the one that is executed.
++ */
++static nir_def *emit_ssbo_ladder(nir_builder *b,
++                                 nir_intrinsic_instr *intr,
++                                 unsigned index_src,
++                                 const uint32_t *descs,
++                                 unsigned desc_count)
++{
++   nir_def *index = intr->src[index_src].ssa;
++   nir_def *desc = nir_channel(b, index, 0);
++   nir_def *elem = nir_channel(b, index, 1);
++
++   nir_if *nif = NULL;
++   if (desc_count > 1)
++      nif = nir_push_if(b, nir_ieq_imm(b, desc, descs[0]));
++
++   nir_def *new_index = nir_vec2(b, nir_imm_int(b, descs[0]), elem);
++   nir_instr *instr = nir_instr_clone(b->shader, &intr->instr);
++   nir_intrinsic_instr *new_intr = nir_instr_as_intrinsic(instr);
++   new_intr->src[index_src] = nir_src_for_ssa(new_index);
++   nir_builder_instr_insert(b, instr);
++
++   nir_def *def = nir_intrinsic_infos[intr->intrinsic].has_dest ? &new_intr->def
++                                                                : NULL;
++
++   if (!nif)
++      return def;
++
++   nir_push_else(b, nif);
++   nir_def *other_def =
++      emit_ssbo_ladder(b, intr, index_src, descs + 1, desc_count - 1);
++   nir_pop_if(b, nif);
++
++   return def ? nir_if_phi(b, def, other_def) : NULL;
++}
++
++static bool
++lower_variable_ptr(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   struct variable_ptr_state *state = cb_data;
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_ssbo:
++   case nir_intrinsic_store_ssbo:
++   case nir_intrinsic_ssbo_atomic:
++   case nir_intrinsic_ssbo_atomic_swap:
++   case nir_intrinsic_get_ssbo_size:
++      break;
++
++   default:
++      return false;
++   }
++
++   unsigned index_src = intr->intrinsic == nir_intrinsic_store_ssbo ? 1 : 0;
++   nir_scalar desc = nir_scalar_resolved(intr->src[index_src].ssa, 0);
++
++   if (nir_scalar_is_const(desc))
++      return false;
++
++   if (nir_scalar_is_intrinsic(desc) &&
++       nir_scalar_intrinsic_op(desc) == nir_intrinsic_load_vulkan_descriptor) {
++      return false;
++   }
++
++   unsigned desc_count = util_dynarray_num_elements(&state->descs, uint32_t);
++   assert(desc_count > 0);
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   nir_def *def =
++      emit_ssbo_ladder(b, intr, index_src, state->descs.data, desc_count);
++   if (def)
++      nir_def_rewrite_uses(&intr->def, def);
++
++   nir_instr_remove(&intr->instr);
++   return true;
++}
++
++/**
++ * \brief Lowers storage buffer accesses through variable pointers.
++ *
++ * The set and binding of an access have to be known at compile time. When they
++ * aren't, select between all the storage buffers that the shader uses.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_variable_ptrs(nir_shader *shader)
++{
++   struct variable_ptr_state state;
++   util_dynarray_init(&state.descs, NULL);
++
++   nir_shader_intrinsics_pass(shader,
++                              collect_ssbo_descs,
++                              nir_metadata_all,
++                              &state);
++
++   bool progress = nir_shader_intrinsics_pass(shader,
++                                              lower_variable_ptr,
++                                              nir_metadata_none,
++                                              &state);
++
++   util_dynarray_fini(&state.descs);
++
++   return progress;
++}
++
+ /**
+  * \brief Vulkan lowering pass.
+  *
+-- 
+2.47.3
+

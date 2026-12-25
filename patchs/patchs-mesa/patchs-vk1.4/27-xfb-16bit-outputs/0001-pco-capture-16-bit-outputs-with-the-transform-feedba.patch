@@ -1,0 +1,235 @@
+From c1db32552f8cab1b659219345f16b06ebf06d1fc Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:16:56 -0300
+Subject: [PATCH] pco: capture 16-bit outputs with the transform feedback
+
+The outputs have a dword for each component, and the hardware captures dwords, so
+the buffer had 32-bit values. Capture other outputs, with two of the components in
+each dword.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_internal.h         |   1 +
+ src/imagination/pco/pco_nir.c              |   3 +
+ src/imagination/pco/pco_nir_pvfio.c        | 164 +++++++++++++++++++++
+ src/imagination/vulkan/pvr_arch_pipeline.c |   3 +
+ 4 files changed, 171 insertions(+)
+
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 2096d36c70d..78ab6f67dbd 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1867,6 +1867,7 @@ bool pco_nir_pfo(nir_shader *shader,
+                  pco_fs_data *fs,
+                  const pco_prim_data *prim);
+ bool pco_nir_point_size(nir_shader *shader);
++bool pco_nir_16bit_xfb(nir_shader *shader);
+ bool pco_nir_point_size_xfb(nir_shader *shader);
+ bool pco_nir_prop_access(nir_shader *shader);
+ bool pco_nir_pvi(nir_shader *shader, pco_vs_data *vs);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index a875e20b929..9006196a242 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -671,6 +671,9 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+          .lower_boolean_shuffle = true,
+       });
+ 
++   if (nir->info.stage == MESA_SHADER_VERTEX && nir->xfb_info)
++      NIR_PASS(_, nir, pco_nir_16bit_xfb);
++
+    if (!internal)
+       NIR_PASS(_, nir, pco_nir_lower_small_ints);
+ 
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index 3e012508381..259073c2c44 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -1179,6 +1179,170 @@ xfb_output_info_for_varying(const nir_shader *shader, gl_varying_slot location)
+    return NULL;
+ }
+ 
++/* Half of a dword that the transform feedback captures. */
++struct xfb_half {
++   unsigned buffer;
++   unsigned offset;
++   const nir_variable *var;
++   nir_def *value;
++};
++
++static int compare_xfb_halves(const void *_a, const void *_b)
++{
++   const struct xfb_half *a = _a, *b = _b;
++
++   if (a->buffer != b->buffer)
++      return a->buffer < b->buffer ? -1 : 1;
++
++   return a->offset < b->offset ? -1 : a->offset > b->offset;
++}
++
++static bool type_has_16bit(const struct glsl_type *type)
++{
++   type = glsl_without_array_or_matrix(type);
++
++   if (!glsl_type_is_struct_or_ifc(type))
++      return glsl_type_is_16bit(type);
++
++   for (unsigned u = 0; u < glsl_get_length(type); ++u) {
++      if (type_has_16bit(glsl_get_struct_field(type, u)))
++         return true;
++   }
++
++   return false;
++}
++
++static void add_xfb_halves(nir_builder *b,
++                           struct util_dynarray *halves,
++                           nir_deref_instr *deref,
++                           struct xfb_half *next)
++{
++   if (glsl_type_is_array_or_matrix(deref->type)) {
++      for (unsigned u = 0; u < glsl_get_length(deref->type); ++u) {
++         add_xfb_halves(b, halves, nir_build_deref_array_imm(b, deref, u), next);
++      }
++
++      return;
++   }
++
++   if (glsl_type_is_struct_or_ifc(deref->type)) {
++      for (unsigned u = 0; u < glsl_get_length(deref->type); ++u)
++         add_xfb_halves(b, halves, nir_build_deref_struct(b, deref, u), next);
++
++      return;
++   }
++
++   nir_def *value = nir_load_deref(b, deref);
++   const unsigned size = value->bit_size / 16;
++
++   next->offset = align(next->offset, size * 2);
++
++   for (unsigned c = 0; c < value->num_components; ++c) {
++      nir_def *parts = nir_channel(b, value, c);
++
++      if (size > 1)
++         parts = nir_unpack_bits(b, parts, 16);
++
++      for (unsigned u = 0; u < size; ++u) {
++         next->value = nir_channel(b, parts, u);
++         util_dynarray_append(halves, *next);
++         next->offset += 2;
++      }
++   }
++}
++
++/**
++ * \brief Vertex shader pass for the transform feedback of 16-bit outputs.
++ *
++ * The outputs have a dword for each component, and that's what the hardware can
++ * capture, so capture other outputs that have two of the components in each
++ * one.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_16bit_xfb(nir_shader *shader)
++{
++   assert(shader->info.stage == MESA_SHADER_VERTEX);
++
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   nir_builder b = nir_builder_at(nir_after_impl(impl));
++   struct util_dynarray halves;
++   unsigned slot = VARYING_SLOT_VAR0;
++   unsigned component = 0;
++
++   util_dynarray_init(&halves, NULL);
++
++   nir_foreach_shader_out_variable (var, shader) {
++      slot = MAX2(slot,
++                  var->data.location +
++                     glsl_count_vec4_slots(var->type, false, false));
++
++      if (!var->data.explicit_xfb_buffer || !var->data.explicit_offset ||
++          !type_has_16bit(var->type)) {
++         continue;
++      }
++
++      struct xfb_half next = {
++         .buffer = var->data.xfb.buffer,
++         .offset = var->data.offset,
++         .var = var,
++      };
++      add_xfb_halves(&b, &halves, nir_build_deref_var(&b, var), &next);
++
++      var->data.explicit_xfb_buffer = false;
++   }
++
++   const unsigned count = util_dynarray_num_elements(&halves, struct xfb_half);
++   if (!count) {
++      util_dynarray_fini(&halves);
++      return nir_no_progress(impl);
++   }
++
++   struct xfb_half *half = util_dynarray_begin(&halves);
++   qsort(half, count, sizeof(*half), compare_xfb_halves);
++
++   for (unsigned u = 0; u < count;) {
++      const struct xfb_half *first = &half[u];
++      const unsigned offset = ROUND_DOWN_TO(first->offset, 4);
++      nir_def *parts[2] = { nir_imm_intN_t(&b, 0, 16),
++                            nir_imm_intN_t(&b, 0, 16) };
++
++      for (; u < count && half[u].buffer == first->buffer &&
++             ROUND_DOWN_TO(half[u].offset, 4) == offset;
++           ++u) {
++         parts[(half[u].offset - offset) / 2] = half[u].value;
++      }
++
++      assert(slot < VARYING_SLOT_MAX);
++      nir_variable *var = nir_variable_create(shader,
++                                              nir_var_shader_out,
++                                              glsl_uint_type(),
++                                              "xfb_16bit");
++
++      var->data.location = slot;
++      var->data.location_frac = component;
++      var->data.interpolation = INTERP_MODE_FLAT;
++      var->data.always_active_io = true;
++      var->data.explicit_xfb_buffer = true;
++      var->data.explicit_xfb_stride = true;
++      var->data.explicit_offset = true;
++      var->data.offset = offset;
++      var->data.xfb = first->var->data.xfb;
++      var->data.stream = first->var->data.stream;
++
++      nir_store_var(&b, var, nir_pack_32_2x16_split(&b, parts[0], parts[1]), 1);
++
++      component = (component + 1) % 4;
++      slot += !component;
++   }
++
++   util_dynarray_fini(&halves);
++   nir_shader_gather_xfb_info(shader);
++
++   return nir_progress(true, impl, nir_metadata_control_flow);
++}
++
+ /**
+  * \brief Vertex shader point size pass for xfb.
+  *
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 0831acd8bbe..b7fcb2c75d4 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2821,6 +2821,9 @@ struct pvr_prim_pipelines {
+ static void pvr_remove_xfb(nir_shader *vs)
+ {
+    nir_foreach_shader_out_variable (var, vs) {
++      if (var->data.explicit_xfb_buffer)
++         var->data.always_active_io = false;
++
+       var->data.explicit_xfb_buffer = false;
+       var->data.explicit_xfb_stride = false;
+    }
+-- 
+2.47.3
+

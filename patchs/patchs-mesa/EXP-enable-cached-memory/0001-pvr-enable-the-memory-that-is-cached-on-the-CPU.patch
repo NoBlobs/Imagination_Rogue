@@ -1,0 +1,33 @@
+From a25c50d71c61f8f5d0de5d412d93183b2c0b0062 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:31:23 -0300
+Subject: [PATCH] pvr: enable the memory that is cached on the CPU
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index c8c01fc..ff8639b 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -1383,6 +1383,15 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
+       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    pdevice->memory.memoryTypes[0].heapIndex = 0;
+ 
++   if (pdevice->ws->features.supports_cpu_cached && util_has_cache_ops()) {
++      pdevice->memory.memoryTypes[1].propertyFlags =
++         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
++         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++         VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++      pdevice->memory.memoryTypes[1].heapIndex = 0;
++      pdevice->memory.memoryTypeCount = 2;
++   }
++
+    pdevice->heaps_budget = vk_memory_budget_acquire(pdevice->render_devid);
+    if (!pdevice->heaps_budget) {
+       result = vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+-- 
+2.47.3
+

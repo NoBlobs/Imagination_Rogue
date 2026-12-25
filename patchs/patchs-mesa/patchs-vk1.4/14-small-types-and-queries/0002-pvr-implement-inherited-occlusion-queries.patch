@@ -1,0 +1,865 @@
+From 8be3dd6c9b4799ed377d72171a8a6ec84ae5a27e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 08:41:40 -0300
+Subject: [PATCH] pvr: implement inherited occlusion queries
+
+The number of the occlusion counter is in the state of each draw, so a secondary
+command buffer can't know it. Let it use the first counter, and make the base
+address of the render point to the query that is active when it is executed. The
+results have to be 16 bytes apart for that. Split the render if it already uses
+another base address, which also makes queries after the number 16383 work.
+
+A query is now available after its last render, and not after the first one, and
+also if there was no render at all.
+
+Fix what this needed and was broken:
+- secondary command buffers with SIMULTANEOUS_USE: their stream was copied with
+  the return at the end and with the wrong size, and it was patched through
+  pointers to memory that could have moved;
+- splitting a dynamic render, which freed its state twice.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 376 ++++++++++++++-----
+ src/imagination/vulkan/pvr_arch_cmd_query.c  |  51 ++-
+ src/imagination/vulkan/pvr_arch_csb.c        |   2 +-
+ src/imagination/vulkan/pvr_arch_device.c     |  14 +-
+ src/imagination/vulkan/pvr_arch_job_render.c |  11 +-
+ src/imagination/vulkan/pvr_cmd_buffer.h      |  36 +-
+ src/imagination/vulkan/pvr_device.h          |   3 +
+ src/imagination/vulkan/pvr_query.c           |   6 +-
+ src/imagination/vulkan/pvr_query.h           |  10 +
+ 9 files changed, 370 insertions(+), 139 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 6441ab75a8d..a57ad71edde 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -2441,6 +2441,99 @@ pvr_sub_cmd_gfx_geom_only_job_init(struct pvr_cmd_buffer *cmd_buffer,
+    job->run_frag = false;
+ }
+ 
++static inline bool
++pvr_cmd_uses_deferred_cs_cmds(const struct pvr_cmd_buffer *const cmd_buffer)
++{
++   const VkCommandBufferUsageFlags deferred_control_stream_flags =
++      VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT |
++      VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
++
++   return cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
++          (cmd_buffer->usage_flags & deferred_control_stream_flags) ==
++             deferred_control_stream_flags;
++}
++
++/* Marks the queries as available, after the render that they were in. */
++static VkResult
++pvr_cmd_buffer_write_availability(struct pvr_cmd_buffer *cmd_buffer,
++                                  const struct pvr_query_pool *query_pool,
++                                  struct pvr_suballoc_bo *index_bo,
++                                  size_t indices_size,
++                                  bool dynamic_render,
++                                  bool suspend)
++{
++   const struct pvr_query_info query_info = {
++      .type = PVR_QUERY_TYPE_AVAILABILITY_WRITE,
++
++      /* sizeof(uint32_t) is for the size of single query. */
++      .availability_write.num_query_indices = indices_size / sizeof(uint32_t),
++      .availability_write.index_bo = index_bo,
++
++      .availability_write.num_queries = query_pool->query_count,
++      .availability_write.availability_bo = query_pool->availability_buffer,
++
++      .is_dynamic_render = dynamic_render,
++      .is_suspend = suspend,
++   };
++   VkResult result;
++
++   assert(index_bo);
++   assert(indices_size);
++
++   /* Insert a barrier after the graphics sub command and before the
++    * query sub command so that the availability write program waits for the
++    * fragment shader to complete.
++    */
++   result =
++      pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_EVENT);
++   if (result != VK_SUCCESS)
++      return result;
++
++   cmd_buffer->state.current_sub_cmd->event = (struct pvr_sub_cmd_event){
++      .type = PVR_EVENT_TYPE_BARRIER,
++      .barrier = {
++         .wait_for_stage_mask =
++            query_pool->query_type ==
++                  VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT
++               ? PVR_PIPELINE_STAGE_GEOM_BIT
++               : PVR_PIPELINE_STAGE_FRAG_BIT,
++         .wait_at_stage_mask = PVR_PIPELINE_STAGE_QUERY_BIT,
++      },
++   };
++
++   return pvr_arch_add_query_program(cmd_buffer, &query_info);
++}
++
++VkResult
++pvr_arch_cmd_buffer_flush_occlusion_queries(struct pvr_cmd_buffer *cmd_buffer,
++                                            const struct pvr_query_pool *pool)
++{
++   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   const size_t size = util_dynarray_num_elements(&state->query_indices, char);
++   struct pvr_suballoc_bo *index_bo;
++   VkResult result;
++
++   if (!size)
++      return VK_SUCCESS;
++
++   result = pvr_arch_cmd_buffer_upload_general(
++      cmd_buffer,
++      util_dynarray_begin(&state->query_indices),
++      size,
++      &index_bo);
++   if (result != VK_SUCCESS)
++      return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
++
++   util_dynarray_clear(&state->query_indices);
++
++   return pvr_cmd_buffer_write_availability(cmd_buffer,
++                                            pool,
++                                            index_bo,
++                                            size,
++                                            false,
++                                            false);
++}
++
+ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+ {
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+@@ -2472,6 +2565,20 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+          cmd_buffer->usage_flags &
+             VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+ 
++      uint32_t active_queries[PVR_MAX_MULTIVIEW];
++      uint32_t active_query_count = 0;
++
++      /* A query that is still active is only available after its last render.
++       */
++      if (state->vis_test_enabled && !state->vis_test_inherited) {
++         active_query_count = state->vis_query_count;
++         assert(active_query_count <= ARRAY_SIZE(active_queries));
++
++         for (uint32_t i = active_query_count; i > 0; i--)
++            active_queries[i - 1] =
++               util_dynarray_pop(&state->query_indices, uint32_t);
++      }
++
+       query_indices_size =
+          util_dynarray_num_elements(&state->query_indices, char);
+ 
+@@ -2501,15 +2608,21 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+          util_dynarray_clear(&state->query_indices);
+       }
+ 
++      for (uint32_t i = 0; i < active_query_count; i++)
++         util_dynarray_append(&state->query_indices, active_queries[i]);
++
+       if (secondary_cont) {
+          /* The primary writes them when the render ends. */
+          util_dynarray_append_dynarray(&gfx_sub_cmd->sec_timestamps,
+                                        &state->timestamps);
+          util_dynarray_clear(&state->timestamps);
+ 
+-         result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
+-         if (result != VK_SUCCESS)
+-            return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
++         /* The deferred ones are copied into the primary, not called. */
++         if (!pvr_cmd_uses_deferred_cs_cmds(cmd_buffer)) {
++            result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
++            if (result != VK_SUCCESS)
++               return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
++         }
+ 
+          break;
+       }
+@@ -2615,50 +2728,94 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+    }
+ 
+    if (query_pool) {
+-      struct pvr_query_info query_info;
++      return pvr_cmd_buffer_write_availability(cmd_buffer,
++                                               query_pool,
++                                               query_bo,
++                                               query_indices_size,
++                                               dynamic_render,
++                                               suspend);
++   }
+ 
+-      assert(query_bo);
+-      assert(query_indices_size);
++   return VK_SUCCESS;
++}
+ 
+-      query_info.type = PVR_QUERY_TYPE_AVAILABILITY_WRITE;
++/* Ends the render and continues it with another one, with the same contents. */
++static VkResult pvr_cmd_buffer_split_render(struct pvr_cmd_buffer *cmd_buffer)
++{
++   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   struct pvr_sub_cmd *prev_sub_cmd = state->current_sub_cmd;
++   VkResult result;
+ 
+-      /* sizeof(uint32_t) is for the size of single query. */
+-      query_info.availability_write.num_query_indices =
+-         query_indices_size / sizeof(uint32_t);
+-      query_info.availability_write.index_bo = query_bo;
++   assert(state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
+-      query_info.availability_write.num_queries = query_pool->query_count;
+-      query_info.availability_write.availability_bo =
+-         query_pool->availability_buffer;
++   state->current_sub_cmd->gfx.barrier_store = true;
++   state->current_sub_cmd->gfx.empty_cmd = false;
+ 
+-      query_info.is_dynamic_render = dynamic_render;
+-      query_info.is_suspend = suspend;
++   result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
++   if (result != VK_SUCCESS)
++      return result;
+ 
+-      /* Insert a barrier after the graphics sub command and before the
+-       * query sub command so that the availability write program waits for the
+-       * fragment shader to complete.
+-       */
++   result =
++      pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
++   if (result != VK_SUCCESS)
++      return result;
+ 
+-      result =
+-         pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_EVENT);
++   /* The last render frees it. */
++   prev_sub_cmd->gfx.dr_info = NULL;
++
++   /* Use existing render setup, but load color attachments from HW Background
++    * object.
++    */
++   state->current_sub_cmd->gfx.barrier_load = true;
++   state->current_sub_cmd->gfx.barrier_store = false;
++
++   return VK_SUCCESS;
++}
++
++/**
++ * \brief Chooses the occlusion counters of the current render.
++ *
++ * The hardware has one address for all of them, so the render is split if it
++ * already uses others.
++ *
++ * \param[in] pool  The pool, or NULL to ignore what is counted.
++ * \param[in] query The query.
++ * \param[in] first Whether the query has to be the first one.
++ */
++VkResult pvr_arch_cmd_buffer_set_query_base(struct pvr_cmd_buffer *cmd_buffer,
++                                            const struct pvr_query_pool *pool,
++                                            uint32_t query,
++                                            bool first)
++{
++   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   struct pvr_sub_cmd_gfx *gfx = &state->current_sub_cmd->gfx;
++
++   if (!gfx->query_inherited && gfx->query_pool == pool &&
++       (first ? query == gfx->query_first
++              : query >= gfx->query_first &&
++                   query - gfx->query_first < PVR_OCCLUSION_QUERY_WINDOW)) {
++      gfx->query_base_used = true;
++      gfx->has_query = true;
++      return VK_SUCCESS;
++   }
++
++   /* The pending queries belong to the pool of the render. */
++   if (gfx->query_inherited || (gfx->query_base_used && !gfx->empty_cmd) ||
++       (gfx->query_pool != pool &&
++        util_dynarray_num_elements(&state->query_indices, char) > 0)) {
++      VkResult result = pvr_cmd_buffer_split_render(cmd_buffer);
+       if (result != VK_SUCCESS)
+          return result;
+ 
+-      cmd_buffer->state.current_sub_cmd->event = (struct pvr_sub_cmd_event){
+-         .type = PVR_EVENT_TYPE_BARRIER,
+-         .barrier = {
+-            .wait_for_stage_mask =
+-               query_pool->query_type ==
+-                     VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT
+-                  ? PVR_PIPELINE_STAGE_GEOM_BIT
+-                  : PVR_PIPELINE_STAGE_FRAG_BIT,
+-            .wait_at_stage_mask = PVR_PIPELINE_STAGE_QUERY_BIT,
+-         },
+-      };
+-
+-      return pvr_arch_add_query_program(cmd_buffer, &query_info);
++      gfx = &state->current_sub_cmd->gfx;
+    }
+ 
++   gfx->query_pool = pool;
++   gfx->query_first = first ? query
++                            : ROUND_DOWN_TO(query, PVR_OCCLUSION_QUERY_WINDOW);
++   gfx->query_base_used = true;
++   gfx->has_query = true;
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -2784,18 +2941,6 @@ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer
+    BITSET_SET(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORT_COUNT);
+ }
+ 
+-static inline bool
+-pvr_cmd_uses_deferred_cs_cmds(const struct pvr_cmd_buffer *const cmd_buffer)
+-{
+-   const VkCommandBufferUsageFlags deferred_control_stream_flags =
+-      VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT |
+-      VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+-
+-   return cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
+-          (cmd_buffer->usage_flags & deferred_control_stream_flags) ==
+-             deferred_control_stream_flags;
+-}
+-
+ static inline uint32_t
+ pvr_render_pass_info_get_view_mask(const struct pvr_render_pass_info *rp_info)
+ {
+@@ -2903,9 +3048,14 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+       }
+       sub_cmd->gfx.view_index_wanted = sub_cmd->gfx.multiview_enabled;
+ 
+-      if (state->vis_test_enabled) {
++      sub_cmd->gfx.query_dummy_addr = device->vis_test_dummy->dev_addr;
++
++      if (state->vis_test_enabled && !state->vis_test_inherited) {
+          sub_cmd->gfx.query_pool =
+             state->query_pools[PVR_QUERY_POOL_INDEX_OCCLUSION];
++         sub_cmd->gfx.query_first =
++            ROUND_DOWN_TO(state->vis_query, PVR_OCCLUSION_QUERY_WINDOW);
++         sub_cmd->gfx.has_query = true;
+       }
+ 
+       pvr_arch_reset_graphics_dirty_state(cmd_buffer, true);
+@@ -5452,6 +5602,7 @@ PVR_PER_ARCH(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
+ 
+          state->vis_test_enabled =
+             pBeginInfo->pInheritanceInfo->occlusionQueryEnable;
++         state->vis_test_inherited = state->vis_test_enabled;
+ 
+          if (!pBeginInfo->pInheritanceInfo->renderPass)
+             state->current_sub_cmd->is_dynamic_render = true;
+@@ -8050,6 +8201,9 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+     * which gets patched in vkCmdExecuteCommands().
+     */
+    header->pres_ispctl_dbsc &= !deferred_secondary;
++#if !defined(NDEBUG)
++   EMIT_MASK_SET(pres_ispctl_dbsc, header->pres_ispctl_dbsc);
++#endif
+ 
+    pvr_csb_write_struct(buffer_ptr, TA_STATE_HEADER, header);
+ 
+@@ -8295,7 +8449,11 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+             .type = PVR_DEFERRED_CS_COMMAND_TYPE_DBSC,
+             .dbsc = {
+                .state = ppp_state->depthbias_scissor_indices,
+-               .vdm_state = vdm_state,
++               .csb = control_stream,
++               .vdm_state_offset =
++                  (uint8_t *)vdm_state -
++                  (uint8_t *)util_dynarray_begin(
++                     &control_stream->deferred_cs_mem),
+             },
+          };
+       } else {
+@@ -8754,6 +8912,30 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+ 
+    pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
++   if (state->vis_test_enabled) {
++      uint32_t vis_reg = 0;
++
++      if (state->vis_test_inherited) {
++         state->current_sub_cmd->gfx.query_inherited = true;
++      } else {
++         result = pvr_arch_cmd_buffer_set_query_base(
++            cmd_buffer,
++            state->query_pools[PVR_QUERY_POOL_INDEX_OCCLUSION],
++            state->vis_query,
++            false);
++         if (result != VK_SUCCESS)
++            return result;
++
++         vis_reg = PVR_OCCLUSION_QUERY_REG(
++            state->vis_query - state->current_sub_cmd->gfx.query_first);
++      }
++
++      if (vis_reg != state->vis_reg) {
++         state->vis_reg = vis_reg;
++         state->dirty.vis_test = true;
++      }
++   }
++
+    result = pvr_arch_validate_xfb_state(cmd_buffer);
+    if (result != VK_SUCCESS)
+       return result;
+@@ -8797,7 +8979,7 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+    sub_cmd->view_index_wanted |= vs_data->common.multiview;
+    sub_cmd->view_index_wanted |= fs_data->common.multiview;
+ 
+-   sub_cmd->job.get_vis_results = state->vis_test_enabled;
++   sub_cmd->job.get_vis_results |= state->vis_test_enabled;
+ 
+    fstencil_keep =
+       (dynamic_state->ds.stencil.front.op.fail == VK_STENCIL_OP_KEEP) &&
+@@ -9737,6 +9919,10 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+             prim_db_elems + cmd->dbsc.state.depthbias_index;
+          const uint32_t num_dwords =
+             pvr_cmd_length(TA_STATE_HEADER) + pvr_cmd_length(TA_STATE_ISPDBSC);
++         uint32_t *const vdm_state =
++            (uint32_t *)((uint8_t *)util_dynarray_begin(
++                            &cmd->dbsc.csb->deferred_cs_mem) +
++                         cmd->dbsc.vdm_state_offset);
+          struct pvr_suballoc_bo *suballoc_bo;
+          uint32_t ppp_state[num_dwords];
+          VkResult result;
+@@ -9757,12 +9943,12 @@ pvr_execute_deferred_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+          if (result != VK_SUCCESS)
+             return result;
+ 
+-         pvr_csb_pack (&cmd->dbsc.vdm_state[0], VDMCTRL_PPP_STATE0, state) {
++         pvr_csb_pack (&vdm_state[0], VDMCTRL_PPP_STATE0, state) {
+             state.word_count = num_dwords;
+             state.addrmsb = suballoc_bo->dev_addr;
+          }
+ 
+-         pvr_csb_pack (&cmd->dbsc.vdm_state[1], VDMCTRL_PPP_STATE1, state) {
++         pvr_csb_pack (&vdm_state[1], VDMCTRL_PPP_STATE1, state) {
+             state.addrlsb = suballoc_bo->dev_addr;
+          }
+ 
+@@ -9833,9 +10019,19 @@ static VkResult pvr_execute_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+    list_addtail(&primary_sub_cmd->link, &cmd_buffer->sub_cmds);
+ 
+    switch (sec_sub_cmd->type) {
+-   case PVR_SUB_CMD_TYPE_GRAPHICS:
++   case PVR_SUB_CMD_TYPE_GRAPHICS: {
++      const struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++
+       primary_sub_cmd->gfx = sec_sub_cmd->gfx;
++
++      if (sec_sub_cmd->gfx.query_inherited && state->vis_test_enabled) {
++         primary_sub_cmd->gfx.query_pool =
++            state->query_pools[PVR_QUERY_POOL_INDEX_OCCLUSION];
++         primary_sub_cmd->gfx.query_first = state->vis_query;
++         primary_sub_cmd->gfx.has_query = true;
++      }
+       break;
++   }
+ 
+    case PVR_SUB_CMD_TYPE_QUERY:
+    case PVR_SUB_CMD_TYPE_COMPUTE:
+@@ -9865,41 +10061,8 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+       &cmd_buffer->device->pdevice->dev_info;
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    struct pvr_sub_cmd *primary_sub_cmd = state->current_sub_cmd;
+-   struct pvr_sub_cmd *first_sec_cmd;
+    VkResult result;
+ 
+-   /* Inherited queries are not supported. */
+-   assert(!state->vis_test_enabled);
+-
+-   if (list_is_empty(&sec_cmd_buffer->sub_cmds))
+-      return VK_SUCCESS;
+-
+-   first_sec_cmd =
+-      list_first_entry(&sec_cmd_buffer->sub_cmds, struct pvr_sub_cmd, link);
+-
+-   /* Kick a render if we have a new base address. */
+-   if (primary_sub_cmd->gfx.query_pool && first_sec_cmd->gfx.query_pool &&
+-       primary_sub_cmd->gfx.query_pool != first_sec_cmd->gfx.query_pool) {
+-      state->current_sub_cmd->gfx.barrier_store = true;
+-
+-      result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+-      if (result != VK_SUCCESS)
+-         return result;
+-
+-      result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
+-                                                 PVR_SUB_CMD_TYPE_GRAPHICS);
+-      if (result != VK_SUCCESS)
+-         return result;
+-
+-      primary_sub_cmd = state->current_sub_cmd;
+-
+-      /* Use existing render setup, but load color attachments from HW
+-       * Background object.
+-       */
+-      primary_sub_cmd->gfx.barrier_load = true;
+-      primary_sub_cmd->gfx.barrier_store = false;
+-   }
+-
+    list_for_each_entry (struct pvr_sub_cmd,
+                         sec_sub_cmd,
+                         &sec_cmd_buffer->sub_cmds,
+@@ -9907,12 +10070,36 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+       /* Only graphics secondary execution supported within a renderpass. */
+       assert(sec_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
++      if (sec_sub_cmd->gfx.query_inherited) {
++         const struct pvr_query_pool *pool =
++            state->vis_test_enabled
++               ? state->query_pools[PVR_QUERY_POOL_INDEX_OCCLUSION]
++               : NULL;
++
++         result =
++            pvr_arch_cmd_buffer_set_query_base(cmd_buffer,
++                                               pool,
++                                               pool ? state->vis_query : 0,
++                                               true);
++      } else if (sec_sub_cmd->gfx.query_pool) {
++         result =
++            pvr_arch_cmd_buffer_set_query_base(cmd_buffer,
++                                               sec_sub_cmd->gfx.query_pool,
++                                               sec_sub_cmd->gfx.query_first,
++                                               true);
++      } else {
++         result = VK_SUCCESS;
++      }
++
++      if (result != VK_SUCCESS)
++         return result;
++
++      primary_sub_cmd = state->current_sub_cmd;
++
+       if (!sec_sub_cmd->gfx.empty_cmd)
+          primary_sub_cmd->gfx.empty_cmd = false;
+ 
+       if (sec_sub_cmd->gfx.query_pool) {
+-         primary_sub_cmd->gfx.query_pool = sec_sub_cmd->gfx.query_pool;
+-
+          util_dynarray_append_dynarray(&state->query_indices,
+                                        &sec_sub_cmd->gfx.sec_query_indices);
+       }
+@@ -9998,23 +10185,12 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+                                 link) != sec_sub_cmd);
+ 
+          /* Kick render to store stencil. */
+-         state->current_sub_cmd->gfx.barrier_store = true;
+-         state->current_sub_cmd->gfx.empty_cmd = false;
+-
+-         result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+-         if (result != VK_SUCCESS)
+-            return result;
+-
+-         result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
+-                                                    PVR_SUB_CMD_TYPE_GRAPHICS);
++         result = pvr_cmd_buffer_split_render(cmd_buffer);
+          if (result != VK_SUCCESS)
+             return result;
+ 
+          primary_sub_cmd = state->current_sub_cmd;
+ 
+-         /* Use existing render setup, but load color attachments from HW
+-          * Background object.
+-          */
+          primary_sub_cmd->gfx.barrier_load = sec_next->gfx.barrier_load;
+          primary_sub_cmd->gfx.barrier_store = sec_next->gfx.barrier_store;
+          primary_sub_cmd->gfx.empty_cmd = false;
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_query.c b/src/imagination/vulkan/pvr_arch_cmd_query.c
+index e33b569e6c7..8717647169c 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_query.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_query.c
+@@ -170,41 +170,23 @@ static void pvr_occlusion_query_begin(struct pvr_cmd_buffer *cmd_buffer,
+    uint32_t view_count = 1;
+ 
+    /* Occlusion queries can't be nested. */
+-   assert(!state->vis_test_enabled);
++   assert(!state->vis_test_enabled || state->vis_test_inherited);
+ 
+    if (state->current_sub_cmd &&
+        state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
+-      if (!state->current_sub_cmd->gfx.query_pool) {
+-         state->current_sub_cmd->gfx.query_pool = pool;
+-      } else if (state->current_sub_cmd->gfx.query_pool != pool) {
+-         VkResult result;
+-
+-         /* Kick render. */
+-         state->current_sub_cmd->gfx.barrier_store = true;
+-
+-         result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+-         if (result != VK_SUCCESS)
+-            return;
+-
+-         result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
+-                                                    PVR_SUB_CMD_TYPE_GRAPHICS);
+-         if (result != VK_SUCCESS)
+-            return;
+-
+-         /* Use existing render setup, but load color attachments from HW
+-          * BGOBJ.
+-          */
+-         state->current_sub_cmd->gfx.barrier_load = true;
+-         state->current_sub_cmd->gfx.barrier_store = false;
+-         state->current_sub_cmd->gfx.query_pool = pool;
+-      }
++      VkResult result =
++         pvr_arch_cmd_buffer_set_query_base(cmd_buffer, pool, query, false);
++      if (result != VK_SUCCESS)
++         return;
+ 
+       view_count = pvr_cmd_buffer_state_get_view_count(state);
+    }
+ 
+    state->query_pools[PVR_QUERY_POOL_INDEX_OCCLUSION] = pool;
+    state->vis_test_enabled = true;
+-   state->vis_reg = query;
++   state->vis_test_inherited = false;
++   state->vis_query = query;
++   state->vis_query_count = view_count;
+    state->dirty.vis_test = true;
+ 
+    /* Add the index to the list for this render. */
+@@ -213,10 +195,19 @@ static void pvr_occlusion_query_begin(struct pvr_cmd_buffer *cmd_buffer,
+    }
+ }
+ 
+-static void pvr_occlusion_query_end(struct pvr_cmd_buffer *cmd_buffer)
++static void pvr_occlusion_query_end(struct pvr_cmd_buffer *cmd_buffer,
++                                    struct pvr_query_pool *pool)
+ {
+-   cmd_buffer->state.vis_test_enabled = false;
+-   cmd_buffer->state.dirty.vis_test = true;
++   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++
++   state->vis_test_enabled = false;
++   state->dirty.vis_test = true;
++
++   /* Otherwise the end of the render does this. */
++   if (!state->current_sub_cmd ||
++       state->current_sub_cmd->type != PVR_SUB_CMD_TYPE_GRAPHICS) {
++      pvr_arch_cmd_buffer_flush_occlusion_queries(cmd_buffer, pool);
++   }
+ }
+ 
+ void PVR_PER_ARCH(CmdBeginQueryIndexedEXT)(VkCommandBuffer commandBuffer,
+@@ -257,7 +248,7 @@ void PVR_PER_ARCH(CmdEndQueryIndexedEXT)(VkCommandBuffer commandBuffer,
+ 
+    switch (pool->query_type) {
+    case VK_QUERY_TYPE_OCCLUSION:
+-      pvr_occlusion_query_end(cmd_buffer);
++      pvr_occlusion_query_end(cmd_buffer, pool);
+       break;
+ 
+    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+diff --git a/src/imagination/vulkan/pvr_arch_csb.c b/src/imagination/vulkan/pvr_arch_csb.c
+index 66edec7622b..487f4625d47 100644
+--- a/src/imagination/vulkan/pvr_arch_csb.c
++++ b/src/imagination/vulkan/pvr_arch_csb.c
+@@ -269,7 +269,7 @@ VkResult pvr_arch_csb_copy(struct pvr_csb *csb_dst, struct pvr_csb *csb_src)
+       assert(!"CSB source buffer too large to do a full copy");
+    }
+ 
+-   destination = pvr_arch_csb_alloc_dwords(csb_dst, size);
++   destination = pvr_arch_csb_alloc_dwords(csb_dst, size / sizeof(uint32_t));
+    if (!destination) {
+       assert(csb_dst->status != VK_SUCCESS);
+       return csb_dst->status;
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index c9624419e42..a45020e2771 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -808,12 +808,20 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+       initial_free_list_size = PVR_SECONDARY_DEVICE_FREE_LIST_INITAL_SIZE;
+    }
+ 
++   result = pvr_bo_suballoc(&device->suballoc_vis_test,
++                            ROGUE_OQUERY_ALIGN,
++                            ROGUE_OQUERY_ALIGN,
++                            false,
++                            &device->vis_test_dummy);
++   if (result != VK_SUCCESS)
++      goto err_dec_device_count;
++
+    /* Call as early as possible so we're allocated as low an address as
+     * possible for the zero page.
+     */
+    result = pvr_init_null_pages(device);
+    if (result != VK_SUCCESS)
+-      goto err_dec_device_count;
++      goto err_free_vis_test_dummy;
+ 
+    result = pvr_free_list_create(device,
+                                  initial_free_list_size,
+@@ -929,6 +937,9 @@ err_pvr_free_list_destroy:
+ err_pvr_finish_null_pages:
+    pvr_finish_null_pages(device);
+ 
++err_free_vis_test_dummy:
++   pvr_bo_suballoc_free(device->vis_test_dummy);
++
+ err_dec_device_count:
+    p_atomic_dec(&device->instance->active_device_count);
+ 
+@@ -991,6 +1002,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_device_finish_pdsc_precomp_programs(device);
+    pvr_free_list_destroy(device->global_free_list);
+    pvr_finish_null_pages(device);
++   pvr_bo_suballoc_free(device->vis_test_dummy);
+    pvr_bo_suballocator_fini(&device->suballoc_vis_test);
+    pvr_bo_suballocator_fini(&device->suballoc_usc);
+    pvr_bo_suballocator_fini(&device->suballoc_transfer);
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index 5b71bf4e921..f10556a2a45 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -947,10 +947,13 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
+       const struct pvr_sub_cmd_gfx *sub_cmd =
+          container_of(job, const struct pvr_sub_cmd_gfx, job);
+ 
+-      if (sub_cmd->query_pool)
+-         value.addr = sub_cmd->query_pool->result_buffer->dev_addr;
+-      else
+-         value.addr = PVR_DEV_ADDR_INVALID;
++      if (sub_cmd->query_pool) {
++         value.addr = PVR_DEV_ADDR_OFFSET(
++            sub_cmd->query_pool->result_buffer->dev_addr,
++            (uint64_t)sub_cmd->query_first * PVR_OCCLUSION_QUERY_STRIDE);
++      } else {
++         value.addr = sub_cmd->query_dummy_addr;
++      }
+    }
+    stream_ptr += pvr_cmd_length(CR_ISP_OCLQRY_BASE);
+ 
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 9c9eed938e9..05addadb8e0 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -171,7 +171,21 @@ struct pvr_sub_cmd_gfx {
+     */
+    bool barrier_load;
+ 
++   /* The occlusion counters of this render start at the query query_first of
++    * query_pool, or at query_dummy_addr if there is no pool.
++    */
+    const struct pvr_query_pool *query_pool;
++   uint32_t query_first;
++   pvr_dev_addr_t query_dummy_addr;
++
++   /* True if the start of the counters can't change anymore. */
++   bool query_base_used;
++
++   /* True for a secondary with draws that count into the query that is active
++    * when it's executed.
++    */
++   bool query_inherited;
++
+    struct util_dynarray sec_query_indices;
+ 
+    /* Same as pvr_cmd_buffer_state::timestamps, for secondaries. */
+@@ -416,7 +430,8 @@ struct pvr_deferred_cs_command {
+       struct {
+          struct pvr_ppp_dbsc state;
+ 
+-         uint32_t *vdm_state;
++         struct pvr_csb *csb;
++         size_t vdm_state_offset; /* The memory of the stream can move. */
+       } dbsc;
+ 
+       struct {
+@@ -551,6 +566,9 @@ struct pvr_cmd_buffer_state {
+    const struct pvr_query_pool *query_pools[PVR_QUERY_POOL_INDEX_COUNT];
+    uint32_t query_pool_indices[PVR_QUERY_POOL_INDEX_COUNT];
+    bool vis_test_enabled;
++   bool vis_test_inherited; /* The query belongs to the primary. */
++   uint32_t vis_query;
++   uint32_t vis_query_count; /* More than one with multiview. */
+    uint32_t vis_reg;
+ 
+    struct util_dynarray query_indices;
+@@ -735,6 +753,22 @@ VkResult
+ 
+ #   define pvr_arch_cmd_buffer_end_sub_cmd PVR_PER_ARCH(cmd_buffer_end_sub_cmd)
+ 
++VkResult
++   PVR_PER_ARCH(cmd_buffer_set_query_base)(struct pvr_cmd_buffer *cmd_buffer,
++                                           const struct pvr_query_pool *pool,
++                                           uint32_t query,
++                                           bool first);
++
++#   define pvr_arch_cmd_buffer_set_query_base \
++      PVR_PER_ARCH(cmd_buffer_set_query_base)
++
++VkResult PVR_PER_ARCH(cmd_buffer_flush_occlusion_queries)(
++   struct pvr_cmd_buffer *cmd_buffer,
++   const struct pvr_query_pool *pool);
++
++#   define pvr_arch_cmd_buffer_flush_occlusion_queries \
++      PVR_PER_ARCH(cmd_buffer_flush_occlusion_queries)
++
+ void PVR_PER_ARCH(compute_generate_fence)(
+    struct pvr_cmd_buffer *cmd_buffer,
+    struct pvr_sub_cmd_compute *const sub_cmd,
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 97fef398816..3ab0e06c9ac 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -85,6 +85,9 @@ struct pvr_device {
+    struct pvr_suballocator suballoc_usc;
+    struct pvr_suballocator suballoc_vis_test;
+ 
++   /* Occlusion counter for the draws that don't belong to any query. */
++   struct pvr_suballoc_bo *vis_test_dummy;
++
+    struct {
+       struct pvr_pds_upload pds;
+       struct pvr_suballoc_bo *usc;
+diff --git a/src/imagination/vulkan/pvr_query.c b/src/imagination/vulkan/pvr_query.c
+index f49eafe9b7e..71ccff132e5 100644
+--- a/src/imagination/vulkan/pvr_query.c
++++ b/src/imagination/vulkan/pvr_query.c
+@@ -78,7 +78,7 @@ static VkResult pvr_occlusion_query_pool_setup(struct pvr_device *device,
+    uint32_t result_size;
+ 
+    /* Occlusion queries return 1 result per query. */
+-   pool->result_elem_stride = sizeof(uint32_t);
++   pool->result_elem_stride = PVR_OCCLUSION_QUERY_STRIDE;
+ 
+    result_size = pool->query_count * pool->result_elem_stride;
+    pool->result_stride = ALIGN_POT(result_size, ROGUE_OQUERY_ALIGN);
+@@ -348,7 +348,9 @@ pvr_occlusion_query_pool_get_result(struct pvr_device *device,
+    uint64_t count = 0;
+ 
+    for (uint32_t i = 0; i < core_count; i++)
+-      count += query_results[pool->result_stride * i + query_idx];
++      count += query_results[(pool->result_stride * i +
++                              pool->result_elem_stride * query_idx) /
++                             sizeof(*query_results)];
+ 
+    *count_out = count;
+ }
+diff --git a/src/imagination/vulkan/pvr_query.h b/src/imagination/vulkan/pvr_query.h
+index 4506e619adb..f6a51e31aa5 100644
+--- a/src/imagination/vulkan/pvr_query.h
++++ b/src/imagination/vulkan/pvr_query.h
+@@ -31,6 +31,16 @@ struct pvr_timestamp_result {
+ static_assert(sizeof(struct pvr_timestamp_result) == 16,
+               "The firmware needs results aligned to 16 bytes");
+ 
++/* The hardware numbers the occlusion counters with 14 bits, in units of 4
++ * bytes. The results are 16 bytes apart, so that the counters can start at any
++ * query.
++ */
++#define PVR_OCCLUSION_QUERY_STRIDE 16U
++#define PVR_OCCLUSION_QUERY_REG(query) \
++   ((query) * (PVR_OCCLUSION_QUERY_STRIDE / 4U))
++#define PVR_OCCLUSION_QUERY_WINDOW \
++   ((1U << 14) / (PVR_OCCLUSION_QUERY_STRIDE / 4U))
++
+ struct pvr_query_pool {
+    struct vk_object_base base;
+ 
+-- 
+2.47.3
+

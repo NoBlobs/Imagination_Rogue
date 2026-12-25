@@ -1,0 +1,30 @@
+From 6df110575ea68892a1743b686bd1c9e2daaa6e9a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:11:45 -0300
+Subject: [PATCH] pvr: load all of the parameters of indirect draws that aren't
+ aligned
+
+The size was rounded down if the address isn't aligned to 8 bytes, so the
+first instance had a random value.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/programs/pdsc_draw_indirect.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.c b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+index 23ece679d0c..6ed275faeef 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.c
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+@@ -576,7 +576,7 @@ void pdsc_patch_draw_indirect(pdsc_program *p,
+          .ccmcu = PDSC_CCMCU_LD_NORMAL,
+ 
+          .cmode = PDSC_CMODE_LD_CACHED,
+-         .count8 = 2 + (args->indirect_buffer_align / 2),
++         .count8 = DIV_ROUND_UP((4 + args->indirect_buffer_align), 2),
+       };
+ 
+       patches[patch++] = (pdsc_patch){
+-- 
+2.47.3
+

@@ -27,7 +27,9 @@ writing ``1`` to ``*fwptr(osdata.power_sync_fw_addr)``:
   ``1``.
 
 A power-off between a geometry and its fragment is not handled: the fragment
-fails and its job is lost (:exp:`E071`, Q47).
+fails and its job is lost (:exp:`E071`, Q47). The kernel patch
+``patchs-bug-fix/06-power-between-geometry-and-fragment`` avoids it: the driver
+keeps the GPU on until the fragment is submitted.
 
 Per-job dust power (``POW_RASCALDUST``) is not needed because mainline
 ``powervr`` does not enable it; dusts are powered on at boot and after HWR.
@@ -75,7 +77,14 @@ Verified in :exp:`E025`:
 
 * **Time correlation**: appends an entry to ``gpu_util_fwcb.time_corr[]`` at
   every boot and on ``KCCB_CORECLKSPEEDCHANGE``, then bumps
-  ``time_corr_seq_count``.
+  ``time_corr_seq_count``. A host that wants timestamps adds an entry with its
+  own time after each boot.
+* **Timestamps** (:exp:`E072`): ``POST_TIMESTAMP`` writes the time in
+  nanoseconds, counted from the newest entry of ``time_corr[]``, and then a word
+  that says that it is available, to a GPU address of the client
+  (``gpu_write_timestamp()`` in ``src/mmu.c``). The payload of the command is
+  **local** (``struct cmd_post_timestamp``): the public header only names the
+  command. The kernel patch is ``patchs-linux/patchs-vk1.4/03-job-timestamp``.
 * **Utilisation**: accumulates elapsed nanoseconds into
   ``stats_counters[ACTIVE | BLOCKED | IDLE]``, updates
   ``last_word = time | state``, updates ``sysdata.start_idle_time`` on idle,

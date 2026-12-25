@@ -1,0 +1,84 @@
+From 9b0d893671ef6941f24cf784270b84b6227bd643 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:34:40 -0300
+Subject: [PATCH] pvr, pco: read the color attachments in rasterization order
+
+The pixels of the fragments that blend are already shaded in order. Do the
+same for the fragments that read the attachments of the tile, if the pipeline
+has VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT,
+so that applications don't need a barrier between the draws.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h             | 6 ++++++
+ src/imagination/pco/pco_nir.c              | 7 +++++++
+ src/imagination/vulkan/pvr_arch_pipeline.c | 4 ++++
+ 3 files changed, 17 insertions(+)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 615785b..6cdb41b 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -196,6 +196,11 @@ typedef struct _pco_fs_data {
+    uint8_t ia_tile_buffers;
+    uint8_t ia_has_stencil;
+ 
++   /** Whether each fragment has to read what the ones before it wrote, without
++    * barriers.
++    */
++   bool ordered_ias;
++
+    unsigned num_tile_buffers;
+ 
+    pco_range meta;
+@@ -233,6 +238,7 @@ typedef struct _pco_fs_data {
+       bool pntc; /** Whether the shader uses point coord. */
+       bool phase_change; /** Whether the shader does a phase change. */
+       bool fbfetch; /** Whether the shader fetches from the framebuffer. */
++      bool onchip_ia; /** Whether the shader reads input attachments on-chip. */
+       bool depth_feedback;
+       bool depth_clamp;
+       bool discard;
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 48e94c3..56c61e9 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -266,6 +266,12 @@ static bool gather_fs_data_pass(struct nir_builder *b,
+       BITSET_SET(b->shader->info.system_values_read, SYSTEM_VALUE_FRONT_FACE);
+       break;
+ 
++   case nir_intrinsic_load_output:
++      /* See the on-chip input attachments in pco_nir_tex.c. */
++      if (nir_intrinsic_io_semantics(intr).location == FRAG_RESULT_COLOR)
++         data->fs.uses.onchip_ia = true;
++      break;
++
+    default:
+       break;
+    }
+@@ -296,6 +302,7 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
+ 
+    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
+    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
++   data->fs.uses.fbfetch |= data->fs.ordered_ias && data->fs.uses.onchip_ia;
+ 
+    data->fs.uses.sample_shading |= nir->info.fs.uses_sample_shading;
+    data->fs.uses.sample_shading |= data->fs.uses.sample_locations;
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 650c739..2fe3b81 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2487,6 +2487,10 @@ pvr_init_fs_state(pco_data *data,
+        device->vk.enabled_features.depthClampZeroOne) ||
+       (state->rs && state->rs->depth_clamp_enable));
+ 
++   /* The fragments that blend are already in order. */
++   data->fs.ordered_ias =
++      state->rasterization_order_access & VK_IMAGE_ASPECT_COLOR_BIT;
++
+    pvr_init_fs_blend(data, state->cb);
+    pvr_init_fs_tile_buffers(data);
+ 
+-- 
+2.47.3
+

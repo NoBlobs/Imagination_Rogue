@@ -1,0 +1,22 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x=256) in;
+layout(push_constant) uniform PC { uint pcv[64]; };
+shared uint s[256];
+layout(set=0,binding=0) uniform U0 { uvec4 v[4096]; } u0[2]; layout(set=0,binding=1) buffer B0 { uint v[]; } b0[2];
+layout(set=1,binding=0) uniform U1 { uvec4 v[4096]; } u1[2]; layout(set=1,binding=1) buffer B1 { uint v[]; } b1[2];
+layout(set=2,binding=0) uniform U2 { uvec4 v[4096]; } u2[2]; layout(set=2,binding=1) buffer B2 { uint v[]; } b2[2];
+layout(set=3,binding=0) uniform U3 { uvec4 v[4096]; } u3[2]; layout(set=3,binding=1) buffer B3 { uint v[]; } b3[2];
+layout(set=4,binding=0) uniform U4 { uvec4 v[4096]; } u4[2]; layout(set=4,binding=1) buffer B4 { uint v[]; } b4[2];
+layout(set=5,binding=0) uniform U5 { uvec4 v[4096]; } u5[2]; layout(set=5,binding=1) buffer B5 { uint v[]; } b5[2];
+layout(set=6,binding=0) uniform U6 { uvec4 v[4096]; } u6[2]; layout(set=6,binding=1) buffer B6 { uint v[]; } b6[2];
+void main(){ uint l=gl_LocalInvocationIndex, g=gl_GlobalInvocationID.x; s[l]=l*3+pcv[l%64]; barrier(); uint t=0; for(uint i=0;i<256;i++) t+=s[i]*(i+1); barrier(); s[(l+1)%256]=t+g; barrier(); t=s[l];
+ t+=u0[0].v[4095].w+u0[1].v[l].x+b0[0].v[l]; b0[1].v[g]=t;
+ t+=u1[0].v[4095].w+u1[1].v[l].x+b1[0].v[l]; b1[1].v[g]=t;
+ t+=u2[0].v[4095].w+u2[1].v[l].x+b2[0].v[l]; b2[1].v[g]=t;
+ t+=u3[0].v[4095].w+u3[1].v[l].x+b3[0].v[l]; b3[1].v[g]=t;
+ t+=u4[0].v[4095].w+u4[1].v[l].x+b4[0].v[l]; b4[1].v[g]=t;
+ t+=u5[0].v[4095].w+u5[1].v[l].x+b5[0].v[l]; b5[1].v[g]=t;
+ t+=u6[0].v[4095].w+u6[1].v[l].x+b6[0].v[l]; b6[1].v[g]=t;
+}

@@ -6,7 +6,7 @@ Scheduler and kicks
 ===================
 
 This page describes client CCB scheduling in ``src/sched.c``, BIF catalogue
-management and compute/transfer kicks in ``src/kick.c``, and the experimental
+management and compute/transfer kicks in ``src/kick.c``, and the
 geometry/fragment render kicks in ``src/geom.c`` and ``src/frag.c``.
 
 Data master support summary
@@ -31,14 +31,12 @@ Data master support summary
    * - ``GEOM``
      - 2
      - ``GEOM`` (201)
-     - Experimental with ``-DEXP_TA`` (``src/geom.c``); retired immediately
-       in the default build
+     - **Works** (``src/geom.c``, :exp:`E041`)
    * - ``FRAG``
      - 3
      - ``TQ_3D`` (202), ``FRAG`` (203), ``FRAG_PR`` (204)
-     - ``TQ_3D`` **works** in default build (:exp:`E023`). ``FRAG``
-       experimental with ``-DEXP_TA`` (``src/frag.c``, :exp:`E038`);
-       ``FRAG_PR`` retired immediately
+     - **Work**: ``TQ_3D`` (:exp:`E023`), ``FRAG`` (``src/frag.c``,
+       :exp:`E041`) and ``FRAG_PR`` (:exp:`E043`, :exp:`E073`)
    * - ``CDM``
      - 4
      - ``CDM`` (205)
@@ -51,11 +49,27 @@ Context table and client CCB walk (``src/sched.c``)
 ===================================================
 
 ``sched_kick()`` (called from ``KCCB_KICK``) finds or allocates an entry in
-``ctxs[64]`` keyed by ``context_fw_addr`` (``rogue_fwif_fwcommoncontext``),
+``ctxs[256]`` keyed by ``context_fw_addr`` (``rogue_fwif_fwcommoncontext``),
 increments ``submitted_commands`` on up to 3 cleanup control blocks (queuing
 them in an 8-entry per-context FIFO), updates ``write_offset`` and
 ``wrap_mask`` in the context's cCCB control block, marks the context pending,
 and invokes ``sched_run()``.
+
+The table does not limit how many contexts can be alive, only how many can have
+commands pending at once. When every entry is in use, a new context takes the
+entry of an idle one (empty cCCB, no task running), which the next kick of that
+context adds again. A kick is dropped only when all 256 entries have commands
+pending; it is traced as ``DBG_4`` with ``0xE0440300``, the context and the
+number of kicks dropped so far. The walks stop at the last entry in use
+(``ctxs_top``), so a large table costs little while few contexts exist.
+
+While a ``KCCB_MMUCACHE`` waits for the running tasks, ``g.hold_kicks`` keeps new
+ones from starting. Only the BXM-4-64 waits, as a workaround for a page fault at
+address 0 (:exp:`36.56.104.183/E004`, Q48): at most ``BVNC_MMU_INVAL_WAIT_US``
+(100 ms; the host gives the command 1 s), and not while a geometry handles an
+out-of-memory event, which may need the host. A task that outlasts the wait is
+traced as ``DBG_2`` with ``0xE1004001`` and is not waited for again. Build with
+``EXP="-DBVNC_MMU_INVAL_WAIT_US=0"`` to compare without it.
 
 Each cCCB command begins with a ``0x28``-byte ``rogue_fwif_ccb_cmd_header``
 (magic ``0x2ABC`` in high half, bit ``0x8000`` marking a task, ``cmd_size``
@@ -74,7 +88,8 @@ bytes of payload; next offset ``(roff + 0x28 + cmd_size) & wrap_mask``):
        FENCE / FENCE_PR             -> all UFOs satisfied? else stop & record last_failed_ufo
        UPDATE / RMW / UNFENCED_*    -> write (or add) values, notify host
        PRIORITY                     -> update ctx.priority
-       PADDING / POST_TIMESTAMP     -> skip
+       POST_TIMESTAMP               -> write the host time to the client's memory
+       PADDING                      -> skip
 
 UFO semantics:
 
@@ -113,7 +128,9 @@ Before kicking a DM, the context's ``fwmemcontext.pc_dev_paddr`` is bound to
 one of ``BIF_CAT_BASE1..7`` (slot 0 is never used for clients):
 
 * An already-bound context reuses its slot.
-* Otherwise a free slot (not used by a busy DM) is chosen round-robin, the
+* Otherwise the least recently used slot that no busy DM uses is chosen, and
+  one that a DM still selects in ``CAT_BASE_INDEX`` only if there is no other
+  (:exp:`36.56.104.183/E006`). Then the
   SLC is flushed (:exp:`E015`), ``BIF_CAT_BASEn = pc & 0xFF_FFFF_F000`` is
   written, ``BIF_CTRL_INVAL = 0xF`` invalidates PT/PD/PC/TLB, and the slot
   index is stored back into ``fwmemcontext.page_cat_base_reg_set``.
@@ -155,7 +172,9 @@ Follows the transfer table in :dc:`kick-compute-and-3d` (verified in
      (``isp_mtile_base``), ``0x0F28`` (``isp_rgn``) and ``0x0FC8/0x0FCC =
      0/0xE4`` (writing them unconditionally caused PBE writes to address 0;
      :exp:`E022`).
-   * Write ``0x0FA8/0x0FAC = 0x88888888`` only if ``isp_aa & 3``; write
+   * Write ``0x0FA8/0x0FAC = 0x88888888`` only if ``isp_aa & 3``; otherwise
+     write ``0x0FA0 = 0x88``, because a multisampled render leaves its sample
+     positions there (:exp:`36.56.104.183/E006`); write
      ``0x0388 = 0``; leave ``0x06B0`` (``PDS_BGRND2``) untouched.
    * Set tiles-in-flight ``0x0FD8 = min(ISP_CTL[15:12] + 1, 2)``.
    * Program PBE in two planar banks: ``WORD0_MRTn = 0x1510 + 8n`` and

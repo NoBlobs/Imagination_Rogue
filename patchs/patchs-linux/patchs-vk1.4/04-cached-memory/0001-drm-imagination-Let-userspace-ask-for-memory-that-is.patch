@@ -1,0 +1,136 @@
+From 10344baa77892f999e4c7e91bc1cf15064a51fe1 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:27:41 -0300
+Subject: [PATCH] drm/imagination: Let userspace ask for memory that is cached
+ on the CPU
+
+All of the memory is mapped write-combined unless the device is DMA
+coherent, so reading what the GPU wrote is slow: every load goes to the
+main memory. Vulkan applications look for HOST_CACHED memory for that.
+
+Add DRM_PVR_BO_CPU_CACHED. The kernel already has objects like that for
+the coherent devices, and already syncs them when they're created. After
+that, userspace cleans and invalidates the CPU caches of the parts that it
+uses, which CPUs like these let it do without a system call.
+
+Refuse to export these objects, since the importer doesn't know that it
+would have to do the same.
+
+This is part of the driver version 1.2, like the state of the contexts.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_drv.h |  3 ++-
+ drivers/gpu/drm/imagination/pvr_gem.c | 15 ++++++++++++++-
+ drivers/gpu/drm/imagination/pvr_gem.h |  5 +++--
+ include/uapi/drm/pvr_drm.h            | 11 +++++++++--
+ 4 files changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.h b/drivers/gpu/drm/imagination/pvr_drv.h
+index cb802b89f..6a979d8f8 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.h
++++ b/drivers/gpu/drm/imagination/pvr_drv.h
+@@ -15,7 +15,8 @@
+  *  - 1.0: Initial interface
+  *  - 1.1: Add DRM_PVR_DEV_QUERY_FW_INFO_GET query
+  *  - 1.2: Add DRM_IOCTL_PVR_GET_CONTEXT_STATE, timestamp_addr to struct
+- *         drm_pvr_job and flags to struct drm_pvr_dev_query_fw_info
++ *         drm_pvr_job, flags to struct drm_pvr_dev_query_fw_info and
++ *         DRM_PVR_BO_CPU_CACHED
+  */
+ #define PVR_DRIVER_MAJOR 1
+ #define PVR_DRIVER_MINOR 2
+diff --git a/drivers/gpu/drm/imagination/pvr_gem.c b/drivers/gpu/drm/imagination/pvr_gem.c
+index d8660d6a8..c4ff2bb8d 100644
+--- a/drivers/gpu/drm/imagination/pvr_gem.c
++++ b/drivers/gpu/drm/imagination/pvr_gem.c
+@@ -38,6 +38,13 @@ static struct dma_buf *pvr_gem_export(struct drm_gem_object *obj, int flags)
+ 	if (pvr_obj->flags & DRM_PVR_BO_PM_FW_PROTECT)
+ 		return ERR_PTR(-EPERM);
+ 
++	/*
++	 * Whoever imports the object can't know that only its owner keeps the
++	 * CPU caches coherent.
++	 */
++	if (pvr_obj->flags & DRM_PVR_BO_CPU_CACHED)
++		return ERR_PTR(-EPERM);
++
+ 	return drm_gem_prime_export(obj, flags);
+ }
+ 
+@@ -111,6 +118,11 @@ pvr_gem_object_flags_validate(u64 flags)
+ 			return false;
+ 	}
+ 
++	/* Only userspace mappings have to be cached on request. */
++	if ((flags & DRM_PVR_BO_CPU_CACHED) &&
++	    !(flags & DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS))
++		return false;
++
+ 	return true;
+ }
+ 
+@@ -359,7 +371,8 @@ pvr_gem_object_create(struct pvr_device *pvr_dev, size_t size, u64 flags)
+ 	if (size == 0 || !pvr_gem_object_flags_validate(flags))
+ 		return ERR_PTR(-EINVAL);
+ 
+-	if (device_get_dma_attr(drm_dev->dev) == DEV_DMA_COHERENT)
++	if ((flags & DRM_PVR_BO_CPU_CACHED) ||
++	    device_get_dma_attr(drm_dev->dev) == DEV_DMA_COHERENT)
+ 		flags |= PVR_BO_CPU_CACHED;
+ 
+ 	shmem_obj = drm_gem_shmem_create(drm_dev, size);
+diff --git a/drivers/gpu/drm/imagination/pvr_gem.h b/drivers/gpu/drm/imagination/pvr_gem.h
+index 4286e047a..ccc33923d 100644
+--- a/drivers/gpu/drm/imagination/pvr_gem.h
++++ b/drivers/gpu/drm/imagination/pvr_gem.h
+@@ -48,6 +48,7 @@ struct pvr_file;
+  *       this flag to override this behaviour and map the object cached. If the dma_coherent
+  *       property is present in devicetree, all allocations will be mapped as if this flag was set.
+  *       This does not require any additional consideration at allocation time.
++ *       DRM_PVR_BO_CPU_CACHED sets it too.
+  *
+  * Firmware options
+  *    :PVR_BO_FW_NO_CLEAR_ON_RESET: By default, all FW objects are cleared and reinitialised on hard
+@@ -59,8 +60,8 @@ struct pvr_file;
+ 
+ #define PVR_BO_KERNEL_FLAGS_MASK (PVR_BO_CPU_CACHED | PVR_BO_FW_NO_CLEAR_ON_RESET)
+ 
+-/* Bits 61..3 are undefined. */
+-/* Bits 2..0 are defined in the UAPI. */
++/* Bits 61..4 are undefined. */
++/* Bits 3..0 are defined in the UAPI. */
+ 
+ /* Other utilities. */
+ #define PVR_BO_UNDEFINED_MASK ~(PVR_BO_KERNEL_FLAGS_MASK | DRM_PVR_BO_FLAGS_MASK)
+diff --git a/include/uapi/drm/pvr_drm.h b/include/uapi/drm/pvr_drm.h
+index 512514043..a37d97238 100644
+--- a/include/uapi/drm/pvr_drm.h
++++ b/include/uapi/drm/pvr_drm.h
+@@ -567,14 +567,21 @@ struct drm_pvr_ioctl_dev_query_args {
+  * CPU mapping options
+  *    :DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS: Allow userspace to map and access the contents of this
+  *       memory. It is not valid to specify this flag with DRM_PVR_BO_PM_FW_PROTECT.
++ *    :DRM_PVR_BO_CPU_CACHED: Map this memory cached on the CPU. By default, it is write-combined,
++ *       which is slow to read. Unless the device is DMA coherent, userspace has to clean the CPU
++ *       caches after writing and before the device reads, and to invalidate them after the device
++ *       writes and before reading. The kernel only does that when the object is created. It is only
++ *       valid with DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS, and the object can't be exported. Since
++ *       version 1.2.
+  */
+ #define DRM_PVR_BO_BYPASS_DEVICE_CACHE _BITULL(0)
+ #define DRM_PVR_BO_PM_FW_PROTECT _BITULL(1)
+ #define DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS _BITULL(2)
+-/* Bits 3..63 are reserved. */
++#define DRM_PVR_BO_CPU_CACHED _BITULL(3)
++/* Bits 4..63 are reserved. */
+ 
+ #define DRM_PVR_BO_FLAGS_MASK (DRM_PVR_BO_BYPASS_DEVICE_CACHE | DRM_PVR_BO_PM_FW_PROTECT | \
+-			       DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS)
++			       DRM_PVR_BO_ALLOW_CPU_USERSPACE_ACCESS | DRM_PVR_BO_CPU_CACHED)
+ 
+ /**
+  * struct drm_pvr_ioctl_create_bo_args - Arguments for %DRM_IOCTL_PVR_CREATE_BO
+-- 
+2.47.3
+

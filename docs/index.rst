@@ -7,9 +7,9 @@ Imagination Rogue B-Series free firmware documentation
 
 This is the project documentation for the free (GPLv3, GNU C23) firmware that
 runs on the internal MIPS microcontroller of **Imagination Rogue B-Series**
-GPUs. It is a clean-room implementation running under the unmodified mainline
-Linux ``powervr`` driver (apart from the experimental BVNC entry and SoC
-enablement) and the Mesa ``pvr`` Vulkan driver. One source tree builds a
+GPUs. It is a clean-room implementation running under the mainline
+Linux ``powervr`` driver (with the experimental BVNC entry and the SoC
+enablement; bug fixes and the additions for Vulkan 1.4 are optional patches) and the Mesa ``pvr`` Vulkan driver. One source tree builds a
 firmware per GPU core (``make BVNC=<b.v.n.c>``, :doc:`firmware/build-and-toolchain`):
 
 .. list-table::
@@ -23,12 +23,12 @@ firmware per GPU core (``make BVNC=<b.v.n.c>``, :doc:`firmware/build-and-toolcha
    * - **BXE-2-32**
      - ``36.29.52.182``
      - SpacemiT K1
-     - Runs on the board (status below)
+     - Runs Vulkan on the board (status below)
    * - **BXM-4-64**
      - ``36.56.104.183``
      - SpacemiT K3
-     - Builds (boot, exception code and GPU unit initialisation written
-       from its specification); not run on a K3 yet
+     - Runs Vulkan on the board, with the same results
+       (:exp:`36.56.104.183/E003`)
 
 The documentation is written directly from the implementation in ``src/``,
 the host integration on the ``IMG-BXE-2-32`` Linux branch, and black-box
@@ -57,13 +57,15 @@ or investigated through experiments on our own firmware.
    firmware/index
    acceptance-tests/index
    firmware-source/index
-   Git Repository <https://github.com/NoBlobs/Imagination_BXE-2-32>
+   Git Repository <https://github.com/NoBlobs/Imagination_Rogue>
 
 Current status
 ==============
 
-BXE-2-32 on a Banana Pi BPI-F3 (SpacemiT K1), kernel ``7.4.0-rc1-img`` (branch
-``IMG-BXE-2-32``), mainline ``powervr``, Mesa ``pvr``.
+State on 2026-12-25, for both GPUs unless noted: the BXE-2-32 on a Banana Pi BPI-F3
+(SpacemiT K1) and the BXM-4-64 on a K3 Pico-ITX (SpacemiT K3), Linux 7.4 with the
+patches of ``patchs/patchs-linux``, and Mesa ``pvr`` with the ones of
+``patchs/patchs-mesa``.
 
 .. list-table::
    :header-rows: 1
@@ -71,48 +73,30 @@ BXE-2-32 on a Banana Pi BPI-F3 (SpacemiT K1), kernel ``7.4.0-rc1-img`` (branch
 
    * - Area
      - State
-   * - Boot, MIPS TLB/remap, ``firmware_started`` handshake
-     - Works (``FW version v1.1 (build 1 OS)``,
-       ``[drm] Initialized powervr 1.0.0 for cac00000.gpu``)
-   * - GPU bring-up (``gpu_init.c``)
-     - Works: dust power, SLC bypass, PDS/USC exec bases, unit defaults,
-       init handshakes, MTS association (:exp:`E013`)
-   * - Kernel CCB, FWCCB, host IRQ, trace buffer
-     - Works: BG task per KCCB batch (:exp:`E016`), host-decoded trace in
-       debugfs
+   * - Boot, MIPS TLB/remap, ``firmware_started`` handshake, trace buffer
+     - Works (``FW version v1.2 (build 1 OS)``)
+   * - Kernel CCB, FWCCB, host IRQ
+     - Works
+   * - Client CCB, UFO fences/updates, BIF slots
+     - Works. With more than 7 contexts at the same time the BXM-4-64 sometimes
+       hangs a transfer (:exp:`36.56.104.183/E006`, Q51)
    * - Runtime PM (idle → power off → warm boot)
-     - Works: full cycle verified on the board (:exp:`E005`)
-   * - Vulkan enumeration (``vulkaninfo``)
-     - Works: ``PowerVR B-Series BXE-2-32 MC1``
-   * - Client CCB, UFO fences/updates, BIF slots, MTS IRQ task
-     - Works: HW2 IRQ task fires on every completion (:exp:`E018`)
-   * - Compute (CDM) jobs
-     - **Works**: ``compute.pipeline.basic`` 73/73 supported,
-       ``indirect_dispatch`` 24/24, ``builtin_var`` 11/11 (:exp:`E021`,
-       :exp:`E023`)
-   * - Transfer (``TQ_3D``) jobs
-     - **Works**: ``api.fill_and_update_buffer`` 72/72,
-       ``buffer_to_buffer`` 8/8 (:exp:`E023`); most of
-       ``api.copy_and_blit.core`` passes (:exp:`E026`)
-   * - Per-DM completion flush
-     - Works: front-end, USC/PDS, TPU, MCU fence and SLC flush before
-       retiring every fragment/transfer/compute job (:exp:`E023`)
+     - Works, except between a geometry and its fragment (:exp:`E071`, Q47)
+   * - Compute, transfer
+     - Work
+   * - Geometry and fragment, render-target arrays, partial renders
+     - Work. Partial renders need a patch for Mesa (:exp:`E073`)
    * - Hardware recovery (HWR)
-     - Works: MMU fault or watchdog (``max_deadline_ms``) → ``SOFT_RESET``
-       pulse → units re-init → discard in ~0.28 ms (:exp:`E019`, :exp:`E021`)
-   * - Statistics and robustness
-     - Works: GPU utilisation, time correlation, HWR log, FWCCB
-       context-reset notification (:exp:`E025`)
-   * - Geometry (TA) and fragment (3D) kicks
-     - Experimental (``make EXP=-DEXP_TA``, ``src/geom.c``, ``src/frag.c``):
-       ``simple_draw`` 4/4, ``api.smoke`` 8/8, ``basic_draw`` 203 pass /
-       0 fail, depth load/store (:exp:`E038`). Open: input-attachment
-       renders (:exp:`E039`, :exp:`E040`), ``FRAG_PR``, multi-kick geometry,
-       OOM/grow and partial renders. The default build still retires them at
-       once.
+     - Works. A hang without a page fault is only found by the 30 s deadline
+       (:exp:`E070`, Q45)
+   * - Statistics, time correlation, timestamps of jobs
+     - Work. Timestamps need the kernel patches (:exp:`E072`)
+   * - Preemption (context switch)
+     - Experimental, off by default (:exp:`E057`, :exp:`E060`)
+   * - ``testGpuFwVulkan all``
+     - No failure on either GPU (:doc:`acceptance-tests/testgpufwvulkan`)
 
-See :doc:`firmware/status-and-experiments` for the full experiment log
-summary and next steps.
+See :doc:`firmware/status-and-experiments` for what is open.
 
 Provenance labels
 =================

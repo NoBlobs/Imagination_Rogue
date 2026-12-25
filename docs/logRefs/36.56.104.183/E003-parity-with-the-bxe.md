@@ -37,5 +37,5 @@ E001, say nothing about partial renders.
 
 ## Open
 
-- The cause of the black image (E069 of the BXE-2-32).
+- The cause of the black image (E069 of the BXE-2-32). Found in Mesa, see E073 of that GPU.
 - The questions of Q46 and Q47.

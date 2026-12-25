@@ -1,0 +1,835 @@
+From a09f6fd4849662b0bc4869e2c15a4d99d41e0d17 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:28:49 -0300
+Subject: [PATCH] pco: support 8 and 16-bit integers and their access in
+ buffers
+
+Do all the arithmetic in 32 bits. A small value is in the low bits of a
+register and the other bits are undefined, so they are only extended when it
+is converted to 32 bits.
+
+A load reads the aligned word that has the value and extracts it. A store uses
+the data size field of the instruction, because other invocations can be
+writing the rest of the word at the same time.
+
+Shared memory is made of registers that can't be written in part, so there
+each small component has 32 bits. The same is true for scratch memory.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_internal.h       |   6 +
+ src/imagination/pco/pco_map.py           |  36 +++
+ src/imagination/pco/pco_nir.c            |  40 ++-
+ src/imagination/pco/pco_nir_algebraic.py |  23 ++
+ src/imagination/pco/pco_nir_io.c         | 364 +++++++++++++++++++++++
+ src/imagination/pco/pco_ops.py           |   2 +
+ src/imagination/pco/pco_schedule.c       |   3 +-
+ src/imagination/pco/pco_trans_nir.c      | 130 +++++---
+ 8 files changed, 556 insertions(+), 48 deletions(-)
+
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 10fbf87e213..440aa27e109 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1837,6 +1837,12 @@ bool pco_nir_lower_robust_txf(nir_shader *shader, pco_data *data);
+ 
+ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+ bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
++bool pco_nir_lower_small_access(nir_shader *shader);
++
++bool pco_nir_lower_small_ints(nir_shader *shader);
++
++bool pco_nir_widen_small_shared_vars(nir_shader *shader);
++
+ bool pco_nir_lower_variable_ptrs(nir_shader *shader);
+ 
+ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
+diff --git a/src/imagination/pco/pco_map.py b/src/imagination/pco/pco_map.py
+index cca59f85418..db99cb83f51 100644
+--- a/src/imagination/pco/pco_map.py
++++ b/src/imagination/pco/pco_map.py
+@@ -2870,6 +2870,42 @@ group_map(O_TSTZ,
+    ]
+ )
+ 
++group_map(O_ST8,
++   hdr=(I_IGRP_HDR_MAIN, [
++      ('oporg', 'be'),
++      ('olchk', OM_OLCHK),
++      ('w1p', False),
++      ('w0p', False),
++      ('cc', OM_EXEC_CND),
++      ('end', OM_END),
++      ('atom', OM_ATOM),
++      ('rpt', 1)
++   ]),
++   enc_ops=[('backend', O_ST, [], [SRC(0), 'pco_ref_imm8(PCO_DSIZE_8BIT)', SRC(1), SRC(2), SRC(3), SRC(4)], [(OM_MCU_CACHE_MODE_ST, OM_MCU_CACHE_MODE_ST), (OM_IDF, OM_IDF)])],
++   srcs=[
++      ('s[0]', ('backend', SRC(0)), 's0'),
++      ('s[3]', ('backend', SRC(4)), 's3')
++   ]
++)
++
++group_map(O_ST16,
++   hdr=(I_IGRP_HDR_MAIN, [
++      ('oporg', 'be'),
++      ('olchk', OM_OLCHK),
++      ('w1p', False),
++      ('w0p', False),
++      ('cc', OM_EXEC_CND),
++      ('end', OM_END),
++      ('atom', OM_ATOM),
++      ('rpt', 1)
++   ]),
++   enc_ops=[('backend', O_ST, [], [SRC(0), 'pco_ref_imm8(PCO_DSIZE_16BIT)', SRC(1), SRC(2), SRC(3), SRC(4)], [(OM_MCU_CACHE_MODE_ST, OM_MCU_CACHE_MODE_ST), (OM_IDF, OM_IDF)])],
++   srcs=[
++      ('s[0]', ('backend', SRC(0)), 's0'),
++      ('s[3]', ('backend', SRC(4)), 's3')
++   ]
++)
++
+ group_map(O_ST32,
+    hdr=(I_IGRP_HDR_MAIN, [
+       ('oporg', 'be'),
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 5cbda1cd7f1..ec23a01bdcc 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -489,6 +489,10 @@ static bool should_vectorize_mem_cb(unsigned align_mul,
+    if (bit_size > 32 || hole_size > 0)
+       return false;
+ 
++   /* Small types are never accessed as vectors. */
++   if (bit_size < 32 || low->def.bit_size < 32 || high->def.bit_size < 32)
++      return false;
++
+    if (!nir_num_components_valid(num_components))
+       return false;
+ 
+@@ -652,6 +656,9 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+          .lower_boolean_shuffle = true,
+       });
+ 
++   if (!internal)
++      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++
+    NIR_PASS(_, nir, pco_nir_lower_subgroups);
+ 
+    NIR_PASS(_,
+@@ -1040,6 +1047,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    NIR_PASS(_, nir, nir_opt_sink, move_options);
+    NIR_PASS(_, nir, nir_opt_move, move_options);
+ 
++   NIR_PASS(_, nir, pco_nir_widen_small_shared_vars);
++
+    NIR_PASS(_,
+             nir,
+             nir_lower_vars_to_explicit_types,
+@@ -1051,12 +1060,6 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+             nir_lower_explicit_io,
+             nir_var_mem_push_const | nir_var_mem_shared,
+             nir_address_format_32bit_offset);
+-   NIR_PASS(_,
+-            nir,
+-            nir_lower_io_to_scalar,
+-            nir_var_mem_push_const | nir_var_mem_shared,
+-            NULL,
+-            NULL);
+ 
+    if (data->common.robust_buffer_access || data->common.robust_image_access) {
+       NIR_PASS(_,
+@@ -1067,6 +1070,19 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       NIR_PASS(_, nir, pco_nir_lower_robust_txf, data);
+    }
+ 
++   if (!internal) {
++      /* After the robustness, which has to check the size of the access. */
++      NIR_PASS(_, nir, pco_nir_lower_small_access);
++      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++   }
++
++   NIR_PASS(_,
++            nir,
++            nir_lower_io_to_scalar,
++            nir_var_mem_push_const | nir_var_mem_shared,
++            NULL,
++            NULL);
++
+    if (nir->info.stage == MESA_SHADER_COMPUTE &&
+        (PCO_DEBUG(GLOBAL_SHMEM) ||
+         should_spill_shmem(ctx, nir->info.shared_size))) {
+@@ -1320,6 +1336,18 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+ 
+    pco_nir_opt(ctx, nir, data, false);
+ 
++   /* The algebraic optimizations can remove the extension of a small integer
++    * before it is used, so this has to come after them.
++    */
++   if (!internal) {
++      NIR_PASS(_, nir, pco_nir_lower_small_ints);
++      NIR_PASS(_, nir, nir_lower_alu_to_scalar, NULL, NULL);
++      NIR_PASS(_, nir, nir_opt_constant_folding);
++      NIR_PASS(_, nir, nir_lower_load_const_to_scalar);
++      NIR_PASS(_, nir, nir_opt_copy_prop);
++      NIR_PASS(_, nir, nir_opt_dce);
++   }
++
+    NIR_PASS(_, nir, nir_lower_all_phis_to_scalar);
+ 
+    /* Temporary: lower phi undefs to zero because at this stage we don't want to
+diff --git a/src/imagination/pco/pco_nir_algebraic.py b/src/imagination/pco/pco_nir_algebraic.py
+index 60e0694de25..97c0af9e9e3 100644
+--- a/src/imagination/pco/pco_nir_algebraic.py
++++ b/src/imagination/pco/pco_nir_algebraic.py
+@@ -59,6 +59,29 @@ lower_b2b = [
+ 
+ lower_algebraic.extend(lower_b2b)
+ 
++# The conversions to small integers go through 32 bits.
++for size in [8, 16]:
++   lower_algebraic.extend([
++      ((f'f2i{size}', a), (f'u2u{size}', ('f2i32', a))),
++      ((f'f2u{size}', a), (f'u2u{size}', ('f2u32', a))),
++      ((f'b2i{size}', a), (f'u2u{size}', ('b2i32', a))),
++   ])
++
++# i2i16 can't have a 32-bit source, so extend with a separate instruction.
++lower_algebraic.append((('i2i16', 'a@8'), ('u2u16', ('i2i32', a))))
++
++lower_algebraic.extend([
++   (('pack_32_2x16_split', a, b), ('ior', ('u2u32', a), ('ishl', ('u2u32', b), 16))),
++   (('unpack_32_2x16_split_x', a), ('u2u16', a)),
++   (('unpack_32_2x16_split_y', a), ('u2u16', ('ushr', a, 16))),
++   (('pack_32_2x16', a), ('ior', ('u2u32', 'a.x'), ('ishl', ('u2u32', 'a.y'), 16))),
++   (('unpack_32_2x16', a), ('vec2', ('u2u16', a), ('u2u16', ('ushr', a, 16)))),
++   (('pack_32_4x8', a), ('ior', ('ior', ('u2u32', 'a.x'), ('ishl', ('u2u32', 'a.y'), 8)),
++                                ('ior', ('ishl', ('u2u32', 'a.z'), 16), ('ishl', ('u2u32', 'a.w'), 24)))),
++   (('unpack_32_4x8', a), ('vec4', ('u2u8', a), ('u2u8', ('ushr', a, 8)),
++                                   ('u2u8', ('ushr', a, 16)), ('u2u8', ('ushr', a, 24)))),
++])
++
+ lower_scmp = [
+    # Float comparisons + bool conversions.
+    (('b2f32', ('flt', a, b)), ('slt', a, 'b@32'), '!options->lower_scmp'),
+diff --git a/src/imagination/pco/pco_nir_io.c b/src/imagination/pco/pco_nir_io.c
+index 670032749f0..45a2d04592b 100644
+--- a/src/imagination/pco/pco_nir_io.c
++++ b/src/imagination/pco/pco_nir_io.c
+@@ -315,3 +315,367 @@ bool pco_nir_prop_access(nir_shader *shader)
+ 
+    return progress;
+ }
++
++/* 8 and 16-bit support.
++ *
++ * The arithmetic is only done in 32 bits. The variables in shared and in
++ * scratch memory have 32 bits for each component, so only the buffers have
++ * small types.
++ */
++
++static bool is_small(unsigned bit_size)
++{
++   return bit_size == 8 || bit_size == 16;
++}
++
++static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
++{
++   switch (instr->type) {
++   case nir_instr_type_alu: {
++      const nir_alu_instr *alu = nir_instr_as_alu(instr);
++
++      switch (alu->op) {
++      /* Moves of 32-bit registers. */
++      case nir_op_mov:
++      case nir_op_vec2:
++      case nir_op_vec3:
++      case nir_op_vec4:
++      case nir_op_vec5:
++      case nir_op_vec8:
++      case nir_op_vec16:
++      case nir_op_i2i32:
++      case nir_op_u2u32:
++      case nir_op_f2f32:
++         return 0;
++
++      /* Extends with i2i32 first, see pco_nir_lower_algebraic(). */
++      case nir_op_i2i16:
++         return 0;
++
++      case nir_op_u2u8:
++      case nir_op_u2u16:
++         return is_small(nir_src_bit_size(alu->src[0].src)) ? 32 : 0;
++
++      default:
++         break;
++      }
++
++      if (nir_alu_type_get_type_size(nir_op_infos[alu->op].output_type) == 0 &&
++          is_small(alu->def.bit_size)) {
++         return 32;
++      }
++
++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
++         if (nir_alu_type_get_type_size(nir_op_infos[alu->op].input_types[i]) ==
++                0 &&
++             is_small(nir_src_bit_size(alu->src[i].src))) {
++            return 32;
++         }
++      }
++
++      return 0;
++   }
++
++   case nir_instr_type_phi:
++      return is_small(nir_instr_as_phi(instr)->def.bit_size) ? 32 : 0;
++
++   case nir_instr_type_intrinsic: {
++      const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++
++      switch (intr->intrinsic) {
++      case nir_intrinsic_read_invocation:
++      case nir_intrinsic_read_first_invocation:
++      case nir_intrinsic_shuffle:
++      case nir_intrinsic_reduce:
++      case nir_intrinsic_inclusive_scan:
++      case nir_intrinsic_exclusive_scan:
++      case nir_intrinsic_vote_ieq:
++         return is_small(nir_src_bit_size(intr->src[0])) ? 32 : 0;
++
++      default:
++         return 0;
++      }
++   }
++
++   default:
++      return 0;
++   }
++}
++
++/**
++ * \brief Lowers the arithmetic with 8 and 16-bit integers to 32 bits.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_small_ints(nir_shader *shader)
++{
++   return nir_lower_bit_size(shader, small_int_bit_size, NULL);
++}
++
++static const struct glsl_type *widen_type(const struct glsl_type *type)
++{
++   if (glsl_type_is_array(type)) {
++      const struct glsl_type *elem = glsl_get_array_element(type);
++      const struct glsl_type *new_elem = widen_type(elem);
++
++      return new_elem == elem
++                ? type
++                : glsl_array_type(new_elem, glsl_get_length(type), 0);
++   }
++
++   if (glsl_type_is_struct_or_ifc(type)) {
++      const unsigned length = glsl_get_length(type);
++      struct glsl_struct_field *fields =
++         malloc(sizeof(*fields) * MAX2(length, 1));
++      const struct glsl_type *new_type = type;
++
++      for (unsigned i = 0; i < length; i++) {
++         const struct glsl_struct_field *field =
++            glsl_get_struct_field_data(type, i);
++
++         fields[i] = *field;
++         fields[i].type = widen_type(field->type);
++         if (fields[i].type != field->type)
++            new_type = NULL;
++      }
++
++      if (!new_type)
++         new_type =
++            glsl_struct_type(fields, length, glsl_get_type_name(type), false);
++
++      free(fields);
++      return new_type;
++   }
++
++   if (!glsl_type_is_vector_or_scalar(type) || glsl_type_is_boolean(type) ||
++       !is_small(glsl_get_bit_size(type))) {
++      return type;
++   }
++
++   return glsl_vector_type(GLSL_TYPE_UINT, glsl_get_vector_elements(type));
++}
++
++static bool
++widen_shared_instr(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
++{
++   if (instr->type == nir_instr_type_deref) {
++      nir_deref_instr *deref = nir_instr_as_deref(instr);
++      if (!nir_deref_mode_is(deref, nir_var_mem_shared))
++         return false;
++
++      const struct glsl_type *type = widen_type(deref->type);
++      if (type == deref->type)
++         return false;
++
++      deref->type = type;
++      return true;
++   }
++
++   if (instr->type != nir_instr_type_intrinsic)
++      return false;
++
++   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++
++   if (intr->intrinsic == nir_intrinsic_load_deref) {
++      const unsigned bit_size = intr->def.bit_size;
++      if (!nir_deref_mode_is(nir_src_as_deref(intr->src[0]),
++                             nir_var_mem_shared) ||
++          !is_small(bit_size)) {
++         return false;
++      }
++
++      intr->def.bit_size = 32;
++      b->cursor = nir_after_instr(instr);
++      nir_def_rewrite_uses_after(&intr->def, nir_u2uN(b, &intr->def, bit_size));
++      return true;
++   }
++
++   if (intr->intrinsic == nir_intrinsic_store_deref) {
++      if (!nir_deref_mode_is(nir_src_as_deref(intr->src[0]),
++                             nir_var_mem_shared) ||
++          !is_small(nir_src_bit_size(intr->src[1]))) {
++         return false;
++      }
++
++      b->cursor = nir_before_instr(instr);
++      nir_src_rewrite(&intr->src[1], nir_u2u32(b, intr->src[1].ssa));
++      return true;
++   }
++
++   return false;
++}
++
++/**
++ * \brief Gives 32 bits to each 8 or 16-bit component of the shared variables.
++ *
++ * Shared memory is made of registers, which can't be written in part.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_widen_small_shared_vars(nir_shader *shader)
++{
++   bool progress = false;
++
++   nir_foreach_variable_with_modes (var, shader, nir_var_mem_shared) {
++      const struct glsl_type *type = widen_type(var->type);
++      progress |= type != var->type;
++      var->type = type;
++   }
++
++   return nir_shader_instructions_pass(shader,
++                                       widen_shared_instr,
++                                       nir_metadata_control_flow,
++                                       NULL) ||
++          progress;
++}
++
++static nir_def *
++addr_2x32_iadd_imm(nir_builder *b, nir_def *addr, unsigned offset)
++{
++   if (!offset)
++      return addr;
++
++   nir_def *lo = nir_channel(b, addr, 0);
++   nir_def *hi = nir_channel(b, addr, 1);
++   nir_def *new_lo = nir_iadd_imm(b, lo, offset);
++
++   return nir_vec2(b,
++                   new_lo,
++                   nir_iadd(b, hi, nir_b2i32(b, nir_ult(b, new_lo, lo))));
++}
++
++/* Loads the aligned word that has the value and extracts it. */
++static nir_def *
++load_small(nir_builder *b, nir_intrinsic_instr *intr, unsigned c)
++{
++   const unsigned bit_size = intr->def.bit_size;
++   const unsigned offset = c * bit_size / 8;
++   nir_def *byte_offset;
++   nir_def *word;
++
++   if (intr->intrinsic == nir_intrinsic_load_ssbo) {
++      byte_offset = nir_iadd_imm(b, intr->src[1].ssa, offset);
++      word = nir_load_ssbo(b,
++                           1,
++                           32,
++                           intr->src[0].ssa,
++                           nir_iand_imm(b, byte_offset, ~3),
++                           .access = nir_intrinsic_access(intr),
++                           .align_mul = 4);
++   } else {
++      nir_def *addr = addr_2x32_iadd_imm(b, intr->src[0].ssa, offset);
++      byte_offset = nir_channel(b, addr, 0);
++      word = nir_load_global_2x32(
++         b,
++         1,
++         32,
++         nir_vec2(b, nir_iand_imm(b, byte_offset, ~3), nir_channel(b, addr, 1)),
++         .access = nir_intrinsic_access(intr),
++         .align_mul = 4);
++   }
++
++   nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, byte_offset, 3), 3);
++
++   return nir_u2uN(b, nir_ushr(b, word, shift), bit_size);
++}
++
++/* Never writes the rest of the word: other invocations can be writing it. */
++static void store_small(nir_builder *b, nir_intrinsic_instr *intr, unsigned c)
++{
++   const unsigned bytes = nir_src_bit_size(intr->src[0]) / 8;
++   const unsigned offset = c * bytes;
++   nir_def *value = nir_channel(b, intr->src[0].ssa, c);
++
++   if (intr->intrinsic == nir_intrinsic_store_ssbo) {
++      nir_store_ssbo(b,
++                     value,
++                     intr->src[1].ssa,
++                     nir_iadd_imm(b, intr->src[2].ssa, offset),
++                     .access = nir_intrinsic_access(intr),
++                     .align_mul = bytes);
++   } else {
++      nir_store_global_2x32(b,
++                            value,
++                            addr_2x32_iadd_imm(b, intr->src[1].ssa, offset),
++                            .access = nir_intrinsic_access(intr),
++                            .align_mul = bytes);
++   }
++}
++
++static bool lower_small_access(nir_builder *b,
++                               nir_intrinsic_instr *intr,
++                               UNUSED void *cb_data)
++{
++   b->cursor = nir_before_instr(&intr->instr);
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_ssbo:
++   case nir_intrinsic_load_global_2x32: {
++      if (!is_small(intr->def.bit_size))
++         return false;
++
++      nir_def *comps[NIR_MAX_VEC_COMPONENTS];
++      for (unsigned c = 0; c < intr->def.num_components; c++)
++         comps[c] = load_small(b, intr, c);
++
++      nir_def_replace(&intr->def, nir_vec(b, comps, intr->def.num_components));
++      return true;
++   }
++
++   case nir_intrinsic_store_ssbo:
++   case nir_intrinsic_store_global_2x32:
++      if (!is_small(nir_src_bit_size(intr->src[0])) ||
++          nir_src_num_components(intr->src[0]) == 1) {
++         return false;
++      }
++
++      u_foreach_bit (c, nir_intrinsic_write_mask(intr))
++         store_small(b, intr, c);
++
++      nir_instr_remove(&intr->instr);
++      return true;
++
++   case nir_intrinsic_load_scratch: {
++      const unsigned bit_size = intr->def.bit_size;
++      if (!is_small(bit_size))
++         return false;
++
++      intr->def.bit_size = 32;
++      nir_intrinsic_set_align(intr, 4, 0);
++
++      b->cursor = nir_after_instr(&intr->instr);
++      nir_def *value = nir_u2uN(b, &intr->def, bit_size);
++      nir_def_rewrite_uses_after(&intr->def, value);
++      return true;
++   }
++
++   case nir_intrinsic_store_scratch:
++      if (!is_small(nir_src_bit_size(intr->src[0])))
++         return false;
++
++      nir_src_rewrite(&intr->src[0], nir_u2u32(b, intr->src[0].ssa));
++      nir_intrinsic_set_align(intr, 4, 0);
++      return true;
++
++   default:
++      return false;
++   }
++}
++
++/**
++ * \brief Lowers the memory accesses with 8 and 16-bit types.
++ *
++ * Only the stores to buffers keep a small type, one component at a time.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_small_access(nir_shader *shader)
++{
++   return nir_shader_intrinsics_pass(shader,
++                                     lower_small_access,
++                                     nir_metadata_control_flow,
++                                     NULL);
++}
+diff --git a/src/imagination/pco/pco_ops.py b/src/imagination/pco/pco_ops.py
+index ca868c79dcf..70bdbeea561 100644
+--- a/src/imagination/pco/pco_ops.py
++++ b/src/imagination/pco/pco_ops.py
+@@ -508,6 +508,8 @@ O_UADD_CARRY = hw_op('uadd_carry', OM_ALU, 2, 2)
+ O_UADD_SAT = hw_op('uadd_sat', OM_ALU, 1, 3)
+ 
+ O_TSTZ = hw_op('tstz', OM_ALU + [OM_TST_TYPE_MAIN], 2, 1, [], [[RM_ELEM]])
++O_ST8 = hw_op('st8', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_ST, OM_IDF], 0, 5)
++O_ST16 = hw_op('st16', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_ST, OM_IDF], 0, 5)
+ O_ST32 = hw_op('st32', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_ST, OM_IDF], 0, 5)
+ O_ST32_REGBL = hw_op('st32.regbl', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_ST, OM_IDF], 0, 5)
+ 
+diff --git a/src/imagination/pco/pco_schedule.c b/src/imagination/pco/pco_schedule.c
+index 2577096e96a..533175d61f7 100644
+--- a/src/imagination/pco/pco_schedule.c
++++ b/src/imagination/pco/pco_schedule.c
+@@ -39,7 +39,8 @@ bool pco_schedule(pco_shader *shader)
+ 
+             b = pco_builder_create(func, pco_cursor_after_instr(instr));
+ 
+-            if ((instr->op == PCO_OP_ST32 || instr->op == PCO_OP_ST32_REGBL) &&
++            if ((instr->op == PCO_OP_ST8 || instr->op == PCO_OP_ST16 ||
++                 instr->op == PCO_OP_ST32 || instr->op == PCO_OP_ST32_REGBL) &&
+                 pco_instr_get_idf(instr)) {
+                pco_ref addr = pco_ref_chans(instr->src[3], 2);
+                pco_idf(&b, *psrc, addr);
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index 0260e69eef1..effe338e370 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -81,7 +81,12 @@ static void split_dest_comps(trans_ctx *tctx, pco_instr *instr, pco_ref dest)
+  */
+ static inline pco_ref pco_ref_nir_def(const nir_def *def)
+ {
+-   return pco_ref_ssa(def->index, def->bit_size, def->num_components);
++   /* 8 and 16-bit values are in the low bits of 32-bit registers. The other
++    * bits are undefined.
++    */
++   unsigned bits = def->bit_size == 1 ? 1 : MAX2(def->bit_size, 32);
++
++   return pco_ref_ssa(def->index, bits, def->num_components);
+ }
+ 
+ /**
+@@ -1401,6 +1406,60 @@ static pco_instr *trans_load_global(trans_ctx *tctx,
+                  .mcu_cache_mode_ld = get_ld_cache_mode(intr));
+ }
+ 
++/**
++ * \brief Emits a store of 8, 16 or 32-bit data.
++ *
++ * \param[in,out] tctx Translation context.
++ * \param[in] intr The NIR store intrinsic.
++ * \param[in] data The data.
++ * \param[in] addr_data The address, followed by the data.
++ * \return The PCO instruction.
++ */
++static pco_instr *build_store(trans_ctx *tctx,
++                              nir_intrinsic_instr *intr,
++                              pco_ref data,
++                              pco_ref addr_data)
++{
++   unsigned chans = pco_ref_get_chans(data);
++   enum pco_mcu_cache_mode_st mode = get_st_cache_mode(intr, tctx);
++
++   switch (nir_src_bit_size(intr->src[0])) {
++   case 8:
++      assert(chans == 1);
++      return pco_st8(&tctx->b,
++                     data,
++                     pco_ref_drc(PCO_DRC_0),
++                     pco_ref_imm8(chans),
++                     addr_data,
++                     pco_ref_null(),
++                     .mcu_cache_mode_st = mode);
++
++   case 16:
++      assert(chans == 1);
++      return pco_st16(&tctx->b,
++                      data,
++                      pco_ref_drc(PCO_DRC_0),
++                      pco_ref_imm8(chans),
++                      addr_data,
++                      pco_ref_null(),
++                      .mcu_cache_mode_st = mode);
++
++   case 32:
++      return pco_st32(&tctx->b,
++                      data,
++                      pco_ref_drc(PCO_DRC_0),
++                      pco_ref_imm8(chans),
++                      addr_data,
++                      pco_ref_null(),
++                      .mcu_cache_mode_st = mode);
++
++   default:
++      break;
++   }
++
++   UNREACHABLE("");
++}
++
+ static pco_instr *trans_store_global(trans_ctx *tctx,
+                                      nir_intrinsic_instr *intr,
+                                      pco_ref data_src,
+@@ -1423,21 +1482,7 @@ static pco_instr *trans_store_global(trans_ctx *tctx,
+    pco_ref data_comp = pco_ref_new_ssa(tctx->func, bits, chans);
+    pco_comp(&tctx->b, data_comp, addr_data, pco_ref_val16(2));
+ 
+-   switch (bits) {
+-   case 32:
+-      return pco_st32(&tctx->b,
+-                      data_comp,
+-                      pco_ref_drc(PCO_DRC_0),
+-                      pco_ref_imm8(chans),
+-                      addr_data,
+-                      pco_ref_null(),
+-                      .mcu_cache_mode_st = get_st_cache_mode(intr, tctx));
+-
+-   default:
+-      break;
+-   }
+-
+-   UNREACHABLE("");
++   return build_store(tctx, intr, data_comp, addr_data);
+ }
+ 
+ static pco_instr *trans_get_buffer_size(trans_ctx *tctx,
+@@ -1511,7 +1556,6 @@ static pco_instr *trans_store_buffer(trans_ctx *tctx,
+    const pco_common_data *common = &tctx->shader->data.common;
+ 
+    unsigned chans = pco_ref_get_chans(data_src);
+-   unsigned bits = pco_ref_get_bits(data_src);
+ 
+    bool is_dynidx = !nir_src_is_const(intr->src[1]);
+    uint32_t packed_desc;
+@@ -1613,22 +1657,7 @@ static pco_instr *trans_store_buffer(trans_ctx *tctx,
+                                        pco_ref_get_chans(data_src));
+    pco_comp(&tctx->b, data_comp, addr_data, pco_ref_val16(2));
+ 
+-   switch (bits) {
+-   case 32:
+-      return pco_st32(&tctx->b,
+-                      data_comp,
+-                      pco_ref_drc(PCO_DRC_0),
+-                      pco_ref_imm8(chans),
+-                      addr_data,
+-                      pco_ref_null(),
+-                      .mcu_cache_mode_st = get_st_cache_mode(intr, tctx)
+-                  );
+-
+-   default:
+-      break;
+-   }
+-
+-   UNREACHABLE("");
++   return build_store(tctx, intr, data_comp, addr_data);
+ }
+ 
+ static pco_instr *trans_atomic_buffer(trans_ctx *tctx,
+@@ -3717,8 +3746,6 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
+       break;
+ 
+    case nir_op_f2f32:
+-      assert(pco_ref_get_bits(src) == 16);
+-
+       roundzero = false;
+       pck_fmt = PCO_PCK_FMT_F16F16;
+       unpck = true;
+@@ -3737,8 +3764,10 @@ trans_conv(trans_ctx *tctx, nir_op op, pco_ref dest, pco_ref src)
+ 
+    /* Just consume/treat as 32-bit for now. */
+    /* TODO: support non-32 bit vars. */
++   case nir_op_i2i8:
+    case nir_op_i2i16:
+    case nir_op_i2i32:
++   case nir_op_u2u8:
+    case nir_op_u2u16:
+    case nir_op_u2u32:
+       dest = pco_ref_bits(dest, 32);
+@@ -4059,6 +4088,26 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+       instr = pco_ftb(&tctx->b, dest, src[0]);
+       break;
+ 
++   case nir_op_i2i32:
++   case nir_op_u2u32: {
++      unsigned src_bits = nir_src_bit_size(alu->src[0].src);
++
++      if (src_bits >= 32) {
++         instr = trans_conv(tctx, alu->op, dest, src[0]);
++         break;
++      }
++
++      /* The bits above the source are undefined. */
++      pco_ref size = pco_ref_new_ssa32(tctx->func);
++      pco_movi32(&tctx->b, size, pco_ref_imm32(src_bits));
++
++      if (alu->op == nir_op_i2i32)
++         instr = pco_ibfe(&tctx->b, dest, src[0], pco_zero, size);
++      else
++         instr = pco_ubfe(&tctx->b, dest, src[0], pco_zero, size);
++      break;
++   }
++
+    case nir_op_ibitfield_extract: {
+       pco_ref bfe = pco_ref_new_ssa32(tctx->func);
+       pco_ibfe(&tctx->b, bfe, src[0], src[1], src[2]);
+@@ -4098,11 +4147,11 @@ static pco_instr *trans_alu(trans_ctx *tctx, nir_alu_instr *alu)
+    case nir_op_f2i32_rtne:
+    case nir_op_f2u32:
+    case nir_op_i2f32:
++   case nir_op_i2i8:
+    case nir_op_i2i16:
+-   case nir_op_i2i32:
+    case nir_op_u2f32:
++   case nir_op_u2u8:
+    case nir_op_u2u16:
+-   case nir_op_u2u32:
+       instr = trans_conv(tctx, alu->op, dest, src[0]);
+       break;
+ 
+@@ -4276,8 +4325,7 @@ static pco_instr *trans_const(trans_ctx *tctx, nir_load_const_instr *nconst)
+       comps[c] = pco_ref_new_ssa(tctx->func, pco_ref_get_bits(dest), 1);
+ 
+       uint64_t val = nir_const_value_as_uint(nconst->value[c], num_bits);
+-      pco_ref imm =
+-         pco_ref_imm(val, pco_bits(num_bits), pco_ref_get_dtype(dest));
++      pco_ref imm = pco_ref_imm(val, PCO_BITS_32, pco_ref_get_dtype(dest));
+ 
+       pco_movi32(&tctx->b, comps[c], imm);
+    }
+@@ -4301,12 +4349,12 @@ static pco_instr *trans_undef(trans_ctx *tctx, nir_undef_instr *undef)
+       return pco_mov(&tctx->b, dest, pco_ref_bits(pco_zero, 1));
+    }
+ 
+-   assert(num_bits == 32);
++   assert(num_bits <= 32);
+ 
+    if (pco_ref_is_scalar(dest)) {
+       assert(chans == 1);
+ 
+-      pco_ref imm = pco_ref_imm(0, pco_bits(num_bits), pco_ref_get_dtype(dest));
++      pco_ref imm = pco_ref_imm(0, PCO_BITS_32, pco_ref_get_dtype(dest));
+ 
+       return pco_movi32(&tctx->b, dest, imm);
+    }
+-- 
+2.47.3
+

@@ -1,0 +1,177 @@
+From 4a48f3a0e0ef96011b0f4ea4b709388d0953329b Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:15:49 -0300
+Subject: [PATCH] pvr: limit the indices of indirect draws without an index
+ buffer
+
+They read zeros from a buffer of 256 KiB, and after its end if a draw has more
+indices, which is a page fault. Use 8-bit indices and a buffer of 1 MiB, only one
+for each command buffer, and cut the draws at its size. All of the vertices are
+the same, so only the repetitions of a point are lost.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ .../pdsc/programs/pdsc_draw_indirect.c        | 14 ++++++
+ .../pdsc/programs/pdsc_draw_indirect.h        |  1 +
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 50 +++++++++++++------
+ src/imagination/vulkan/pvr_cmd_buffer.h       |  3 ++
+ 4 files changed, 52 insertions(+), 16 deletions(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.c b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+index 85ffc479578..5e41fc903ef 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.c
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+@@ -47,6 +47,7 @@ enum pvr_draw_indexed_indirect_patch_id {
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_HEADER,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_INDEX_BUFFER,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_STRIDE,
++   PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_MAX_COUNT,
+ 
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_NUM_VIEWS,
+ 
+@@ -369,6 +370,14 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+    pdsc_mov32(p, vdm_index_buf_lo, pdsc_ref_lo32(temp64));
+    pdsc_mov32(p, vdm_index_count, index_count);
+ 
++   /* Don't read after the end of the zeros, if there isn't an index buffer. */
++   ALLOC_CONST64(p, max_count, PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_MAX_COUNT);
++   pdsc_setc(p, PDSC_PRED_P0);
++   pdsc_limm(p, pdsc_ref_hi32(temp64), pdsc_ref_imm(0));
++   pdsc_mov32(p, pdsc_ref_lo32(temp64), index_count);
++   pdsc_cmp(p, temp64, max_count, .cop = PDSC_COP_GT);
++   pdsc_mov32(p, vdm_index_count, pdsc_ref_lo32(max_count), .cc = true);
++
+    pdsc_mad(p, temp64, instance_count, num_views, zero);
+    pdsc_add32(p, vdm_instance_count, pdsc_ref_lo32(temp64), one, .sna = true);
+ 
+@@ -511,6 +520,11 @@ void pdsc_patch_draw_indirect(pdsc_program *p,
+          .value = args->index_buffer_stride,
+       };
+ 
++      patches[patch++] = (pdsc_patch){
++         .patch_id = PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_MAX_COUNT,
++         .value = args->max_index_count,
++      };
++
+       /* Can we avoid writing the vdm header? */
+       patches[patch++] = (pdsc_patch){
+          .patch_id = PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_NUM_VIEWS,
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.h b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+index 4e7fc67e681..4a2454a6a15 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.h
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+@@ -32,6 +32,7 @@ struct pdsc_draw_indirect_arguments {
+ 
+    uint64_t index_buffer_addr;
+    uint32_t index_buffer_stride;
++   uint32_t max_index_count; /** Of each draw. */
+ 
+    uint64_t indirect_buffer_addr;
+    uint8_t indirect_buffer_align;
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 66ccd4409c0..9476b3425cf 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -9661,6 +9661,12 @@ static uint32_t pvr_get_hw_primitive_topology(VkPrimitiveTopology topology)
+ 
+ /* TODO: Rewrite this in terms of ALIGN_POT() and pvr_cmd_length(). */
+ /* Aligned to 128 bit for PDS loads / stores */
++/* The number of indices of an indirect draw isn't known when it's recorded, so
++ * without an index buffer it's limited to this. All of its vertices are the same,
++ * so the ones after it could only repeat a point.
++ */
++#define PVR_NULL_INDEX_BUFFER_INDIRECT_COUNT (1024U * 1024U)
++
+ #define DUMMY_VDM_CONTROL_STREAM_BLOCK_SIZE 8
+ 
+ static VkResult
+@@ -9738,6 +9744,9 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+          .draw_index = i,
+          .index_buffer_addr = draw_indexed ? idx_buffer_addr.addr : 0,
+          .index_buffer_stride = idx_stride,
++         .max_index_count = cmd_buffer->state.index_buffer_binding.buffer
++                               ? UINT32_MAX
++                               : PVR_NULL_INDEX_BUFFER_INDIRECT_COUNT,
+          .vertex_multiplier = pvr_get_prim_vertex_multiplier(cmd_buffer),
+          .indirect_buffer_addr = addr,
+          .indirect_buffer_align = align,
+@@ -9836,9 +9845,6 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+ 
+ #undef DUMMY_VDM_CONTROL_STREAM_BLOCK_SIZE
+ 
+-/* The number of indices of an indirect draw isn't known here. */
+-#define PVR_NULL_INDEX_BUFFER_INDIRECT_SIZE (256U * 1024U)
+-
+ /* Allocates the zeros that a draw without an index buffer reads. */
+ static VkResult pvr_null_index_buffer_create(struct pvr_cmd_buffer *cmd_buffer,
+                                              uint64_t size,
+@@ -9904,27 +9910,39 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+       list_hdr.index_offset_present = true;
+ 
+    if (state->draw_state.draw_indexed && !pvr_get_prim(cmd_buffer)->enabled) {
+-      list_hdr.index_size =
+-         pvr_vdmctrl_index_size_from_type(state->index_buffer_binding.type);
+-      index_stride = vk_index_type_to_bytes(state->index_buffer_binding.type);
+-
+       if (state->index_buffer_binding.buffer) {
++         index_stride = vk_index_type_to_bytes(state->index_buffer_binding.type);
++         list_hdr.index_size =
++            pvr_vdmctrl_index_size_from_type(state->index_buffer_binding.type);
+          index_buffer_addr = PVR_DEV_ADDR_OFFSET(
+             state->index_buffer_binding.buffer->dev_addr,
+             state->index_buffer_binding.offset + first_index * index_stride);
+       } else {
+-         const uint64_t size = state->draw_state.draw_indirect
+-                                  ? PVR_NULL_INDEX_BUFFER_INDIRECT_SIZE
+-                                  : (uint64_t)index_count * index_stride;
++         VkResult result = VK_SUCCESS;
+ 
+-         if (pvr_null_index_buffer_create(cmd_buffer,
+-                                          size,
+-                                          &index_buffer_addr) != VK_SUCCESS) {
+-            return;
++         /* All of the indices are zero, so use the smallest ones. The first index
++          * of indirect draws is ignored.
++          */
++         list_hdr.index_size =
++            pvr_vdmctrl_index_size_from_type(VK_INDEX_TYPE_UINT8);
++         index_stride = 0;
++
++         if (!state->draw_state.draw_indirect) {
++            result = pvr_null_index_buffer_create(cmd_buffer,
++                                                  index_count,
++                                                  &index_buffer_addr);
++         } else {
++            if (!state->null_index_buffer.addr) {
++               result =
++                  pvr_null_index_buffer_create(cmd_buffer,
++                                               PVR_NULL_INDEX_BUFFER_INDIRECT_COUNT,
++                                               &state->null_index_buffer);
++            }
++            index_buffer_addr = state->null_index_buffer;
+          }
+ 
+-         /* Ignore the first index of indirect draws. */
+-         index_stride = 0;
++         if (result != VK_SUCCESS)
++            return;
+       }
+ 
+       list_hdr.index_addr_present = true;
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 2e1a91f32b6..9c0d03fe552 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -583,6 +583,9 @@ struct pvr_cmd_buffer_state {
+ 
+    struct pvr_prim_table prim_table;
+ 
++   /* Zeros for the indirect draws without an index buffer. */
++   pvr_dev_addr_t null_index_buffer;
++
+    /* Query pool pointers indexed by query type */
+    const struct pvr_query_pool *query_pools[PVR_QUERY_POOL_INDEX_COUNT];
+    uint32_t query_pool_indices[PVR_QUERY_POOL_INDEX_COUNT];
+-- 
+2.47.3
+

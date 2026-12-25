@@ -15,6 +15,10 @@ dependency order. Each step gives:
 Written against `docsClean` `2d4b018` ("General improvements"). Clean-room rules are
 unchanged: sources are `docsClean/` and our own experiments only.
 
+**This is the roadmap of November 2026, kept as a record: phases 1 to 7 are done.** The current state and what is open are in
+[`firmware/status-and-experiments.rst`](firmware/status-and-experiments.rst), and the open questions in
+[`questions.md`](questions.md). Preemption (phase 8) works for fragment jobs and is off by default.
+
 ## Next, by priority (E047, 2026-11-27)
 
 E047 found that almost every failure of the testGpuFwVulkan battery was a Mesa `pvr` bug: Mesa ignores

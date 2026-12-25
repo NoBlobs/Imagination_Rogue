@@ -229,6 +229,9 @@ Complete broadcast register table (:dc:`kick-compute-and-3d`, Q13/Q14/Q25):
    * - ``0x0FA8`` / ``0x0FAC``
      - ``0x88888888`` / ``0x88888888``
      - **Only if** ``(isp_aa & 3) != 0``
+   * - ``0x0FA0``
+     - ``0x88`` (one sample, in the centre)
+     - **Only if** ``(isp_aa & 3) == 0`` (our addition, :exp:`36.56.104.183/E006`)
    * - ``0x0F48`` / ``0x0F4C``
      - ``0`` / ``0``
      - Always

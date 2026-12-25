@@ -1,0 +1,97 @@
+From 99347d2015836c6629a035b044678a53e6f5723f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:40:03 -0300
+Subject: [PATCH] pvr: render to the depth of a level of an image that isn't
+ the first
+
+The depth and the stencil were loaded and stored in the first level. The size of
+a dynamic render was the one of the first level too, and it's what the hardware
+stores of the depth. The other renders of a level were slower than needed.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 26 +++++++++-----------
+ 1 file changed, 12 insertions(+), 14 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index b37d4a0..a4fe8cb 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1290,15 +1290,13 @@ static bool pvr_sub_cmd_gfx_requires_ds_subtile_alignment(
+ {
+    const struct pvr_image *const ds_image =
+       pvr_image_view_get_image(job->ds.iview);
+-   const struct pvr_image_plane *const ds_plane =
+-      pvr_single_plane_const(ds_image);
+    uint32_t zls_tile_size_x;
+    uint32_t zls_tile_size_y;
+ 
+    rogue_get_zls_tile_size_xy(dev_info, &zls_tile_size_x, &zls_tile_size_y);
+ 
+-   if (ds_plane->physical_extent.width >= zls_tile_size_x &&
+-       ds_plane->physical_extent.height >= zls_tile_size_y) {
++   if (job->ds.physical_extent.width >= zls_tile_size_x &&
++       job->ds.physical_extent.height >= zls_tile_size_y) {
+       return false;
+    }
+ 
+@@ -1329,8 +1327,6 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+       container_of(gfx_sub_cmd, struct pvr_sub_cmd, gfx);
+    struct pvr_ds_attachment *const ds = &gfx_sub_cmd->job.ds;
+    const struct pvr_image *const ds_image = pvr_image_view_get_image(ds->iview);
+-   const struct pvr_image_plane *const ds_plane =
+-      pvr_single_plane_const(ds_image);
+    const VkFormat copy_format = pvr_get_raw_copy_format(ds_image->vk.format);
+ 
+    struct pvr_suballoc_bo *buffer;
+@@ -1360,9 +1356,8 @@ pvr_sub_cmd_gfx_align_ds_subtiles(struct pvr_cmd_buffer *const cmd_buffer,
+                                        &scale.height);
+ 
+    rounded_size = (VkExtent2D){
+-      .width = ALIGN_POT(ds_plane->physical_extent.width, zls_tile_size.width),
+-      .height =
+-         ALIGN_POT(ds_plane->physical_extent.height, zls_tile_size.height),
++      .width = ALIGN_POT(ds->physical_extent.width, zls_tile_size.width),
++      .height = ALIGN_POT(ds->physical_extent.height, zls_tile_size.height),
+    };
+ 
+    buffer_layer_size = vk_format_get_blocksize(ds_image->vk.format) *
+@@ -1827,7 +1822,10 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+          bool d_load = false, s_load = false;
+ 
+          job->ds.iview = ds_iview;
+-         job->ds.addr = ds_image->dev_addr;
++         job->ds.addr = PVR_DEV_ADDR_OFFSET(
++            ds_image->dev_addr,
++            ds_plane->offset +
++               ds_plane->mip_levels[ds_iview->vk.base_mip_level].offset);
+ 
+          job->ds.stride =
+             pvr_stride_from_pitch(level_pitch, ds_iview->vk.format);
+@@ -4648,9 +4646,9 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+ 
+       state->render_pass_info.attachments[cur_attach_idx] = iview;
+       state->render_pass_info.rstate->height =
+-         MIN2(state->render_pass_info.rstate->height, image->vk.extent.height);
++         MIN2(state->render_pass_info.rstate->height, iview->vk.extent.height);
+       state->render_pass_info.rstate->width =
+-         MIN2(state->render_pass_info.rstate->width, image->vk.extent.width);
++         MIN2(state->render_pass_info.rstate->width, iview->vk.extent.width);
+ 
+       mrt_attachment_map[i] = mrt_count;
+       attachment_formats[mrt_count++] = iview->vk.view_format;
+@@ -5121,9 +5119,9 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+ 
+       state->render_pass_info.attachments[attach_idx] = iview;
+       state->render_pass_info.rstate->height =
+-         MIN2(state->render_pass_info.rstate->height, image->vk.extent.height);
++         MIN2(state->render_pass_info.rstate->height, iview->vk.extent.height);
+       state->render_pass_info.rstate->width =
+-         MIN2(state->render_pass_info.rstate->width, image->vk.extent.width);
++         MIN2(state->render_pass_info.rstate->width, iview->vk.extent.width);
+ 
+       dr_info->hw_render.ds_attach_idx = attach_idx;
+       dr_info->hw_render.depth_init = ds_attach->load_op;
+-- 
+2.47.3
+

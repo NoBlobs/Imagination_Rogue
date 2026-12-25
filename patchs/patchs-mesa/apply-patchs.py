@@ -4,11 +4,50 @@
 """Apply the patches for the `pvr` Vulkan driver on top of Mesa main (f725b21c8d5).
 
 Same model as ../patchs-linux/apply-patchs.py. The patches live in NN-*
-folders inside the patchs-* groups next to this script, applied in
-alphabetical order (group, then folder):
+folders inside the patchs-* groups next to this script, applied in the order
+of GROUPS and, in each group, in alphabetical order:
   patchs-bug-fix/01-subpass-external-deps     (VK_SUBPASS_EXTERNAL dependencies)
   patchs-bug-fix/02-layered-load-clears       (deferred clears in a multi-layer LOAD)
   patchs-bug-fix/03-rta-clear-vertex-program  (layered clears after pdsc, cb57b7ac78f)
+  patchs-vk1.4/01-buffer-device-address       (pointers and coherent accesses)
+  patchs-vk1.4/02-vulkan-1.3-features         (robustness, pipeline creation)
+  patchs-vk1.4/03-variable-pointers           (pointers to storage buffers)
+  patchs-vk1.4/04-pipeline-robustness         (robustness per pipeline)
+  patchs-vk1.4/05-maintenance6                (bind status, no index buffer)
+  patchs-vk1.4/06-lost-contexts               (VK_ERROR_DEVICE_LOST)
+  patchs-vk1.4/07-transfer-queue              (transfer-only queue family)
+  patchs-vk1.4/08-limits                      (limits of Vulkan 1.4)
+  patchs-vk1.4/09-small-integers              (8 and 16-bit integers)
+  patchs-vk1.4/10-color-attachments           (8 colour attachments)
+  patchs-vk1.4/11-local-read                  (dynamic rendering local read)
+  patchs-vk1.4/12-timestamps                  (timestamp queries)
+  patchs-vk1.4/13-sparse                      (sparse binding)
+  patchs-vk1.4/14-small-types-and-queries     (int64, float16, inherited queries)
+  patchs-vk1.4/15-astc-and-host-copy          (ASTC, copies made by the CPU)
+  patchs-vk1.4/16-descriptor-indexing         (descriptor indexing)
+  patchs-vk1.4/17-draw-indirect-count         (draw count from a buffer)
+  patchs-vk1.4/18-viewports-and-layers        (16 viewports, layers)
+  patchs-vk1.4/19-blend-and-multisample       (dual source, storage images)
+  patchs-vk1.4/20-samples-and-samplers        (sample counts, min and max filters)
+  patchs-vk1.4/21-sparse-images               (partially resident images)
+  patchs-vk1.4/22-lines-and-polygons          (line modes, polygons as lines)
+  patchs-vk1.4/23-capture-assembled-primitives (transform feedback with 22)
+  patchs-vk1.4/24-long-strips                 (stipple and restart in linear time)
+  patchs-vk1.4/25-bresenham-polygons          (Bresenham lines of polygons)
+  patchs-vk1.4/26-null-index-buffer           (indirect draws without indices)
+  patchs-vk1.4/27-xfb-16bit-outputs           (transform feedback of 16 bits)
+  patchs-vk1.4/28-partial-render              (renders out of parameter memory)
+  patchs-vk1.4/29-nir-validation              (debug builds, undefined colors)
+  patchs-performance/01-pipeline-cache        (compiled shaders in the cache)
+  patchs-performance/02-cached-memory         (memory cached on the CPU)
+  patchs-performance/03-multi-draw            (many draws in one command)
+  patchs-performance/04-ordered-attachments   (attachment reads in order)
+  patchs-performance/05-dynamic-states        (the rest of the dynamic states)
+  patchs-performance/06-first-instance        (first instance back to zero)
+  patchs-performance/07-graphics-pipeline-library (pipelines in parts)
+  patchs-performance/08-render-fixes          (depth of levels, resolves)
+  patchs-performance/09-render-to-single-sampled (multisampling in the tiles)
+  patchs-performance/10-fast-linking          (pipelines linked without compiling)
 
 The numbered folders (NN-*) are fixes or features for upstream and are always
 applied. Experiments live in EXP-* folders (no number) and are applied only
@@ -48,6 +87,8 @@ BASE = "f725b21c8d5"
 
 # patchs-* groups next to the script, with NN-name folders (upstream) inside;
 # and EXP-name folders (experiments) next to the script.
+# patchs-performance changes code that patchs-vk1.4 adds, so it comes after it.
+GROUPS = ("patchs-bug-fix", "patchs-vk1.4", "patchs-performance")
 GROUP_RE = re.compile(r"^patchs-")
 FOLDER_RE = re.compile(r"^\d\d-")
 EXP_PREFIX = "EXP-"
@@ -101,7 +142,11 @@ def exp_folders(names):
 
 def collect_patches(exp=()):
     """Return the list of patches in application order."""
-    groups = [g for g in sorted(HERE.iterdir()) if g.is_dir() and GROUP_RE.match(g.name)]
+    found = {g.name for g in HERE.iterdir() if g.is_dir() and GROUP_RE.match(g.name)}
+    if found != set(GROUPS):
+        sys.exit("error: the patchs-* folders are not the ones of GROUPS: "
+                 + ", ".join(sorted(found ^ set(GROUPS))))
+    groups = [HERE / g for g in GROUPS]
     dirs = [d for g in groups for d in sorted(g.iterdir())
             if d.is_dir() and FOLDER_RE.match(d.name)]
     dirs += exp_folders(exp)

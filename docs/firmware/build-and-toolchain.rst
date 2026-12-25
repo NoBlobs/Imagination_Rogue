@@ -21,8 +21,8 @@ Build commands
 
 .. code-block:: sh
 
-   make -C src                                      # -> build/free_rogue_36.29.52.182_v1.1.fw
-   make -C src FWIF=1.1                             # FWIF ABI version (default 1.1): name and .fw header
+   make -C src                                      # -> build/free_rogue_36.29.52.182_v1.2.fw
+   make -C src FWIF=1.2                             # FWIF ABI version (default 1.2): name and .fw header
    make -C src BVNC=36.29.52.182                    # the same: the GPU core is selectable
    make -C src -B EXP="-DEXP_NO_RENDER"             # retire geometry/fragment commands unrun
    make -C src sfid SFH=<path>/pvr_rogue_fwif_sf.h  # regenerate src/include/sfid.h
@@ -46,7 +46,7 @@ GPU, so that a build never links objects of another GPU (it did until
      - Linked firmware ELF32 (four ``PT_LOAD`` segments)
    * - ``build/<b.v.n.c>/fw.dis``
      - microMIPS disassembly (``mipsel-elf-objdump -d``)
-   * - ``build/free_rogue_36.29.52.182_v1.1.fw``
+   * - ``build/free_rogue_36.29.52.182_v1.2.fw``
      - Packed firmware container (``free_rogue_<b.v.n.c>_v<FWIF>.fw``). The
        driver loads ``powervr/rogue_<b.v.n.c>_v<FWIF major>.fw``, so it is
        installed under that name (``tools/deploy.sh fw``)

@@ -1,0 +1,7 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_ARB_shader_texture_image_samples : require
+layout(local_size_x=8,local_size_y=8) in; layout(push_constant) uniform P { int mode, w, h, n, l; } pc; layout(r32ui,set=0,binding=0) uniform uimage2DMS im; layout(std430,set=0,binding=1) buffer O { uint o[]; }; layout(set=0,binding=2) uniform usampler2DMS t;
+void main(){ ivec2 p=ivec2(gl_GlobalInvocationID.xy); if(p.x>=pc.w||p.y>=pc.h) return; for(int s=0;s<pc.n;s++){ int i=((pc.l*pc.h+p.y)*pc.w+p.x)*pc.n+s;
+ if(pc.mode==0) imageStore(im,p,s,uvec4(i+1)); else if(pc.mode==1){ o[2*i]=imageLoad(im,p,s).x; o[2*i+1]=texelFetch(t,p,s).x; } else if(pc.mode==2) imageAtomicAdd(im,p,s,uint(i)*3u); else { ivec3 z=ivec3(imageSize(im),1); o[0]=z.x; o[1]=z.y; o[2]=z.z; o[3]=imageSamples(im); } } }

@@ -1,0 +1,295 @@
+From d108b020abd82ee2e5533c6e0cebf4da8c20cca8 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:34:40 -0300
+Subject: [PATCH] pvr: add vkCmdDrawMultiEXT and vkCmdDrawMultiIndexedEXT
+
+The state is only checked for the first draw. The other ones only write their
+index list, unless the vertex shader reads the first vertex or gl_DrawID.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pds/pvr_pds.h          |   6 +
+ src/imagination/vulkan/pds/pvr_pipeline_pds.c |  15 +-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 160 +++++++++++++++++-
+ src/imagination/vulkan/pvr_cmd_buffer.h       |   1 +
+ src/imagination/vulkan/pvr_physical_device.c  |   3 +
+ 5 files changed, 171 insertions(+), 14 deletions(-)
+
+diff --git a/src/imagination/vulkan/pds/pvr_pds.h b/src/imagination/vulkan/pds/pvr_pds.h
+index 273b5a4..f76aed9 100644
+--- a/src/imagination/vulkan/pds/pvr_pds.h
++++ b/src/imagination/vulkan/pds/pvr_pds.h
+@@ -526,6 +526,7 @@ struct pvr_pds_vertex_primary_program_input {
+ #define PVR_PDS_CONST_MAP_ENTRY_TYPE_BASE_WORKGROUP (14)
+ #define PVR_PDS_CONST_MAP_ENTRY_TYPE_COND_RENDER (15)
+ #define PVR_PDS_CONST_MAP_ENTRY_TYPE_VERTEX_ATTRIBUTE_STRIDE (16)
++#define PVR_PDS_CONST_MAP_ENTRY_TYPE_DRAW_INDEX (17)
+ 
+ /* We pack all the following structs tightly into a buffer using += sizeof(x)
+  * offsets, this can lead to data that is not native aligned. Supplying the
+@@ -650,6 +651,11 @@ struct pvr_const_map_entry_base_vertex {
+    uint8_t const_offset;
+ };
+ 
++struct pvr_const_map_entry_draw_index {
++   uint8_t type;
++   uint8_t const_offset;
++} PVR_PACKED;
++
+ struct pvr_pds_const_map_entry_base_workgroup {
+    uint8_t type;
+    uint8_t const_offset;
+diff --git a/src/imagination/vulkan/pds/pvr_pipeline_pds.c b/src/imagination/vulkan/pds/pvr_pipeline_pds.c
+index 50f7ad6..2bedc2a 100644
+--- a/src/imagination/vulkan/pds/pvr_pipeline_pds.c
++++ b/src/imagination/vulkan/pds/pvr_pipeline_pds.c
+@@ -593,20 +593,19 @@ void pvr_pds_generate_vertex_primary_program(
+       pvr_write_draw_index_control =
+          pvr_find_constant(const_usage, RESERVE_32BIT, "Draw Index DOUTW Ctrl");
+ 
+-      /* Set draw index to 0 for non-indirect variants. */
++      /* Load draw index from constant for non-indirect variants. */
+       if ((input_program->flags & PVR_PDS_VERTEX_FLAGS_DRAW_INDIRECT_VARIANT) ==
+           0) {
+-         struct pvr_const_map_entry_literal32 *literal_entry;
++         struct pvr_const_map_entry_draw_index *draw_index_entry;
+ 
+          draw_index =
+             pvr_find_constant(const_usage, RESERVE_32BIT, "draw_index");
+ 
+-         literal_entry =
++         draw_index_entry =
+             pvr_prepare_next_pds_const_map_entry(&entry_write_state,
+-                                                 sizeof(*literal_entry));
+-         literal_entry->type = PVR_PDS_CONST_MAP_ENTRY_TYPE_LITERAL32;
+-         literal_entry->const_offset = draw_index;
+-         literal_entry->literal_value = 0;
++                                                 sizeof(*draw_index_entry));
++         draw_index_entry->type = PVR_PDS_CONST_MAP_ENTRY_TYPE_DRAW_INDEX;
++         draw_index_entry->const_offset = draw_index;
+       }
+    }
+ 
+@@ -1447,7 +1446,7 @@ void pvr_pds_generate_vertex_primary_program(
+       } else {
+          uint32_t data_mask = (draw_index & 1) ? 0x2 : 0x1;
+ 
+-         /* Draw index comes from constant (literal 0). */
++         /* Draw index comes from driver constant. */
+          PVR_PDS_MODE_TOGGLE(
+             code,
+             instruction,
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 78a9649..a016a55 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -5784,6 +5784,19 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+          break;
+       }
+ 
++      case PVR_PDS_CONST_MAP_ENTRY_TYPE_DRAW_INDEX: {
++         const struct pvr_const_map_entry_draw_index *const draw_index =
++            (struct pvr_const_map_entry_draw_index *)entries;
++
++         PVR_WRITE(dword_buffer,
++                   state->draw_state.draw_index,
++                   draw_index->const_offset,
++                   pds_info->data_size_in_dwords);
++
++         entries += sizeof(*draw_index);
++         break;
++      }
++
+       case PVR_PDS_CONST_MAP_ENTRY_TYPE_VERTEX_ATTRIBUTE_ADDRESS: {
+          const struct pvr_const_map_entry_vertex_attribute_address
+             *const attribute =
+@@ -7493,12 +7506,17 @@ pvr_update_draw_state(struct pvr_cmd_buffer_state *const state,
+       state->dirty.draw_base_instance = true;
+    }
+ 
+-   /* The vertex shader gets this one from the data section too. */
+-   if (state->gfx_pipeline &&
+-       state->gfx_pipeline->vs_data.common.sys_vals[SYSTEM_VALUE_BASE_VERTEX]
+-             .count > 0 &&
+-       state->draw_state.base_vertex != draw_state->base_vertex) {
+-      state->dirty.draw_base_instance = true;
++   /* The vertex shader gets these ones from the data section too. */
++   if (state->gfx_pipeline) {
++      const pco_range *const sys_vals =
++         state->gfx_pipeline->vs_data.common.sys_vals;
++
++      if ((sys_vals[SYSTEM_VALUE_BASE_VERTEX].count > 0 &&
++           state->draw_state.base_vertex != draw_state->base_vertex) ||
++          (sys_vals[SYSTEM_VALUE_DRAW_ID].count > 0 &&
++           state->draw_state.draw_index != draw_state->draw_index)) {
++         state->dirty.draw_base_instance = true;
++      }
+    }
+ 
+    state->draw_state = *draw_state;
+@@ -10281,6 +10299,136 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
++/* Only what changes between the draws is written again. */
++static void pvr_cmd_draw_multi(struct pvr_cmd_buffer *const cmd_buffer,
++                               const VkMultiDrawInfoEXT *vertex_info,
++                               const VkMultiDrawIndexedInfoEXT *index_info,
++                               uint32_t draw_count,
++                               uint32_t stride,
++                               uint32_t instance_count,
++                               uint32_t first_instance,
++                               const int32_t *vertex_offset)
++{
++   struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   const bool simple =
++      !state->xfb_state.is_active && !pvr_get_prim(cmd_buffer)->enabled;
++   bool validated = false;
++
++   if (!instance_count)
++      return;
++
++   for (uint32_t i = 0; i < draw_count; i++) {
++      struct pvr_cmd_buffer_draw_state draw_state = {
++         .base_instance = first_instance,
++         .draw_index = i,
++      };
++
++      if (index_info) {
++         const VkMultiDrawIndexedInfoEXT *const info =
++            (const void *)((const uint8_t *)index_info + (size_t)i * stride);
++
++         draw_state.draw_indexed = true;
++         draw_state.count = info->indexCount;
++         draw_state.first_index = info->firstIndex;
++         draw_state.base_vertex =
++            vertex_offset ? *vertex_offset : info->vertexOffset;
++      } else {
++         const VkMultiDrawInfoEXT *const info =
++            (const void *)((const uint8_t *)vertex_info + (size_t)i * stride);
++
++         draw_state.count = info->vertexCount;
++         draw_state.base_vertex = info->firstVertex;
++      }
++
++      if (!draw_state.count)
++         continue;
++
++      const struct pvr_draw_params params = {
++         .index_offset = draw_state.base_vertex,
++         .first_index = draw_state.first_index,
++         .index_count = draw_state.count,
++         .instance_count = instance_count,
++      };
++
++      pvr_update_draw_state(state, &draw_state);
++
++      if (validated && !state->dirty.draw_variant &&
++          !state->dirty.draw_base_instance) {
++         pvr_emit_vdm_index_list(cmd_buffer,
++                                 &state->current_sub_cmd->gfx,
++                                 params.index_offset,
++                                 params.first_index,
++                                 params.index_count,
++                                 params.instance_count,
++                                 NULL,
++                                 0,
++                                 0,
++                                 0,
++                                 PVR_DEV_ADDR_INVALID);
++         continue;
++      }
++
++      pvr_draw(cmd_buffer, &params);
++
++      if (vk_command_buffer_has_error(&cmd_buffer->vk))
++         return;
++
++      validated = simple;
++   }
++}
++
++void PVR_PER_ARCH(CmdDrawMultiEXT)(VkCommandBuffer commandBuffer,
++                                   uint32_t drawCount,
++                                   const VkMultiDrawInfoEXT *pVertexInfo,
++                                   uint32_t instanceCount,
++                                   uint32_t firstInstance,
++                                   uint32_t stride)
++{
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW);
++
++   pvr_cmd_draw_multi(cmd_buffer,
++                      pVertexInfo,
++                      NULL,
++                      drawCount,
++                      stride,
++                      instanceCount,
++                      firstInstance,
++                      NULL);
++
++   PVR_TRACE_END_DRAW(cmd_buffer);
++}
++
++void PVR_PER_ARCH(CmdDrawMultiIndexedEXT)(
++   VkCommandBuffer commandBuffer,
++   uint32_t drawCount,
++   const VkMultiDrawIndexedInfoEXT *pIndexInfo,
++   uint32_t instanceCount,
++   uint32_t firstInstance,
++   uint32_t stride,
++   const int32_t *pVertexOffset)
++{
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED);
++
++   pvr_cmd_draw_multi(cmd_buffer,
++                      NULL,
++                      pIndexInfo,
++                      drawCount,
++                      stride,
++                      instanceCount,
++                      firstInstance,
++                      pVertexOffset);
++
++   PVR_TRACE_END_DRAW(cmd_buffer);
++}
++
+ static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
+                                   bool indexed,
+                                   struct pvr_buffer *buffer,
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 9c0d03f..142ac29 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -449,6 +449,7 @@ struct pvr_deferred_cs_command {
+ struct pvr_cmd_buffer_draw_state {
+    uint32_t base_instance;
+    uint32_t base_vertex;
++   uint32_t draw_index; /* Zero for indirect draws, that count by themselves. */
+    bool draw_indirect;
+    bool draw_indexed;
+ 
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index fce4399..664c097 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -870,6 +870,9 @@ static bool pvr_physical_device_get_properties(
+       .standardSampleLocations = true,
+       .optimalBufferCopyOffsetAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+       .optimalBufferCopyRowPitchAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
++      /* VK_EXT_multi_draw */
++      .maxMultiDrawCount = 2048U,
++
+       /* More than a cache line: when memset() writes the first line of 256 bytes,
+        * the SpacemiT X100 can write the other three back later, over what the
+        * GPU has written in the meantime.
+-- 
+2.47.3
+

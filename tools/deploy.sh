@@ -22,7 +22,7 @@ SSH="ssh -o UserKnownHostsFile=$KH $BOARD"
 SCP="scp -q -o UserKnownHostsFile=$KH"
 KMAKE="make -C $LINUX ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- LOCALVERSION="
 BVNC=${BVNC:-36.29.52.182}
-FWIF=${FWIF:-1.1}
+FWIF=${FWIF:-1.2}
 FW=$HERE/build/free_rogue_${BVNC}_v${FWIF}.fw   # build output (src/Makefile)
 KFW=rogue_${BVNC}_v${FWIF%%.*}.fw               # the name the powervr driver loads
 TESTGPUFWVULKAN_SRC=${TESTGPUFWVULKAN_SRC:-$HERE/../testGpuFwVulkan}   # the testGpuFwVulkan repository

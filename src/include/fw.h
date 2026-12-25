@@ -179,6 +179,8 @@ struct fw_state {
 	uint32_t pow_state;
 	/** The host forced the GPU idle: no new task starts. */
 	bool forced_idle;
+	/** No new task starts while an MMU invalidation waits for the running ones. */
+	bool hold_kicks;
 	/** Powered off: interrupts do nothing until the next boot. */
 	bool powered_off;
 	/** Set by the background or interrupt task: work for the scheduler (not used). */
@@ -246,6 +248,7 @@ uint32_t gpu_num_dusts(void);
 void stats_init(void);
 void stats_time_corr(void);
 uint64_t stats_now_ns(void);
+uint64_t stats_os_ns(void);
 void stats_set_state(uint32_t state);
 void stats_hwr_log(uint32_t dm, uint32_t hwr_type, uint64_t req, uint64_t mmu,
 		   uint64_t pc, uint32_t event_status, uint64_t kick_time,
@@ -262,6 +265,7 @@ void slc_flush_inval(void);
 void tlb_flush_dynamic(void);
 bool gpu_read(fwaddr_t memctx, uint64_t va, void *buf, uint32_t len);
 bool gpu_zero(fwaddr_t memctx, uint64_t va, uint32_t len);
+bool gpu_write_timestamp(fwaddr_t memctx, uint64_t va, uint64_t ns);
 
 /* entry points */
 void fw_main(void);

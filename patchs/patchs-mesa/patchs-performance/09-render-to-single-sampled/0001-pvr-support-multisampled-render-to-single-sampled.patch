@@ -1,0 +1,1355 @@
+From 5316ed64fe16c0efe2e8d53d18bc3ccfdc87f0fc Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:51:15 -0300
+Subject: [PATCH] pvr: support multisampled render to single sampled
+
+The render gets multisampled attachments of the driver, which are resolved to
+the ones of the application. The samples of a color that the PBE can resolve
+never leave the tile, and then the attachment doesn't have memory. A color is
+loaded by the shader from the attachment of the application. The depth and the
+stencil are loaded by the ISP, so they are copied to all of the samples before
+the render.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 561 ++++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_hw_pass.c    |   3 +
+ src/imagination/vulkan/pvr_arch_pass.c       | 341 ++++++++++-
+ src/imagination/vulkan/pvr_cmd_buffer.h      |  27 +
+ src/imagination/vulkan/pvr_formats.c         |  44 +-
+ src/imagination/vulkan/pvr_pass.h            |  36 ++
+ 6 files changed, 1000 insertions(+), 12 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index a4fe8cb..19bc9c8 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -235,6 +235,32 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
+    util_dynarray_fini(&cmd_buffer->depth_bias_array);
+ }
+ 
++static void
++pvr_transient_attachment_destroy(struct pvr_device *device,
++                                 struct pvr_transient_attachment *transient)
++{
++   const struct vk_device_dispatch_table *const disp =
++      &device->vk.dispatch_table;
++   const VkDevice vk_device = pvr_device_to_handle(device);
++
++   disp->DestroyImageView(vk_device, transient->view, NULL);
++   disp->DestroyImage(vk_device, transient->image, NULL);
++   disp->FreeMemory(vk_device, transient->memory, NULL);
++   vk_free(&device->vk.alloc, transient);
++}
++
++static void
++pvr_cmd_buffer_free_transient_attachments(struct pvr_cmd_buffer *cmd_buffer)
++{
++   list_for_each_entry_safe (struct pvr_transient_attachment,
++                             transient,
++                             &cmd_buffer->transient_attachments,
++                             link) {
++      list_del(&transient->link);
++      pvr_transient_attachment_destroy(cmd_buffer->device, transient);
++   }
++}
++
+ static void pvr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
+                                  VkCommandBufferResetFlags flags)
+ {
+@@ -246,6 +272,25 @@ static void pvr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
+     */
+    pvr_cmd_buffer_free_resources(cmd_buffer);
+ 
++   /* Allocating these is slow, so the next recording uses them again. */
++   if (flags & VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT) {
++      pvr_cmd_buffer_free_transient_attachments(cmd_buffer);
++   } else {
++      list_for_each_entry_safe (struct pvr_transient_attachment,
++                                transient,
++                                &cmd_buffer->transient_attachments,
++                                link) {
++         if (!transient->was_used) {
++            list_del(&transient->link);
++            pvr_transient_attachment_destroy(cmd_buffer->device, transient);
++            continue;
++         }
++
++         transient->in_use = false;
++         transient->was_used = false;
++      }
++   }
++
+    vk_command_buffer_reset(&cmd_buffer->vk);
+ 
+    memset(&cmd_buffer->state, 0, sizeof(cmd_buffer->state));
+@@ -263,6 +308,7 @@ static void pvr_cmd_buffer_destroy(struct vk_command_buffer *vk_cmd_buffer)
+    pvr_cmd_buffer_utrace_fini(cmd_buffer);
+ 
+    pvr_cmd_buffer_free_resources(cmd_buffer);
++   pvr_cmd_buffer_free_transient_attachments(cmd_buffer);
+    vk_command_buffer_finish(&cmd_buffer->vk);
+    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
+ }
+@@ -307,6 +353,7 @@ static VkResult pvr_cmd_buffer_create(struct pvr_device *device,
+    list_inithead(&cmd_buffer->deferred_clears);
+    list_inithead(&cmd_buffer->sub_cmds);
+    list_inithead(&cmd_buffer->bo_list);
++   list_inithead(&cmd_buffer->transient_attachments);
+ 
+    cmd_buffer->state.cond_render_buffer_addr = 0;
+    cmd_buffer->state.cond_render_invert = true;
+@@ -3658,6 +3705,14 @@ pvr_cmd_buffer_attachments_alloc(struct pvr_cmd_buffer *cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++pvr_cmd_buffer_get_transient_attachment(struct pvr_cmd_buffer *cmd_buffer,
++                                        const struct pvr_image_view *single_sampled,
++                                        VkSampleCountFlagBits samples,
++                                        bool needs_memory,
++                                        bool exclusive,
++                                        struct pvr_image_view **const iview_out);
++
+ static VkResult pvr_cmd_buffer_attachments_setup(
+    struct pvr_cmd_buffer *cmd_buffer,
+    const struct pvr_render_pass *pass,
+@@ -3669,19 +3724,23 @@ static VkResult pvr_cmd_buffer_attachments_setup(
+                            RENDER_PASS_ATTACHMENT_BEGIN_INFO);
+    struct pvr_render_pass_info *info = &cmd_buffer->state.render_pass_info;
+ 
++   /* The last attachments are from the driver. */
++   ASSERTED const uint32_t attachment_count =
++      pass->attachment_count - pass->transient_count;
+    VkResult result;
+ 
+    if (!pImageless)
+-      assert(pass->attachment_count == framebuffer->attachment_count);
++      assert(attachment_count == framebuffer->attachment_count);
+ 
+    result =
+       pvr_cmd_buffer_attachments_alloc(cmd_buffer, pass->attachment_count);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   for (uint32_t i = 0; i < pass->attachment_count; i++) {
++   for (uint32_t i = 0; i < pass->attachment_count - pass->transient_count;
++        i++) {
+       if (pImageless && pImageless->attachmentCount) {
+-         assert(pImageless->attachmentCount == pass->attachment_count);
++         assert(pImageless->attachmentCount == attachment_count);
+          VK_FROM_HANDLE(pvr_image_view, img_view, pImageless->pAttachments[i]);
+          info->attachments[i] = img_view;
+       } else {
+@@ -3689,6 +3748,21 @@ static VkResult pvr_cmd_buffer_attachments_setup(
+       }
+    }
+ 
++   for (uint32_t i = 0; i < pass->transient_count; i++) {
++      const struct pvr_render_pass_transient *const transient =
++         &pass->transients[i];
++
++      result = pvr_cmd_buffer_get_transient_attachment(
++         cmd_buffer,
++         info->attachments[transient->single_sampled_idx],
++         pass->attachments[transient->attachment_idx].sample_count,
++         transient->needs_memory,
++         transient->needs_memory,
++         &info->attachments[transient->attachment_idx]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
+    return result;
+ }
+ 
+@@ -4036,13 +4110,16 @@ pvr_cmd_buffer_set_clear_values(struct pvr_cmd_buffer *cmd_buffer,
+                                 const VkRenderPassBeginInfo *pRenderPassBegin)
+ {
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   const struct pvr_render_pass *const pass = state->render_pass_info.pass;
+    const size_t size = pRenderPassBegin->clearValueCount *
+                        sizeof(*state->render_pass_info.clear_values);
+    VkResult result;
+ 
+-   result =
+-      pvr_cmd_buffer_clear_values_alloc(cmd_buffer,
+-                                        pRenderPassBegin->clearValueCount);
++   result = pvr_cmd_buffer_clear_values_alloc(
++      cmd_buffer,
++      pass->transient_count ? MAX2(pass->attachment_count,
++                                   pRenderPassBegin->clearValueCount)
++                            : pRenderPassBegin->clearValueCount);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -4050,6 +4127,12 @@ pvr_cmd_buffer_set_clear_values(struct pvr_cmd_buffer *cmd_buffer,
+           pRenderPassBegin->pClearValues,
+           size);
+ 
++   for (uint32_t i = 0; i < pass->transient_count; i++) {
++      state->render_pass_info.clear_values[pass->transients[i].attachment_idx] =
++         state->render_pass_info
++            .clear_values[pass->transients[i].single_sampled_idx];
++   }
++
+    return result;
+ }
+ 
+@@ -4438,6 +4521,242 @@ pvr_resolve_unemitted_resolve_attachments(struct pvr_cmd_buffer *cmd_buffer,
+  * beginning (srcSubpass external) or at the end (dstSubpass external). Called
+  * outside the render pass state, so the barrier orders whole jobs.
+  */
++/* Gets a multisampled image with the size of the level and the layers of
++ * single_sampled. If it is exclusive, then no other render of the command buffer
++ * gets the same one.
++ */
++static VkResult
++pvr_cmd_buffer_get_transient_attachment(struct pvr_cmd_buffer *cmd_buffer,
++                                        const struct pvr_image_view *single_sampled,
++                                        VkSampleCountFlagBits samples,
++                                        bool needs_memory,
++                                        bool exclusive,
++                                        struct pvr_image_view **const iview_out)
++{
++   struct pvr_device *const device = cmd_buffer->device;
++   const struct vk_device_dispatch_table *const disp =
++      &device->vk.dispatch_table;
++   const VkDevice vk_device = pvr_device_to_handle(device);
++   const bool is_ds =
++      vk_format_is_depth_or_stencil(single_sampled->vk.view_format);
++   const VkFormat format = is_ds ? single_sampled->vk.image->format
++                                 : single_sampled->vk.view_format;
++   const VkExtent3D extent = {
++      .width = single_sampled->vk.extent.width,
++      .height = single_sampled->vk.extent.height,
++      .depth = 1,
++   };
++   const uint32_t layer_count = single_sampled->vk.layer_count;
++   struct pvr_transient_attachment *transient;
++   VkResult result;
++
++   list_for_each_entry (struct pvr_transient_attachment,
++                        entry,
++                        &cmd_buffer->transient_attachments,
++                        link) {
++      if (entry->in_use || entry->format != format ||
++          entry->samples != samples || entry->layer_count != layer_count ||
++          entry->extent.width != extent.width ||
++          entry->extent.height != extent.height ||
++          needs_memory != (entry->memory != VK_NULL_HANDLE)) {
++         continue;
++      }
++
++      entry->in_use = exclusive;
++      entry->was_used = true;
++      *iview_out = pvr_image_view_from_handle(entry->view);
++
++      return VK_SUCCESS;
++   }
++
++   transient = vk_zalloc(&device->vk.alloc,
++                         sizeof(*transient),
++                         8,
++                         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!transient) {
++      return vk_command_buffer_set_error(&cmd_buffer->vk,
++                                         VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++
++   transient->format = format;
++   transient->extent = extent;
++   transient->layer_count = layer_count;
++   transient->samples = samples;
++   transient->in_use = exclusive;
++   transient->was_used = true;
++
++   const VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = format,
++      .extent = extent,
++      .mipLevels = 1,
++      .arrayLayers = layer_count,
++      .samples = samples,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
++               VK_IMAGE_USAGE_TRANSFER_DST_BIT |
++               VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
++               (is_ds ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
++                      : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
++   };
++   result = disp->CreateImage(vk_device, &image_info, NULL, &transient->image);
++   if (result != VK_SUCCESS)
++      goto err_destroy;
++
++   if (needs_memory) {
++      const VkImageMemoryRequirementsInfo2 reqs_info = {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
++         .image = transient->image,
++      };
++      VkMemoryRequirements2 reqs = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2,
++      };
++
++      disp->GetImageMemoryRequirements2(vk_device, &reqs_info, &reqs);
++
++      const VkMemoryAllocateInfo alloc_info = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++         .allocationSize = reqs.memoryRequirements.size,
++         .memoryTypeIndex =
++            ffs(reqs.memoryRequirements.memoryTypeBits) - 1,
++      };
++      result =
++         disp->AllocateMemory(vk_device, &alloc_info, NULL, &transient->memory);
++      if (result != VK_SUCCESS)
++         goto err_destroy;
++
++      const VkBindImageMemoryInfo bind_info = {
++         .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
++         .image = transient->image,
++         .memory = transient->memory,
++      };
++      result = disp->BindImageMemory2(vk_device, 1, &bind_info);
++      if (result != VK_SUCCESS)
++         goto err_destroy;
++   }
++
++   const VkImageViewCreateInfo view_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
++      .image = transient->image,
++      .viewType = layer_count > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
++                                  : VK_IMAGE_VIEW_TYPE_2D,
++      .format = format,
++      .subresourceRange = {
++         .aspectMask = vk_format_aspects(format),
++         .levelCount = 1,
++         .layerCount = layer_count,
++      },
++   };
++   result =
++      disp->CreateImageView(vk_device, &view_info, NULL, &transient->view);
++   if (result != VK_SUCCESS)
++      goto err_destroy;
++
++   list_addtail(&transient->link, &cmd_buffer->transient_attachments);
++   *iview_out = pvr_image_view_from_handle(transient->view);
++
++   return VK_SUCCESS;
++
++err_destroy:
++   pvr_transient_attachment_destroy(device, transient);
++
++   return vk_command_buffer_set_error(&cmd_buffer->vk, result);
++}
++
++/* Copies depth or stencil to all of the samples of the transient attachment,
++ * because the render can't load it from an image with one sample.
++ */
++static VkResult
++pvr_load_transient_depth_stencil(struct pvr_cmd_buffer *cmd_buffer,
++                                 const struct pvr_image_view *single_sampled,
++                                 const struct pvr_image_view *multisampled,
++                                 VkImageAspectFlags aspects,
++                                 const struct pvr_render_pass_info *info)
++{
++   VkImageCopy2 region;
++
++   pvr_resolve_image_copy_region_init(single_sampled,
++                                      multisampled,
++                                      info,
++                                      &region);
++
++   region.srcSubresource.aspectMask = aspects;
++   region.dstSubresource.aspectMask = aspects;
++
++   VkResult result = pvr_copy_or_resolve_depth_stencil_region(
++      cmd_buffer,
++      vk_to_pvr_image(single_sampled->vk.image),
++      vk_to_pvr_image(multisampled->vk.image),
++      PVR_RESOLVE_BLEND,
++      false,
++      NULL,
++      &region);
++   if (result != VK_SUCCESS)
++      return result;
++
++   cmd_buffer->state.current_sub_cmd->transfer.serialize_with_frag = true;
++
++   return VK_SUCCESS;
++}
++
++/* Copies what the next hardware render loads. */
++static VkResult
++pvr_load_pass_transients(struct pvr_cmd_buffer *cmd_buffer, uint32_t render)
++{
++   const struct pvr_render_pass_info *const info =
++      &cmd_buffer->state.render_pass_info;
++   const struct pvr_render_pass *const pass = info->pass;
++
++   for (uint32_t i = 0; i < pass->transient_count; i++) {
++      const struct pvr_render_pass_transient *const transient =
++         &pass->transients[i];
++      VkResult result;
++
++      if (!transient->load_aspects ||
++          pass->hw_setup->subpass_map[transient->subpass_idx].render !=
++             render) {
++         continue;
++      }
++
++      result = pvr_load_transient_depth_stencil(
++         cmd_buffer,
++         info->attachments[transient->single_sampled_idx],
++         info->attachments[transient->attachment_idx],
++         transient->load_aspects,
++         info);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   return VK_SUCCESS;
++}
++
++/* Orders the copies of pvr_load_transient_depth_stencil() after the work that
++ * wrote the attachments. The barriers of the application are for the stages of
++ * the render, and not for a transfer.
++ */
++static void
++pvr_transient_load_barrier(struct pvr_cmd_buffer *cmd_buffer)
++{
++   const VkMemoryBarrier2 barrier = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
++      .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
++      .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
++      .dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
++      .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT |
++                       VK_ACCESS_2_MEMORY_WRITE_BIT,
++   };
++   const VkDependencyInfo info = {
++      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
++      .memoryBarrierCount = 1,
++      .pMemoryBarriers = &barrier,
++   };
++
++   PVR_PER_ARCH(CmdPipelineBarrier2)
++   (vk_command_buffer_to_handle(&cmd_buffer->vk), &info);
++}
++
+ static void pvr_cmd_buffer_external_deps(struct pvr_cmd_buffer *cmd_buffer,
+                                          const struct pvr_render_pass *pass,
+                                          bool at_end)
+@@ -4488,6 +4807,13 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    /* Order the pass after earlier work it depends on (srcSubpass external). */
+    pvr_cmd_buffer_external_deps(cmd_buffer, pass, false);
+ 
++   for (uint32_t i = 0; i < pass->transient_count; i++) {
++      if (pass->transients[i].load_aspects) {
++         pvr_transient_load_barrier(cmd_buffer);
++         break;
++      }
++   }
++
+    /* FIXME: Create a separate function for everything using pass->subpasses,
+     * look at cmd_buffer_begin_subpass() for example. */
+    state->render_pass_info.pass = pass;
+@@ -4521,6 +4847,10 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    if (result != VK_SUCCESS)
+       return;
+ 
++   result = pvr_load_pass_transients(cmd_buffer, 0);
++   if (result != VK_SUCCESS)
++      return;
++
+    assert(pass->subpasses[0].pipeline_bind_point ==
+           VK_PIPELINE_BIND_POINT_GRAPHICS);
+ 
+@@ -4591,6 +4921,7 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+    struct pvr_cmd_buffer *cmd_buffer,
+    const VkRenderingInfo *pRenderingInfo,
+    struct pvr_dynamic_render_info *dr_info,
++   uint32_t transient_mask,
+    uint32_t *attach_idx)
+ {
+    VkFormat attachment_formats[pRenderingInfo->colorAttachmentCount];
+@@ -4698,6 +5029,10 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+          dr_info->hw_render.eot_surface_count++;
+ 
+          resolve_attach->sample_count = image->vk.samples;
++
++         /* The shader writes the color to all of the samples. */
++         attachment->load_from_resolve_target = transient_mask &
++                                                BITFIELD_BIT(i);
+          resolve_attach->index = resolve_attach_idx;
+          resolve_attach->vk_format = resolve_iview->vk.view_format;
+          resolve_attach->load_op = resolve_attach->stencil_load_op =
+@@ -4843,7 +5178,11 @@ static VkResult pvr_dynamic_rendering_output_attachments_setup(
+ 
+       if (attachment->load_op == VK_ATTACHMENT_LOAD_OP_CLEAR ||
+           attachment->load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
+-         dr_info->hw_render.color_init[init_setup_idx].index = i;
++         dr_info->hw_render.color_init[init_setup_idx].index =
++            attachment->load_op == VK_ATTACHMENT_LOAD_OP_LOAD &&
++                  attachment->load_from_resolve_target
++               ? attachment->resolve_target
++               : i;
+          dr_info->hw_render.color_init[init_setup_idx].op = attachment->load_op;
+          dr_info->hw_render.init_setup.mrt_resources[init_setup_idx] =
+             mrt_setup.mrt_resources[color_idx];
+@@ -4969,6 +5308,7 @@ pvr_dynamic_render_info_destroy(const struct pvr_device *device,
+ static VkResult
+ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+                                const VkRenderingInfo *pRenderingInfo,
++                               uint32_t transient_mask,
+                                struct pvr_dynamic_render_info **dr_info_out)
+ {
+    const bool has_stencil_resolve_iview =
+@@ -5196,6 +5536,7 @@ pvr_dynamic_render_info_create(struct pvr_cmd_buffer *cmd_buffer,
+    result = pvr_dynamic_rendering_output_attachments_setup(cmd_buffer,
+                                                            pRenderingInfo,
+                                                            dr_info,
++                                                           transient_mask,
+                                                            &attach_idx);
+    if (result != VK_SUCCESS) {
+       vk_command_buffer_set_error(&cmd_buffer->vk, result);
+@@ -5241,6 +5582,184 @@ err_free_dr_info:
+    return result;
+ }
+ 
++struct pvr_transient_rendering_info {
++   VkRenderingInfo info;
++   VkRenderingAttachmentInfo colors[PVR_MAX_COLOR_ATTACHMENTS];
++   VkRenderingAttachmentInfo depth;
++   VkRenderingAttachmentInfo stencil;
++
++   /* The color attachments that are transient. */
++   uint32_t color_mask;
++};
++
++static bool
++pvr_attachment_is_single_sampled(const VkRenderingAttachmentInfo *const info)
++{
++   if (!info || !info->imageView)
++      return false;
++
++   return pvr_image_view_from_handle(info->imageView)->vk.image->samples ==
++          VK_SAMPLE_COUNT_1_BIT;
++}
++
++static void
++pvr_transient_attachment_info_init(VkRenderingAttachmentInfo *const info,
++                                   const struct pvr_image_view *const transient,
++                                   const bool resolve,
++                                   const VkResolveModeFlagBits default_mode)
++{
++   if (resolve) {
++      info->resolveImageView = info->imageView;
++      info->resolveImageLayout = info->imageLayout;
++      if (!info->resolveMode)
++         info->resolveMode = default_mode;
++   } else {
++      info->resolveImageView = VK_NULL_HANDLE;
++      info->resolveMode = VK_RESOLVE_MODE_NONE;
++   }
++
++   info->imageView =
++      pvr_image_view_to_handle((struct pvr_image_view *)transient);
++   info->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++}
++
++/* With VK_EXT_multisampled_render_to_single_sampled the render has attachments
++ * with one sample. This gives it multisampled ones that are resolved to them.
++ */
++static VkResult
++pvr_lower_transient_rendering(struct pvr_cmd_buffer *cmd_buffer,
++                              const VkSampleCountFlagBits samples,
++                              const VkRenderingInfo *const pRenderingInfo,
++                              struct pvr_transient_rendering_info *const out)
++{
++   const VkRenderingAttachmentInfo *const depth =
++      pRenderingInfo->pDepthAttachment;
++   const VkRenderingAttachmentInfo *const stencil =
++      pRenderingInfo->pStencilAttachment;
++   const bool lower_depth = pvr_attachment_is_single_sampled(depth);
++   const bool lower_stencil = pvr_attachment_is_single_sampled(stencil);
++   VkResult result;
++
++   assert(pRenderingInfo->colorAttachmentCount <= ARRAY_SIZE(out->colors));
++
++   out->info = *pRenderingInfo;
++   out->color_mask = 0;
++
++   for (uint32_t i = 0; i < pRenderingInfo->colorAttachmentCount; i++) {
++      VkRenderingAttachmentInfo *const info = &out->colors[i];
++      const struct pvr_image_view *single_sampled;
++      struct pvr_image_view *transient;
++      VkResolveModeFlagBits mode;
++      bool resolve, needs_memory;
++
++      *info = pRenderingInfo->pColorAttachments[i];
++      if (!pvr_attachment_is_single_sampled(info))
++         continue;
++
++      single_sampled = pvr_image_view_from_handle(info->imageView);
++      mode = info->resolveMode;
++      if (!mode) {
++         mode = vk_format_is_int(single_sampled->vk.view_format)
++                   ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
++                   : VK_RESOLVE_MODE_AVERAGE_BIT;
++      }
++
++      /* The load needs the attachment too. */
++      resolve = info->storeOp == VK_ATTACHMENT_STORE_OP_STORE ||
++                info->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD;
++      needs_memory =
++         resolve &&
++         !pvr_can_pbe_resolve_attachment(&cmd_buffer->device->pdevice->dev_info,
++                                         single_sampled->vk.view_format,
++                                         mode);
++
++      result = pvr_cmd_buffer_get_transient_attachment(cmd_buffer,
++                                                       single_sampled,
++                                                       samples,
++                                                       needs_memory,
++                                                       needs_memory,
++                                                       &transient);
++      if (result != VK_SUCCESS)
++         return result;
++
++      pvr_transient_attachment_info_init(info, transient, resolve, mode);
++      out->color_mask |= BITFIELD_BIT(i);
++   }
++   out->info.pColorAttachments = out->colors;
++
++   if (lower_depth || lower_stencil) {
++      const struct pvr_image_view *const single_sampled =
++         pvr_image_view_from_handle(lower_depth ? depth->imageView
++                                                : stencil->imageView);
++      VkImageAspectFlags load_aspects = 0;
++      struct pvr_image_view *transient;
++      bool resolve_depth = false, resolve_stencil = false;
++
++      if (lower_depth) {
++         resolve_depth = depth->storeOp == VK_ATTACHMENT_STORE_OP_STORE;
++         if (depth->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++            load_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
++      }
++
++      if (lower_stencil) {
++         resolve_stencil = stencil->storeOp == VK_ATTACHMENT_STORE_OP_STORE;
++         if (stencil->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++            load_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
++      }
++
++      /* It always needs memory, because a partial render stores it. */
++      result = pvr_cmd_buffer_get_transient_attachment(
++         cmd_buffer,
++         single_sampled,
++         samples,
++         true,
++         load_aspects || resolve_depth || resolve_stencil,
++         &transient);
++      if (result != VK_SUCCESS)
++         return result;
++
++      if (lower_depth) {
++         out->depth = *depth;
++         pvr_transient_attachment_info_init(&out->depth,
++                                            transient,
++                                            resolve_depth,
++                                            VK_RESOLVE_MODE_SAMPLE_ZERO_BIT);
++         /* The resolve reads it from memory. */
++         if (resolve_depth)
++            out->depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++         out->info.pDepthAttachment = &out->depth;
++      }
++
++      if (lower_stencil) {
++         out->stencil = *stencil;
++         pvr_transient_attachment_info_init(&out->stencil,
++                                            transient,
++                                            resolve_stencil,
++                                            VK_RESOLVE_MODE_SAMPLE_ZERO_BIT);
++         if (resolve_stencil)
++            out->stencil.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++         out->info.pStencilAttachment = &out->stencil;
++      }
++
++      if (load_aspects) {
++         struct pvr_render_pass_info pass_info = {
++            .render_area = pRenderingInfo->renderArea,
++         };
++
++         pvr_transient_load_barrier(cmd_buffer);
++         result = pvr_load_transient_depth_stencil(cmd_buffer,
++                                                   single_sampled,
++                                                   transient,
++                                                   load_aspects,
++                                                   &pass_info);
++         if (result != VK_SUCCESS)
++            return result;
++      }
++   }
++
++   return VK_SUCCESS;
++}
++
+ static inline uint64_t pvr_render_pass_info_get_scratch_buffer_size(
+    struct pvr_device *device,
+    const struct pvr_render_pass_info *info)
+@@ -5259,8 +5778,13 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    struct pvr_device *const device = cmd_buffer->device;
++   const VkMultisampledRenderToSingleSampledInfoEXT *const ms_info =
++      vk_find_struct_const(pRenderingInfo->pNext,
++                           MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT);
++   struct pvr_transient_rendering_info transient_info;
+    struct pvr_dynamic_render_info *dr_info = NULL;
+    struct pvr_sub_cmd_gfx *sub_cmd;
++   uint32_t transient_mask = 0;
+    bool resume, suspend;
+    VkResult result;
+ 
+@@ -5282,8 +5806,23 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+       return;
+    }
+ 
+-   result =
+-      pvr_dynamic_render_info_create(cmd_buffer, pRenderingInfo, &dr_info);
++   if (ms_info && ms_info->multisampledRenderToSingleSampledEnable &&
++       ms_info->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
++      result = pvr_lower_transient_rendering(cmd_buffer,
++                                             ms_info->rasterizationSamples,
++                                             pRenderingInfo,
++                                             &transient_info);
++      if (result != VK_SUCCESS)
++         return;
++
++      pRenderingInfo = &transient_info.info;
++      transient_mask = transient_info.color_mask;
++   }
++
++   result = pvr_dynamic_render_info_create(cmd_buffer,
++                                           pRenderingInfo,
++                                           transient_mask,
++                                           &dr_info);
+    if (result != VK_SUCCESS) {
+       vk_command_buffer_set_error(&cmd_buffer->vk, result);
+       return;
+@@ -11401,6 +11940,10 @@ void PVR_PER_ARCH(CmdNextSubpass2)(VkCommandBuffer commandBuffer,
+ 
+       rp_info->current_hw_subpass = next_map->render;
+ 
++      result = pvr_load_pass_transients(cmd_buffer, next_map->render);
++      if (result != VK_SUCCESS)
++         return;
++
+       result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
+                                                  PVR_SUB_CMD_TYPE_GRAPHICS);
+       if (result != VK_SUCCESS)
+diff --git a/src/imagination/vulkan/pvr_arch_hw_pass.c b/src/imagination/vulkan/pvr_arch_hw_pass.c
+index 620099e..f10511b 100644
+--- a/src/imagination/vulkan/pvr_arch_hw_pass.c
++++ b/src/imagination/vulkan/pvr_arch_hw_pass.c
+@@ -1838,6 +1838,9 @@ pvr_can_combine_with_render(const struct pvr_device_info *dev_info,
+       return false;
+    }
+ 
++   if (ctx->hw_render && subpass->starts_render)
++      return false;
++
+    /* Can't mix multiple sample counts into same render. */
+    if (ctx->hw_render &&
+        ctx->hw_render->sample_count != subpass->sample_count) {
+diff --git a/src/imagination/vulkan/pvr_arch_pass.c b/src/imagination/vulkan/pvr_arch_pass.c
+index a1b2675..de1d732 100644
+--- a/src/imagination/vulkan/pvr_arch_pass.c
++++ b/src/imagination/vulkan/pvr_arch_pass.c
+@@ -752,6 +752,314 @@ err_return:
+    return result;
+ }
+ 
++static bool
++pvr_subpass_uses_attachment(const VkSubpassDescription2 *const subpass,
++                            const uint32_t attachment)
++{
++   const VkSubpassDescriptionDepthStencilResolve *const ds_resolve =
++      vk_find_struct_const(subpass->pNext,
++                           SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
++
++   for (uint32_t i = 0; i < subpass->colorAttachmentCount; i++) {
++      if (subpass->pColorAttachments[i].attachment == attachment ||
++          (subpass->pResolveAttachments &&
++           subpass->pResolveAttachments[i].attachment == attachment)) {
++         return true;
++      }
++   }
++
++   for (uint32_t i = 0; i < subpass->inputAttachmentCount; i++) {
++      if (subpass->pInputAttachments[i].attachment == attachment)
++         return true;
++   }
++
++   if (ds_resolve && ds_resolve->pDepthStencilResolveAttachment &&
++       ds_resolve->pDepthStencilResolveAttachment->attachment == attachment) {
++      return true;
++   }
++
++   return subpass->pDepthStencilAttachment &&
++          subpass->pDepthStencilAttachment->attachment == attachment;
++}
++
++/* Rewrites the subpasses that have VkMultisampledRenderToSingleSampledInfoEXT
++ * as normal ones, with a multisampled attachment that is resolved to the one of
++ * the application. Returns pCreateInfo if there aren't any.
++ */
++static const VkRenderPassCreateInfo2 *
++pvr_lower_multisampled_to_single_sampled(
++   void *mem_ctx,
++   const VkRenderPassCreateInfo2 *pCreateInfo,
++   struct pvr_render_pass_transient **const transients_out,
++   uint32_t *const transient_count_out)
++{
++   struct pvr_render_pass_transient *transients;
++   VkAttachmentDescription2 *attachments;
++   VkRenderPassCreateInfo2 *info;
++   VkSubpassDescription2 *subpasses;
++   uint32_t max_count = 0;
++   uint32_t count = 0;
++   bool *used;
++
++   *transients_out = NULL;
++   *transient_count_out = 0;
++
++   for (uint32_t i = 0; i < pCreateInfo->subpassCount; i++) {
++      const VkMultisampledRenderToSingleSampledInfoEXT *const ms_info =
++         vk_find_struct_const(pCreateInfo->pSubpasses[i].pNext,
++                              MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT);
++
++      if (ms_info && ms_info->multisampledRenderToSingleSampledEnable &&
++          ms_info->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
++         max_count += pCreateInfo->pSubpasses[i].colorAttachmentCount + 1;
++      }
++   }
++
++   if (!max_count)
++      return pCreateInfo;
++
++   info = ralloc_memdup(mem_ctx, pCreateInfo, sizeof(*pCreateInfo));
++   attachments = rzalloc_array(mem_ctx,
++                               VkAttachmentDescription2,
++                               pCreateInfo->attachmentCount + max_count);
++   subpasses = ralloc_memdup(mem_ctx,
++                             pCreateInfo->pSubpasses,
++                             sizeof(*subpasses) * pCreateInfo->subpassCount);
++   transients =
++      rzalloc_array(mem_ctx, struct pvr_render_pass_transient, max_count);
++   used = rzalloc_array(mem_ctx, bool, pCreateInfo->attachmentCount + 1);
++   if (!info || !attachments || !subpasses || !transients || !used)
++      return NULL;
++
++   typed_memcpy(attachments,
++                pCreateInfo->pAttachments,
++                pCreateInfo->attachmentCount);
++   info->pAttachments = attachments;
++   info->pSubpasses = subpasses;
++
++   for (uint32_t i = 0; i < pCreateInfo->subpassCount; i++) {
++      VkSubpassDescription2 *const subpass = &subpasses[i];
++      const VkMultisampledRenderToSingleSampledInfoEXT *const ms_info =
++         vk_find_struct_const(subpass->pNext,
++                              MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT);
++      const uint32_t color_count = subpass->colorAttachmentCount;
++      const uint32_t first = count;
++
++      if (ms_info && ms_info->multisampledRenderToSingleSampledEnable &&
++          ms_info->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
++         VkAttachmentReference2 *const colors =
++            ralloc_array(mem_ctx, VkAttachmentReference2, color_count + 1);
++         VkAttachmentReference2 *const resolves =
++            ralloc_array(mem_ctx, VkAttachmentReference2, color_count + 1);
++         VkAttachmentReference2 *const inputs =
++            ralloc_array(mem_ctx,
++                         VkAttachmentReference2,
++                         subpass->inputAttachmentCount + 1);
++         VkAttachmentReference2 *const ds_refs =
++            ralloc_array(mem_ctx, VkAttachmentReference2, 2);
++
++         if (!colors || !resolves || !inputs || !ds_refs)
++            return NULL;
++
++         /* The last one is the depth and stencil. */
++         for (uint32_t j = 0; j <= color_count; j++) {
++            const bool is_ds = j == color_count;
++            const VkAttachmentReference2 *const ref =
++               is_ds ? subpass->pDepthStencilAttachment
++                     : &subpass->pColorAttachments[j];
++            VkAttachmentReference2 resolve_ref = {
++               .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
++               .attachment = VK_ATTACHMENT_UNUSED,
++            };
++            struct pvr_render_pass_transient *transient;
++            VkAttachmentDescription2 *single, *multi;
++            bool has_stencil, store, load;
++            uint32_t idx;
++
++            if (!is_ds) {
++               colors[j] = *ref;
++               if (subpass->pResolveAttachments)
++                  resolve_ref = subpass->pResolveAttachments[j];
++               resolves[j] = resolve_ref;
++            }
++
++            if (!ref || ref->attachment == VK_ATTACHMENT_UNUSED ||
++                attachments[ref->attachment].samples != VK_SAMPLE_COUNT_1_BIT) {
++               continue;
++            }
++
++            idx = pCreateInfo->attachmentCount + count;
++            single = &attachments[ref->attachment];
++            multi = &attachments[idx];
++
++            *multi = *single;
++            multi->pNext = NULL;
++            multi->flags = 0;
++            multi->samples = ms_info->rasterizationSamples;
++
++            has_stencil = is_ds && vk_format_has_stencil(single->format);
++
++            if (used[ref->attachment]) {
++               multi->loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++               multi->stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++            } else {
++               /* This subpass does it. */
++               single->loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++               single->stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++            }
++
++            load = multi->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ||
++                   (has_stencil &&
++                    multi->stencilLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
++            store = load || single->storeOp == VK_ATTACHMENT_STORE_OP_STORE ||
++                    (has_stencil &&
++                     single->stencilStoreOp == VK_ATTACHMENT_STORE_OP_STORE);
++            for (uint32_t k = i + 1; !store && k < pCreateInfo->subpassCount;
++                 k++) {
++               store = pvr_subpass_uses_attachment(&pCreateInfo->pSubpasses[k],
++                                                   ref->attachment);
++            }
++
++            multi->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++            multi->stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++            if (store) {
++               resolve_ref = *ref;
++               resolve_ref.pNext = NULL;
++
++               single->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++               if (has_stencil)
++                  single->stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
++
++               /* The depth is resolved from memory. */
++               if (is_ds) {
++                  multi->storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++                  if (has_stencil)
++                     multi->stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
++               }
++            }
++
++            transient = &transients[count++];
++            transient->attachment_idx = idx;
++            transient->single_sampled_idx = ref->attachment;
++            transient->subpass_idx = i;
++
++            if (is_ds) {
++               const VkSubpassDescriptionDepthStencilResolve *const modes =
++                  vk_find_struct_const(
++                     subpass->pNext,
++                     SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
++               VkSubpassDescriptionDepthStencilResolve *const ds_resolve =
++                  rzalloc(mem_ctx, VkSubpassDescriptionDepthStencilResolve);
++
++               if (!ds_resolve)
++                  return NULL;
++
++               /* The driver finds this one before the one of the application. */
++               *ds_resolve = (VkSubpassDescriptionDepthStencilResolve){
++                  .sType =
++                     VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE,
++                  .pNext = subpass->pNext,
++                  .depthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
++                  .stencilResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT,
++                  .pDepthStencilResolveAttachment = &ds_refs[1],
++               };
++               if (modes) {
++                  if (modes->depthResolveMode)
++                     ds_resolve->depthResolveMode = modes->depthResolveMode;
++                  if (modes->stencilResolveMode)
++                     ds_resolve->stencilResolveMode = modes->stencilResolveMode;
++               }
++               if (!vk_format_has_depth(single->format))
++                  ds_resolve->depthResolveMode = VK_RESOLVE_MODE_NONE;
++               if (!has_stencil)
++                  ds_resolve->stencilResolveMode = VK_RESOLVE_MODE_NONE;
++
++               ds_refs[0] = *ref;
++               ds_refs[0].attachment = idx;
++               ds_refs[1] = resolve_ref;
++
++               subpass->pNext = ds_resolve;
++               subpass->pDepthStencilAttachment = &ds_refs[0];
++
++               if (vk_format_has_depth(single->format) &&
++                   multi->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++                  transient->load_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
++               if (has_stencil &&
++                   multi->stencilLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++                  transient->load_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
++            } else {
++               colors[j].attachment = idx;
++               resolves[j] = resolve_ref;
++            }
++         }
++
++         /* The subpass can read its own attachments. */
++         for (uint32_t j = 0; j < subpass->inputAttachmentCount; j++) {
++            inputs[j] = subpass->pInputAttachments[j];
++
++            for (uint32_t k = first; k < count; k++) {
++               if (transients[k].single_sampled_idx == inputs[j].attachment) {
++                  inputs[j].attachment = transients[k].attachment_idx;
++                  break;
++               }
++            }
++         }
++
++         subpass->pColorAttachments = colors;
++         subpass->pResolveAttachments = resolves;
++         subpass->pInputAttachments = inputs;
++      }
++
++      for (uint32_t j = 0; j < pCreateInfo->attachmentCount; j++) {
++         used[j] |=
++            pvr_subpass_uses_attachment(&pCreateInfo->pSubpasses[i], j);
++      }
++   }
++
++   info->attachmentCount += count;
++   *transients_out = transients;
++   *transient_count_out = count;
++
++   return info;
++}
++
++/* The colors are loaded from the attachments of the application, the shader
++ * writes them to all of the samples. This also finds out which attachments need
++ * memory.
++ */
++static void pvr_render_pass_init_transients(struct pvr_render_pass *pass)
++{
++   for (uint32_t i = 0; i < pass->transient_count; i++) {
++      struct pvr_render_pass_transient *const transient = &pass->transients[i];
++      const uint32_t idx = transient->attachment_idx;
++      const uint32_t render = pass->hw_setup->subpass_map[transient->subpass_idx]
++                                 .render;
++      struct pvr_renderpass_hwsetup_render *const hw_render =
++         &pass->hw_setup->renders[render];
++
++      transient->needs_memory = hw_render->ds_attach_idx == idx;
++
++      for (uint32_t j = 0; j < hw_render->color_init_count; j++) {
++         if (hw_render->color_init[j].index == idx &&
++             hw_render->color_init[j].op == VK_ATTACHMENT_LOAD_OP_LOAD &&
++             pass->attachments[idx].load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
++            hw_render->color_init[j].index = transient->single_sampled_idx;
++         }
++      }
++
++      for (uint32_t j = 0; j < hw_render->eot_surface_count; j++) {
++         const struct pvr_renderpass_hwsetup_eot_surface *const surface =
++            &hw_render->eot_surfaces[j];
++
++         if (surface->attachment_idx == idx ||
++             (surface->need_resolve && surface->src_attachment_idx == idx &&
++              surface->resolve_type != PVR_RESOLVE_TYPE_PBE)) {
++            transient->needs_memory = true;
++         }
++      }
++   }
++}
++
+ VkResult
+ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+                                 const VkRenderPassCreateInfo2 *pCreateInfo,
+@@ -773,8 +1081,23 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    uint32_t *dep_list;
+    bool *flush_on_dep;
+    struct pvr_render_pass_external_dep *external_deps;
++   struct pvr_render_pass_transient *lowered_transients;
++   struct pvr_render_pass_transient *transients;
++   uint32_t transient_count;
++   void *lower_ctx;
+    VkResult result;
+ 
++   lower_ctx = ralloc_context(NULL);
++   pCreateInfo =
++      pvr_lower_multisampled_to_single_sampled(lower_ctx,
++                                               pCreateInfo,
++                                               &lowered_transients,
++                                               &transient_count);
++   if (!pCreateInfo) {
++      ralloc_free(lower_ctx);
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++
+    /* The pipelines can keep the render pass after the application destroys it,
+     * so its allocator can't be used.
+     */
+@@ -827,9 +1150,15 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+                      &external_deps,
+                      __typeof__(*external_deps),
+                      pCreateInfo->dependencyCount);
++   vk_multialloc_add(&ma,
++                     &transients,
++                     __typeof__(*transients),
++                     transient_count);
+ 
+-   if (!vk_multialloc_zalloc(&ma, alloc, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT))
++   if (!vk_multialloc_zalloc(&ma, alloc, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT)) {
++      ralloc_free(lower_ctx);
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
+ 
+    vk_object_base_init(&device->vk, &pass->base, VK_OBJECT_TYPE_RENDER_PASS);
+    pass->ref_cnt = 1;
+@@ -838,6 +1167,9 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+    pass->subpass_count = pCreateInfo->subpassCount;
+    pass->subpasses = subpasses;
+    pass->max_sample_count = 1;
++   pass->transient_count = transient_count;
++   pass->transients = transients;
++   typed_memcpy(transients, lowered_transients, transient_count);
+ 
+    /* Dependencies on work outside the pass: applied as pipeline barriers
+     * when the pass begins or ends (pvr_cmd_buffer_external_deps()).
+@@ -1055,6 +1387,9 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+       subpass->index = i;
+    }
+ 
++   for (uint32_t i = 0; i < transient_count; i++)
++      pass->subpasses[transients[i].subpass_idx].starts_render = true;
++
+    /* Compute dependencies and populate dep_list and flush_on_dep. */
+    for (uint32_t i = 0; i < pCreateInfo->dependencyCount; i++) {
+       const VkSubpassDependency2 *dep = &pCreateInfo->pDependencies[i];
+@@ -1096,6 +1431,7 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+       goto err_free_pass;
+ 
+    pvr_init_subpass_isp_userpass(pass->hw_setup, pass, pass->subpasses);
++   pvr_render_pass_init_transients(pass);
+ 
+    result = pvr_render_pass_load_ops_setup(device, alloc, pass);
+    if (result != VK_SUCCESS)
+@@ -1103,6 +1439,8 @@ PVR_PER_ARCH(CreateRenderPass2)(VkDevice _device,
+ 
+    *pRenderPass = pvr_render_pass_to_handle(pass);
+ 
++   ralloc_free(lower_ctx);
++
+    return VK_SUCCESS;
+ 
+ err_destroy_renderpass_hwsetup:
+@@ -1111,6 +1449,7 @@ err_destroy_renderpass_hwsetup:
+ err_free_pass:
+    vk_object_base_finish(&pass->base);
+    vk_free(alloc, pass);
++   ralloc_free(lower_ctx);
+ 
+    return result;
+ }
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index b8674ac..a9a80bf 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -647,6 +647,30 @@ struct pvr_scissor_words {
+    uint32_t w1;
+ };
+ 
++/* A multisampled image of the driver, for
++ * VK_EXT_multisampled_render_to_single_sampled.
++ */
++struct pvr_transient_attachment {
++   struct list_head link;
++
++   VkImage image;
++   VkImageView view;
++   VkDeviceMemory memory;
++
++   VkFormat format;
++   VkExtent3D extent;
++   uint32_t layer_count;
++   VkSampleCountFlagBits samples;
++
++   /* Its contents are copied by transfers, so other renders of the same command
++    * buffer can't use it.
++    */
++   bool in_use;
++
++   /* If the recording didn't use it, then the reset frees it. */
++   bool was_used;
++};
++
+ struct pvr_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+@@ -679,6 +703,9 @@ struct pvr_cmd_buffer {
+    /* List of pvr_bo structs associated with this cmd buffer. */
+    struct list_head bo_list;
+ 
++   /* List of struct pvr_transient_attachment, they survive the reset. */
++   struct list_head transient_attachments;
++
+    struct list_head sub_cmds;
+ 
+    /* U-trace integration */
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index bbe4918..4e9c574 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -532,6 +532,36 @@ static void pvr_get_drm_format_modifier_properties_list(
+    }
+ }
+ 
++#define PER_ARCH_FUNCS(arch)                      \
++   bool pvr_##arch##_format_is_pbe_downscalable( \
++      const struct pvr_device_info *dev_info,     \
++      VkFormat vk_format)
++
++PER_ARCH_FUNCS(rogue);
++
++/* True if the samples are resolved inside of the tile, when it's written. */
++static bool
++pvr_format_has_optimal_resolve(struct pvr_physical_device *pdevice,
++                               VkFormat vk_format)
++{
++   const struct pvr_format *pvr_format = pvr_get_format(pdevice, vk_format);
++   bool downscalable = false;
++
++   if (!pvr_format || vk_format_is_depth_or_stencil(vk_format) ||
++       !(pvr_format->bind & PVR_BIND_RENDER_TARGET) ||
++       !PVR_HAS_FEATURE(&pdevice->dev_info, gs_rta_support)) {
++      return false;
++   }
++
++   PVR_ARCH_DISPATCH_RET(format_is_pbe_downscalable,
++                         pdevice->dev_info.ident.arch,
++                         downscalable,
++                         &pdevice->dev_info,
++                         vk_format);
++
++   return downscalable;
++}
++
+ void pvr_GetPhysicalDeviceFormatProperties2(
+    VkPhysicalDevice physicalDevice,
+    VkFormat format,
+@@ -565,6 +595,12 @@ void pvr_GetPhysicalDeviceFormatProperties2(
+       case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT:
+          pvr_get_drm_format_modifier_properties_list(pdevice, format, ext);
+          break;
++      case VK_STRUCTURE_TYPE_SUBPASS_RESOLVE_PERFORMANCE_QUERY_EXT: {
++         VkSubpassResolvePerformanceQueryEXT *query =
++            (VkSubpassResolvePerformanceQueryEXT *)ext;
++         query->optimal = pvr_format_has_optimal_resolve(pdevice, format);
++         break;
++      }
+       default:
+          vk_debug_ignored_stype(sType);
+          break;
+@@ -803,9 +839,13 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+       pImageFormatProperties->maxExtent.depth = 1;
+ 
+       /* If a 2D image is created to be used in a cube map, then the sample
+-       * count must be restricted to 1 sample.
++       * count must be restricted to 1 sample. With multisampled render to
++       * single sampled these are the samples of the render, and the image has
++       * always one.
+        */
+-      if (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)
++      if (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT &&
++          !(info->flags &
++            VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT))
+          pImageFormatProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;
+ 
+       break;
+diff --git a/src/imagination/vulkan/pvr_pass.h b/src/imagination/vulkan/pvr_pass.h
+index adf94d5..a4a8c17 100644
+--- a/src/imagination/vulkan/pvr_pass.h
++++ b/src/imagination/vulkan/pvr_pass.h
+@@ -48,6 +48,11 @@ struct pvr_render_pass_attachment {
+    bool is_stencil;
+    bool need_eot;
+ 
++   /* The attachment is a transient one of the driver, see
++    * pvr_render_pass_transient.
++    */
++   bool load_from_resolve_target;
++
+    uint32_t resolve_target;
+    uint32_t index;
+ };
+@@ -98,6 +103,11 @@ struct pvr_render_subpass {
+ 
+    /* View mask for multiview. */
+    uint32_t view_mask;
++
++   /* The render has to begin with this subpass, because something has to be
++    * loaded from the attachments of the application before it.
++    */
++   bool starts_render;
+ };
+ 
+ /* A dependency between the render pass and work outside it
+@@ -112,6 +122,26 @@ struct pvr_render_pass_external_dep {
+    VkAccessFlags2 dst_access_mask;
+ };
+ 
++/* With VK_EXT_multisampled_render_to_single_sampled the attachments of the
++ * application have one sample. The render pass gets another attachment with
++ * all of the samples, which is resolved to the one of the application.
++ */
++struct pvr_render_pass_transient {
++   uint32_t attachment_idx;
++   uint32_t single_sampled_idx;
++
++   /* The subpass that uses it. */
++   uint32_t subpass_idx;
++
++   /* Depth or stencil that has to be copied to all of the samples before the
++    * subpass.
++    */
++   VkImageAspectFlags load_aspects;
++
++   /* A color attachment that never leaves the tile doesn't need memory. */
++   bool needs_memory;
++};
++
+ struct pvr_render_pass {
+    struct vk_object_base base;
+ 
+@@ -145,6 +175,12 @@ struct pvr_render_pass {
+ 
+    uint32_t external_dep_count;
+    struct pvr_render_pass_external_dep *external_deps;
++
++   /* These are the last ones of the attachments, and the framebuffer doesn't
++    * have them.
++    */
++   uint32_t transient_count;
++   struct pvr_render_pass_transient *transients;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_render_pass,
+-- 
+2.47.3
+

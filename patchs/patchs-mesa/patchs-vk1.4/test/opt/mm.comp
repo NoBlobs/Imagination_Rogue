@@ -1,0 +1,6 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x=64) in; struct Q { vec4 c; vec4 l; }; layout(std430,set=0,binding=1) buffer I { Q q[]; }; layout(std430,set=0,binding=2) buffer O { float o[]; };
+layout(set=0,binding=0) uniform sampler2D a; layout(set=0,binding=3) uniform sampler2DArray b; layout(set=0,binding=4) uniform sampler3D c; layout(set=0,binding=5) uniform samplerCube d; layout(push_constant) uniform P { int mode, n; };
+void main(){ uint i=gl_GlobalInvocationID.x; if(i>=n) return; vec4 p=q[i].c; float l=q[i].l.x; o[i]=mode==0?textureLod(a,p.xy,l).x:mode==1?textureLod(b,p.xyz,l).x:mode==2?textureLod(c,p.xyz,l).x:textureLod(d,p.xyz,l).x; }

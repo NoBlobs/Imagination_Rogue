@@ -1,0 +1,1787 @@
+From 9eeed068de6bf31afc8fc08696489b9f8515280a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 00:17:14 -0300
+Subject: [PATCH 3/3] pvr: link the libraries of graphics pipelines without
+ compiling
+
+The libraries compile the parts of the shaders that they have, and the pipeline
+only joins them. What is missing, such as an epilog for a fragment shader that
+doesn't write all of the attachments, is compiled once and added to the
+library. The pipelines that need something from both sides (lines and polygon
+modes, transform feedback, multiview, input attachments), and the ones with
+VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT, are compiled as a whole, as
+before.
+
+It is only used if graphicsPipelineLibraryFastLinking is true.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_device.c   |   18 +-
+ src/imagination/vulkan/pvr_arch_pipeline.c | 1415 +++++++++++++++++++-
+ src/imagination/vulkan/pvr_device.h        |   12 +
+ 3 files changed, 1405 insertions(+), 40 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 109b95a..bd30e67 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -729,6 +729,13 @@ static VkResult pvr_device_check_status(struct vk_device *vk_device)
+    return VK_SUCCESS;
+ }
+ 
++static void pvr_device_finish_shader_parts(struct pvr_device *device)
++{
++   _mesa_hash_table_u64_destroy(device->shader_parts.vs_prologs);
++   ralloc_free(device->shader_parts.mem_ctx);
++   simple_mtx_destroy(&device->shader_parts.lock);
++}
++
+ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+                                      const VkDeviceCreateInfo *pCreateInfo,
+                                      const VkAllocationCallbacks *pAllocator,
+@@ -805,9 +812,13 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+       goto err_vk_device_finish;
+    }
+ 
++   simple_mtx_init(&device->shader_parts.lock, mtx_plain);
++   device->shader_parts.mem_ctx = ralloc_context(NULL);
++   device->shader_parts.vs_prologs = _mesa_hash_table_u64_create(NULL);
++
+    result = pvr_bo_store_create(device);
+    if (result != VK_SUCCESS)
+-      goto err_pipeline_cache_destroy;
++      goto err_shader_parts_finish;
+ 
+    pvr_bo_suballocator_init(&device->suballoc_general,
+                             device->heaps.general_heap,
+@@ -978,7 +989,9 @@ err_dec_device_count:
+ 
+    pvr_bo_store_destroy(device);
+ 
+-err_pipeline_cache_destroy:
++err_shader_parts_finish:
++   pvr_device_finish_shader_parts(device);
++
+    vk_pipeline_cache_destroy(device->vk.mem_cache, NULL);
+ 
+ err_vk_device_finish:
+@@ -1039,6 +1052,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
+    pvr_bo_suballocator_fini(&device->suballoc_general);
+    pvr_bo_store_destroy(device);
++   pvr_device_finish_shader_parts(device);
+    vk_pipeline_cache_destroy(device->vk.mem_cache, NULL);
+    pvr_winsys_destroy(device->ws);
+    p_atomic_dec(&device->instance->active_device_count);
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 06202c0..166a1a3 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -441,6 +441,11 @@ struct pvr_graphics_pipeline_info {
+    uint32_t subpass;
+ 
+    const struct vk_graphics_pipeline_state *state;
++
++   /* What the libraries have already compiled, or NULL. */
++   struct pvr_shader_parts *vs_parts;
++   struct pvr_shader_parts *fs_parts;
++   struct pvr_shader_parts *epilog_parts;
+ };
+ 
+ static void
+@@ -1198,14 +1203,13 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+ 
+ static void pvr_graphics_pipeline_setup_fragment_coeff_program(
+    struct pvr_graphics_pipeline *gfx_pipeline,
+-   nir_shader *fs)
++   const uint64_t varyings_used,
++   const uint8_t interpolation[static MAX_VARYING])
+ {
+    struct pvr_fragment_shader_state *fragment_state =
+       &gfx_pipeline->shader_state.fragment;
+    struct pvr_varying_state *varying_state = &fragment_state->varyings;
+ 
+-   uint64_t varyings_used = fs->info.inputs_read &
+-                            BITFIELD64_RANGE(VARYING_SLOT_VAR0, MAX_VARYING);
+    pco_vs_data *vs_data = &gfx_pipeline->vs_data.vs;
+    pco_fs_data *fs_data = &gfx_pipeline->fs_data.fs;
+ 
+@@ -1251,9 +1255,8 @@ static void pvr_graphics_pipeline_setup_fragment_coeff_program(
+    }
+ 
+    u_foreach_bit64 (varying, varyings_used) {
+-      nir_variable *var =
+-         nir_find_variable_with_location(fs, nir_var_shader_in, varying);
+-      assert(var);
++      const enum glsl_interp_mode mode =
++         interpolation[varying - VARYING_SLOT_VAR0];
+ 
+       pco_range *cf_range = &fs_data->varyings[varying];
+       assert(cf_range->count > 0);
+@@ -1264,7 +1267,7 @@ static void pvr_graphics_pipeline_setup_fragment_coeff_program(
+       assert(vtxout_range->count > 0);
+       assert(vtxout_range->start >= 4);
+ 
+-      if (vtxout_range->count !=
++      if (vtxout_range->count <
+           cf_range->count / ROGUE_USC_COEFFICIENT_SET_SIZE) {
+          pvr_finishme("Mismatch in vs output/fs input counts; "
+                       "amend nir var linking.");
+@@ -1289,11 +1292,11 @@ static void pvr_graphics_pipeline_setup_fragment_coeff_program(
+          .f32_offset = vtxout * sizeof(uint16_t),
+          .f16_offset = vtxout * sizeof(uint16_t),
+          .f16 = false,
+-         .perspective = var->data.interpolation == INTERP_MODE_SMOOTH,
++         .perspective = mode == INTERP_MODE_SMOOTH,
+          .dest = cf_range->start / ROGUE_USC_COEFFICIENT_SET_SIZE,
+          .size = PDSC_DOUTI_SIZE_1D + count - 1,
+       };
+-      if (var->data.interpolation != INTERP_MODE_FLAT) {
++      if (mode != INTERP_MODE_FLAT) {
+          varying_state->douti[fpu].shademodel = PDSC_DOUTI_SHADEMODEL_GOURAUD;
+       }
+       fpu++;
+@@ -1459,6 +1462,40 @@ static void pvr_init_vs_attribs(
+    }
+ }
+ 
++/* How many components a location has, from the first one. */
++static unsigned
++pvr_count_io_comps(nir_shader *nir, nir_variable_mode mode, int location)
++{
++   unsigned count = 0;
++
++   nir_foreach_variable_with_modes (var, nir, mode) {
++      if (var->data.location != location)
++         continue;
++
++      count = MAX2(count,
++                   var->data.location_frac +
++                      glsl_count_dword_slots(var->type, false));
++   }
++
++   return count;
++}
++
++/* The order of the varyings is only known when the pipeline is linked, so these
++ * registers are replaced then. Each one is only used once.
++ */
++static void pvr_alloc_vs_part_varyings(pco_data *data, nir_shader *nir)
++{
++   u_foreach_bit64 (location, nir->info.outputs_written) {
++      const unsigned count =
++         pvr_count_io_comps(nir, nir_var_shader_out, location);
++
++      if (count)
++         allocate_val(data->vs.varyings, &data->vs.vtxouts, location, count);
++   }
++
++   assert(data->vs.vtxouts <= UINT8_MAX);
++}
++
+ static void pvr_alloc_vs_attribs(pco_data *data, nir_shader *nir)
+ {
+    nir_foreach_shader_in_variable (var, nir) {
+@@ -1563,6 +1600,16 @@ static void pvr_alloc_vs_varyings(pco_data *data, nir_shader *nir)
+    }
+ }
+ 
++/* The parts of a fragment shader share these registers. The other ones are only
++ * for the main part.
++ */
++enum pvr_fs_part_shareds {
++   PVR_FS_PART_SHARED_META = 0,
++   PVR_FS_PART_SHARED_BLEND_CONSTS = 1,
++   PVR_FS_PART_SHARED_TILE_BUFFERS = 5, /* Two for each one. */
++   PVR_FS_PART_SHAREDS = 5 + 2 * PVR_MAX_TILE_BUFFER_COUNT,
++};
++
+ static void pvr_alloc_fs_sysvals(pco_data *data, nir_shader *nir)
+ {
+    BITSET_DECLARE(system_values_read, SYSTEM_VALUE_MAX);
+@@ -1610,7 +1657,8 @@ static void pvr_alloc_fs_sysvals(pco_data *data, nir_shader *nir)
+    assert(BITSET_IS_EMPTY(system_values_read));
+ 
+    data->fs.meta = (pco_range){
+-      .start = data->common.shareds++,
++      .start = data->common.part == PCO_PART_FS ? PVR_FS_PART_SHARED_META
++                                                : data->common.shareds++,
+       .count = 1,
+    };
+ 
+@@ -1656,6 +1704,20 @@ static void pvr_alloc_fs_varyings(pco_data *data, nir_shader *nir)
+    }
+ 
+    /* Allocate the rest of the input varyings. */
++   if (data->common.part == PCO_PART_FS) {
++      /* The components can't be moved to other locations. */
++      u_foreach_bit64 (location, vars_mask) {
++         const unsigned count =
++            pvr_count_io_comps(nir, nir_var_shader_in, location);
++
++         allocate_val(data->fs.varyings,
++                      &data->common.coeffs,
++                      location,
++                      count * ROGUE_USC_COEFFICIENT_SET_SIZE);
++      }
++      return;
++   }
++
+    try_allocate_vars(data->fs.varyings,
+                      &data->common.coeffs,
+                      nir,
+@@ -2069,6 +2131,8 @@ static void pvr_setup_fs_blend(pco_data *data)
+       .start = data->common.shareds,
+       .count = num_blend_consts,
+    };
++   assert(data->common.part != PCO_PART_FS_EPILOG ||
++          data->fs.blend_consts.start == PVR_FS_PART_SHARED_BLEND_CONSTS);
+ 
+    data->common.shareds += num_blend_consts;
+ }
+@@ -2092,6 +2156,13 @@ static void pvr_setup_fs_tile_buffers(pco_data *data)
+    if (!data->fs.tile_buffers.count)
+       return;
+ 
++   if (data->common.part == PCO_PART_FS_EPILOG) {
++      data->fs.tile_buffers.start = PVR_FS_PART_SHARED_TILE_BUFFERS;
++      assert(data->fs.tile_buffers.count <=
++             PVR_FS_PART_SHAREDS - PVR_FS_PART_SHARED_TILE_BUFFERS);
++      return;
++   }
++
+    data->fs.tile_buffers.start = data->common.shareds;
+    data->common.shareds += data->fs.tile_buffers.count;
+ }
+@@ -2230,11 +2301,12 @@ static void pvr_setup_descriptors(pco_data *data,
+                                   struct vk_pipeline_layout *layout)
+ {
+    mesa_shader_stage stage = nir->info.stage;
++   const unsigned set_count = layout ? layout->set_count : 0;
+ 
+    data->common.shareds = ALIGN_POT(data->common.shareds, 4);
+ 
+    /* Allocate shareds for the descriptors. */
+-   for (unsigned desc_set = 0; desc_set < layout->set_count; ++desc_set) {
++   for (unsigned desc_set = 0; desc_set < set_count; ++desc_set) {
+       if (!layout->set_layouts[desc_set])
+          continue;
+ 
+@@ -2292,7 +2364,7 @@ static void pvr_setup_descriptors(pco_data *data,
+    }
+ 
+    /* Allocate shareds for the dynamic descriptors. */
+-   for (unsigned desc_set = 0; desc_set < layout->set_count; ++desc_set) {
++   for (unsigned desc_set = 0; desc_set < set_count; ++desc_set) {
+       if (!layout->set_layouts[desc_set])
+          continue;
+ 
+@@ -2456,6 +2528,30 @@ pvr_get_hw_subpass(const struct pvr_graphics_pipeline_info *gfx_info)
+               .subpasses[subpass_map->subpass];
+ }
+ 
++static bool
++pvr_fs_needs_depth_clamp(const struct pvr_device *const device,
++                         const struct pvr_graphics_pipeline_info *gfx_info)
++{
++   const struct vk_graphics_pipeline_state *const state = gfx_info->state;
++   const struct pvr_render_pass *const pass = gfx_info->pass;
++   VkFormat d_format = VK_FORMAT_UNDEFINED;
++
++   if (pass) {
++      const uint32_t attachment =
++         pass->subpasses[gfx_info->subpass].depth_stencil_attachment;
++
++      if (attachment != VK_ATTACHMENT_UNUSED)
++         d_format = pass->attachments[attachment].vk_format;
++   } else {
++      d_format = state->rp->depth_attachment_format;
++   }
++
++   return vk_format_has_depth(d_format) &&
++          ((vk_format_is_float(d_format) &&
++            device->vk.enabled_features.depthClampZeroOne) ||
++           (state->rs && state->rs->depth_clamp_enable));
++}
++
+ /* Everything that the fragment shader needs to know of the state. */
+ static void
+ pvr_init_fs_state(pco_data *data,
+@@ -2465,7 +2561,6 @@ pvr_init_fs_state(pco_data *data,
+ {
+    const struct vk_graphics_pipeline_state *const state = gfx_info->state;
+    const struct pvr_render_pass *const pass = gfx_info->pass;
+-   VkFormat d_format = VK_FORMAT_UNDEFINED;
+ 
+    if (pass) {
+       const struct pvr_render_subpass *const subpass =
+@@ -2475,27 +2570,15 @@ pvr_init_fs_state(pco_data *data,
+ 
+       pvr_init_fs_outputs(data, pass, subpass, hw_subpass);
+       pvr_init_fs_input_attachments(data, pass, subpass, hw_subpass);
+-
+-      if (subpass->depth_stencil_attachment != VK_ATTACHMENT_UNUSED) {
+-         d_format =
+-            pass->attachments[subpass->depth_stencil_attachment].vk_format;
+-      }
+-
+    } else {
+       pvr_init_fs_outputs_mrt(data, state->rp, state->cal, mrt_setup);
+       pvr_init_fs_input_attachments_mrt(data,
+                                         state->rp,
+                                         state->ial,
+                                         mrt_setup);
+-
+-      d_format = state->rp->depth_attachment_format;
+    }
+ 
+-   data->fs.uses.depth_clamp =
+-      vk_format_has_depth(d_format) &&
+-      ((vk_format_is_float(d_format) &&
+-       device->vk.enabled_features.depthClampZeroOne) ||
+-      (state->rs && state->rs->depth_clamp_enable));
++   data->fs.uses.depth_clamp = pvr_fs_needs_depth_clamp(device, gfx_info);
+ 
+    /* The fragments that blend are already in order. */
+    data->fs.ordered_ias =
+@@ -2525,16 +2608,33 @@ pvr_preprocess_shader_data(pco_data *data,
+ {
+    switch (nir->info.stage) {
+    case MESA_SHADER_VERTEX: {
+-      pvr_init_vs_attribs(data, gfx_info->state->vi);
++      if (data->common.part == PCO_PART_VS) {
++         /* What the prologs leave in the registers. */
++         u_foreach_bit64 (location, nir->info.inputs_read)
++            data->vs.attrib_formats[location] = PIPE_FORMAT_R32G32B32A32_UINT;
++      } else {
++         pvr_init_vs_attribs(data, gfx_info->state->vi);
++      }
+       break;
+    }
+ 
+    case MESA_SHADER_FRAGMENT: {
+       const struct vk_multisample_state *const ms = gfx_info->state->ms;
+ 
+-      pvr_init_fs_state(data, gfx_info, mrt_setup, device);
++      if (data->common.part == PCO_PART_FS) {
++         data->common.shareds = PVR_FS_PART_SHAREDS;
++         data->fs.z_replicate = ~0u;
++      } else {
++         pvr_init_fs_state(data, gfx_info, mrt_setup, device);
+ 
+-      if (ms)
++         /* The main part does it. */
++         if (data->common.part == PCO_PART_FS_EPILOG) {
++            data->fs.uses.depth_clamp = false;
++            break;
++         }
++      }
++
++      if (ms && gfx_info->stages[MESA_SHADER_FRAGMENT])
+          nir->info.fs.uses_sample_shading |= ms->sample_shading_enable;
+ 
+       /* TODO: push consts, dynamic state, etc. */
+@@ -2549,7 +2649,8 @@ pvr_preprocess_shader_data(pco_data *data,
+       UNREACHABLE("");
+    }
+ 
+-   pvr_init_descriptors(data, nir, layout);
++   if (layout)
++      pvr_init_descriptors(data, nir, layout);
+ 
+    /* TODO: common things, like large constants being put into shareds. */
+ }
+@@ -2568,6 +2669,16 @@ pvr_postprocess_shader_data(pco_data *data,
+ 
+    switch (nir->info.stage) {
+    case MESA_SHADER_VERTEX: {
++      if (data->common.part == PCO_PART_VS) {
++         /* The attributes are the first ones, so that the prologs can be
++          * compiled before the shader is known.
++          */
++         pvr_alloc_vs_attribs(data, nir);
++         pvr_alloc_vs_sysvals(data, nir);
++         pvr_alloc_vs_part_varyings(data, nir);
++         break;
++      }
++
+       pvr_alloc_vs_sysvals(data, nir);
+       pvr_alloc_vs_attribs(data, nir);
+       pvr_alloc_vs_varyings(data, nir);
+@@ -2578,6 +2689,11 @@ pvr_postprocess_shader_data(pco_data *data,
+       pvr_alloc_fs_sysvals(data, nir);
+       pvr_alloc_fs_varyings(data, nir);
+ 
++      if (data->common.part == PCO_PART_FS) {
++         pvr_setup_fs_sample_locations(data);
++         break;
++      }
++
+       if (gfx_info->pass) {
+          const struct pvr_render_subpass *const subpass =
+             &gfx_info->pass->subpasses[gfx_info->subpass];
+@@ -2611,7 +2727,9 @@ pvr_postprocess_shader_data(pco_data *data,
+       UNREACHABLE("");
+    }
+ 
+-   pvr_setup_descriptors(data, nir, layout);
++   /* The epilog can't use anything else. */
++   if (data->common.part != PCO_PART_FS_EPILOG)
++      pvr_setup_descriptors(data, nir, layout);
+ 
+    /* TODO: common things, like large constants being put into shareds. */
+ }
+@@ -3512,9 +3630,20 @@ pvr_graphics_shaders_compile(struct pvr_device *const device,
+          nir_shader_as_str(nir_shaders[MESA_SHADER_FRAGMENT], NULL);
+    }
+ 
++   uint8_t interpolation[MAX_VARYING] = { 0 };
++   nir_foreach_shader_in_variable (var, nir_shaders[MESA_SHADER_FRAGMENT]) {
++      if (var->data.location >= VARYING_SLOT_VAR0 &&
++          var->data.location < VARYING_SLOT_VAR0 + MAX_VARYING) {
++         interpolation[var->data.location - VARYING_SLOT_VAR0] =
++            var->data.interpolation;
++      }
++   }
++
+    pvr_graphics_pipeline_setup_fragment_coeff_program(
+       gfx_pipeline,
+-      nir_shaders[MESA_SHADER_FRAGMENT]);
++      nir_shaders[MESA_SHADER_FRAGMENT]->info.inputs_read &
++         BITFIELD64_RANGE(VARYING_SLOT_VAR0, MAX_VARYING),
++      interpolation);
+ 
+    shaders_out->fs = (struct pvr_compiled_shader){
+       .binary = pco_shader_binary_data(*fs),
+@@ -3531,6 +3660,1174 @@ err_free_shader_data:
+    return result;
+ }
+ 
++/******************************************************************************
++   Fast linking
++ ******************************************************************************/
++
++/* The shaders of the libraries are compiled in parts that don't need anything
++ * from the other libraries (see enum pco_part), and the pipeline that links
++ * them joins the binaries:
++ *
++ *  - Vertex shader: the code that converts each attribute, and the main part,
++ *    where the numbers of the output registers are replaced, because their order
++ *    depends on the interpolation of the fragment shader.
++ *  - Fragment shader: the main part, and the epilog, which does the blending and
++ *    writes the attachments.
++ *
++ * The pipelines that can't be linked like this are compiled as a whole.
++ */
++
++/* What pvr_shader_serialize() writes, and then:
++ *  - PCO_PART_VS: the number of registers to replace, and their offsets.
++ *  - PCO_PART_FS: the interpolation of each varying, and whether it was compiled
++ *    with sample shading.
++ */
++struct pvr_shader_part {
++   size_t size;
++   uint8_t data[];
++};
++
++struct pvr_fs_epilog_part {
++   pco_fs_part_outputs outputs;
++   struct pvr_shader_part *part;
++};
++
++/* The parts of a library. The other ones that are needed later, when the library
++ * is linked, are added to it.
++ */
++struct pvr_shader_parts {
++   uint32_t ref_cnt;
++   simple_mtx_t lock;
++   void *mem_ctx;
++
++   struct pvr_shader_part *vs;
++   struct pvr_shader_part *fs[2]; /* Without and with the depth clamp. */
++   struct util_dynarray epilogs; /* struct pvr_fs_epilog_part */
++};
++
++static struct pvr_shader_parts *pvr_shader_parts_create(void)
++{
++   void *const mem_ctx = ralloc_context(NULL);
++   struct pvr_shader_parts *const parts =
++      rzalloc(mem_ctx, struct pvr_shader_parts);
++
++   if (!parts) {
++      ralloc_free(mem_ctx);
++      return NULL;
++   }
++
++   parts->ref_cnt = 1;
++   parts->mem_ctx = mem_ctx;
++   parts->epilogs = UTIL_DYNARRAY_INIT;
++   simple_mtx_init(&parts->lock, mtx_plain);
++
++   return parts;
++}
++
++static struct pvr_shader_parts *
++pvr_shader_parts_ref(struct pvr_shader_parts *parts)
++{
++   if (parts)
++      p_atomic_inc(&parts->ref_cnt);
++
++   return parts;
++}
++
++static void pvr_shader_parts_unref(struct pvr_shader_parts *parts)
++{
++   if (!parts || !p_atomic_dec_zero(&parts->ref_cnt))
++      return;
++
++   util_dynarray_fini(&parts->epilogs);
++   simple_mtx_destroy(&parts->lock);
++   ralloc_free(parts->mem_ctx);
++}
++
++static bool pvr_uses_fast_linking(const struct pvr_device *device)
++{
++   return device->pdevice->vk.properties.graphicsPipelineLibraryFastLinking;
++}
++
++static struct pvr_shader_part *
++pvr_shader_part_create(void *mem_ctx, const void *data, size_t size)
++{
++   struct pvr_shader_part *const part =
++      ralloc_size(mem_ctx, sizeof(*part) + size);
++
++   if (!part)
++      return NULL;
++
++   part->size = size;
++   memcpy(part->data, data, size);
++
++   return part;
++}
++
++static bool pvr_type_is_64bit(const struct glsl_type *type)
++{
++   return glsl_type_is_64bit(glsl_without_array_or_matrix(type));
++}
++
++/* Whether a shader only needs what a part of it can know. */
++static bool pvr_nir_can_be_part(nir_shader *nir, const pco_data *data)
++{
++   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++
++   if (data->common.multiview || nir->xfb_info)
++      return false;
++
++   nir_foreach_variable_with_modes (var,
++                                    nir,
++                                    nir_var_shader_in | nir_var_shader_out) {
++      if (pvr_type_is_64bit(var->type))
++         return false;
++   }
++
++   if (nir->info.stage == MESA_SHADER_VERTEX) {
++      if (!(nir->info.outputs_written & BITFIELD64_BIT(VARYING_SLOT_POS)))
++         return false;
++
++      const uint64_t outputs = BITFIELD64_BIT(VARYING_SLOT_POS) |
++                               BITFIELD64_BIT(VARYING_SLOT_PSIZ) |
++                               BITFIELD64_BIT(VARYING_SLOT_LAYER) |
++                               BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST0) |
++                               BITFIELD64_BIT(VARYING_SLOT_CLIP_DIST1) |
++                               BITFIELD64_RANGE(VARYING_SLOT_VAR0, MAX_VARYING);
++
++      return !(nir->info.outputs_written & ~outputs);
++   }
++
++   const uint64_t inputs = BITFIELD64_BIT(VARYING_SLOT_POS) |
++                           BITFIELD64_BIT(VARYING_SLOT_PNTC) |
++                           BITFIELD64_RANGE(VARYING_SLOT_VAR0, MAX_VARYING);
++
++   if ((nir->info.inputs_read & ~inputs) || nir->info.fs.uses_fbfetch_output)
++      return false;
++
++   /* These ones can be in the registers of the color outputs. */
++   nir_foreach_variable_with_modes (var, nir, nir_var_uniform | nir_var_image) {
++      const struct glsl_type *type = glsl_without_array(var->type);
++
++      if (!glsl_type_is_image(type) && !glsl_type_is_texture(type))
++         continue;
++
++      switch (glsl_get_sampler_dim(type)) {
++      case GLSL_SAMPLER_DIM_SUBPASS:
++      case GLSL_SAMPLER_DIM_SUBPASS_MS:
++         return false;
++
++      default:
++         break;
++      }
++   }
++
++   return true;
++}
++
++/* Compiles a part. Returns false if it can't be a part, or on failure. */
++static bool
++pvr_shader_part_compile(struct pvr_device *const device,
++                        const struct pvr_graphics_pipeline_info *gfx_info,
++                        const enum pco_part part,
++                        const bool depth_clamp,
++                        const pco_fs_part_outputs *const outputs,
++                        struct usc_mrt_setup *const mrt_setup,
++                        struct blob *const blob_out)
++{
++   const mesa_shader_stage stage =
++      part == PCO_PART_VS ? MESA_SHADER_VERTEX : MESA_SHADER_FRAGMENT;
++   pco_ctx *const pco_ctx = device->pdevice->pco_ctx;
++   void *const mem_ctx = ralloc_context(NULL);
++   const bool passthrough = part == PCO_PART_FS && !gfx_info->stages[stage];
++   uint8_t interpolation[MAX_VARYING] = { 0 };
++   struct vk_pipeline_layout *layout = gfx_info->layout;
++   pco_data data = { 0 };
++   bool success = false;
++   pco_shader *pco;
++   nir_shader *nir;
++
++   if (part == PCO_PART_FS_EPILOG) {
++      enum pipe_format formats[8] = { 0 };
++
++      layout = NULL;
++      pvr_init_fs_state(&data, gfx_info, mrt_setup, device);
++      for (uint32_t i = 0; i < ARRAY_SIZE(formats); i++) {
++         const uint32_t attachment =
++            data.fs.remap_outputs ? data.fs.output_map[i] : i;
++
++         if (attachment < ARRAY_SIZE(formats))
++            formats[i] = data.fs.output_formats[FRAG_RESULT_DATA0 + attachment];
++      }
++
++      memset(&data, 0, sizeof(data));
++      data.fs.part_outputs = *outputs;
++      nir = pco_nir_fs_epilog(outputs, formats);
++      ralloc_steal(mem_ctx, nir);
++   } else if (passthrough) {
++      layout = NULL;
++      nir = pvr_usc_fs_pfo_passthrough_nir(pco_ctx);
++      ralloc_steal(mem_ctx, nir);
++   } else {
++      if (!layout ||
++          vk_pipeline_shader_stage_to_nir(&device->vk,
++                                          gfx_info->flags,
++                                          gfx_info->stages[stage],
++                                          pco_spirv_options(),
++                                          pco_nir_options(),
++                                          mem_ctx,
++                                          &nir) != VK_SUCCESS)
++         goto out;
++
++      pvr_early_init_shader_data(&data,
++                                 nir,
++                                 &gfx_info->robustness[stage],
++                                 gfx_info,
++                                 device);
++   }
++
++   data.common.part = part;
++   if (!passthrough)
++      pco_preprocess_nir(pco_ctx, nir, &data);
++
++   if (part != PCO_PART_FS_EPILOG && !passthrough &&
++       !pvr_nir_can_be_part(nir, &data))
++      goto out;
++
++   if (stage == MESA_SHADER_FRAGMENT)
++      pco_set_fs_interpolation(nir);
++
++   pvr_preprocess_shader_data(&data, nir, gfx_info, layout, mrt_setup, device);
++   if (part == PCO_PART_FS)
++      data.fs.uses.depth_clamp = depth_clamp;
++
++   if (layout) {
++      const struct lower_ycbcr_state ycbcr_state = {
++         .set_layout_count = layout->set_count,
++         .set_layouts = layout->set_layouts,
++      };
++      NIR_PASS(_,
++               nir,
++               nir_pvr_lower_ycbcr_tex,
++               lookup_ycbcr_conversion,
++               &ycbcr_state);
++   }
++
++   pco_lower_nir(pco_ctx, nir, &data);
++   pco_postprocess_nir(pco_ctx, nir, &data);
++   pvr_postprocess_shader_data(&data, nir, gfx_info, layout, mrt_setup);
++
++   if (part == PCO_PART_FS) {
++      nir_foreach_shader_in_variable (var, nir) {
++         if (var->data.location >= VARYING_SLOT_VAR0)
++            interpolation[var->data.location - VARYING_SLOT_VAR0] =
++               var->data.interpolation;
++      }
++   }
++
++   pco = pco_trans_nir(pco_ctx, nir, &data, mem_ctx);
++   if (!pco)
++      goto out;
++
++   pco_process_ir(pco_ctx, pco);
++   pco_encode_ir(pco_ctx, pco);
++
++   /* The epilog doesn't have the address of the memory for it. */
++   if (part == PCO_PART_FS_EPILOG && pco_shader_data(pco)->common.spilled_temps)
++      goto out;
++
++   const struct pvr_compiled_shader shader = {
++      .binary = pco_shader_binary_data(pco),
++      .binary_size = pco_shader_binary_size(pco),
++      .stats = pco_get_pvr_stats(pco),
++   };
++
++   pvr_shader_serialize(blob_out, stage, pco_shader_data(pco), &shader);
++
++   if (part == PCO_PART_VS) {
++      unsigned count;
++      const uint32_t *const relocs = pco_shader_uvsw_relocs(pco, &count);
++
++      blob_write_uint32(blob_out, count);
++      for (uint32_t i = 0; i < count; i++)
++         blob_write_uint32(blob_out, relocs[i]);
++   } else if (part == PCO_PART_FS) {
++      const struct vk_multisample_state *const ms = gfx_info->state->ms;
++
++      blob_write_bytes(blob_out, interpolation, sizeof(interpolation));
++      blob_write_uint8(blob_out,
++                       !passthrough && ms && ms->sample_shading_enable);
++   }
++
++   success = !blob_out->out_of_memory;
++
++out:
++   pvr_shader_data_finish(stage, &data);
++   ralloc_free(mem_ctx);
++
++   return success;
++}
++
++static bool
++pvr_shader_part_key(struct pvr_device *const device,
++                    const struct pvr_graphics_pipeline_info *gfx_info,
++                    const enum pco_part part,
++                    const bool depth_clamp,
++                    const pco_fs_part_outputs *const outputs,
++                    struct usc_mrt_setup *const mrt_setup,
++                    blake3_hash hash_out)
++{
++   const struct vk_multisample_state *const ms = gfx_info->state->ms;
++   struct blob key;
++
++   blob_init(&key);
++   blob_write_uint32(&key, PVR_PIPELINE_TYPE_GRAPHICS_LIBRARY);
++   blob_write_uint32(&key, part);
++
++   if (part == PCO_PART_FS_EPILOG) {
++      blob_write_uint64(&key, pco_get_debug_flags());
++      blob_write_uint8(&key, outputs->locations);
++      blob_write_uint8(&key, outputs->dual_src);
++      blob_write_uint8(&key, outputs->discard);
++      pvr_shader_key_write_fs_state(&key, device, gfx_info, mrt_setup);
++   } else {
++      const mesa_shader_stage stage =
++         part == PCO_PART_VS ? MESA_SHADER_VERTEX : MESA_SHADER_FRAGMENT;
++
++      pvr_shader_key_write_common(&key, device, gfx_info->layout);
++      pvr_shader_key_write_stage(&key,
++                                 gfx_info->flags,
++                                 &gfx_info->robustness[stage],
++                                 gfx_info->stages[stage]);
++      blob_write_uint8(&key, pvr_pipeline_uses_multiview(gfx_info));
++      if (part == PCO_PART_FS) {
++         blob_write_uint8(&key, depth_clamp);
++         blob_write_uint8(&key, ms && ms->sample_shading_enable);
++      }
++   }
++
++   return pvr_shader_key_hash(&key, hash_out);
++}
++
++/* Finds a part in the cache, or compiles it. *part_out is NULL if it can't be a
++ * part.
++ */
++static VkResult
++pvr_shader_part_get(struct pvr_device *const device,
++                    struct vk_pipeline_cache *cache,
++                    const struct pvr_graphics_pipeline_info *gfx_info,
++                    const enum pco_part part,
++                    const bool depth_clamp,
++                    const pco_fs_part_outputs *const outputs,
++                    struct usc_mrt_setup *const mrt_setup,
++                    void *mem_ctx,
++                    struct pvr_shader_part **const part_out)
++{
++   const mesa_shader_stage stage =
++      part == PCO_PART_VS ? MESA_SHADER_VERTEX : MESA_SHADER_FRAGMENT;
++   bool use_cache = pvr_pipeline_can_use_cache(gfx_info->flags) &&
++                    (part == PCO_PART_FS_EPILOG ||
++                     (gfx_info->layout && gfx_info->stages[stage]));
++   struct vk_raw_data_cache_object *cached = NULL;
++   blake3_hash hash;
++   struct blob blob;
++   bool cache_hit;
++
++   *part_out = NULL;
++
++   if (use_cache) {
++      use_cache = pvr_shader_part_key(device,
++                                      gfx_info,
++                                      part,
++                                      depth_clamp,
++                                      outputs,
++                                      mrt_setup,
++                                      hash);
++   }
++
++   if (use_cache)
++      cached = pvr_shader_cache_lookup(device, cache, hash, &cache_hit);
++
++   if (cached) {
++      *part_out =
++         pvr_shader_part_create(mem_ctx, cached->data, cached->data_size);
++      vk_pipeline_cache_object_unref(&device->vk, &cached->base);
++
++      return *part_out ? VK_SUCCESS
++                       : vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++   }
++
++   if (pvr_pipeline_compile_forbidden(gfx_info->flags))
++      return VK_PIPELINE_COMPILE_REQUIRED;
++
++   blob_init(&blob);
++   if (!pvr_shader_part_compile(device,
++                                gfx_info,
++                                part,
++                                depth_clamp,
++                                outputs,
++                                mrt_setup,
++                                &blob)) {
++      blob_finish(&blob);
++      return VK_SUCCESS;
++   }
++
++   *part_out = pvr_shader_part_create(mem_ctx, blob.data, blob.size);
++   if (use_cache)
++      pvr_shader_cache_insert(device, cache, hash, &blob);
++   else
++      blob_finish(&blob);
++
++   return *part_out ? VK_SUCCESS
++                    : vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++}
++
++struct pvr_vs_prolog {
++   uint32_t temps;
++   uint32_t size;
++   uint8_t binary[];
++};
++
++/* Returns the code that converts an attribute, NULL on failure. */
++static const struct pvr_vs_prolog *pvr_vs_prolog_get(struct pvr_device *device,
++                                                     enum pipe_format format,
++                                                     uint32_t base,
++                                                     uint32_t comps)
++{
++   struct pvr_device_shader_parts *const cache = &device->shader_parts;
++   const uint64_t key = (uint64_t)format << 32 | base << 8 | comps;
++   pco_ctx *const pco_ctx = device->pdevice->pco_ctx;
++   struct pvr_vs_prolog *prolog;
++   pco_data data = { 0 };
++
++   simple_mtx_lock(&cache->lock);
++
++   prolog = _mesa_hash_table_u64_search(cache->vs_prologs, key);
++   if (prolog)
++      goto out_unlock;
++
++   void *const mem_ctx = ralloc_context(NULL);
++   nir_shader *const nir = pco_nir_vs_prolog(format, base, comps);
++
++   ralloc_steal(mem_ctx, nir);
++   data.common.part = PCO_PART_VS_PROLOG;
++   data.common.vtxins = base + 4;
++
++   pco_preprocess_nir(pco_ctx, nir, &data);
++   pco_lower_nir(pco_ctx, nir, &data);
++   pco_postprocess_nir(pco_ctx, nir, &data);
++
++   pco_shader *const pco = pco_trans_nir(pco_ctx, nir, &data, mem_ctx);
++   pco_process_ir(pco_ctx, pco);
++   pco_encode_ir(pco_ctx, pco);
++
++   const uint32_t size = pco_shader_binary_size(pco);
++
++   assert(!pco_shader_data(pco)->common.spilled_temps);
++
++   prolog = ralloc_size(cache->mem_ctx, sizeof(*prolog) + size);
++   if (prolog) {
++      prolog->temps = pco_shader_data(pco)->common.temps;
++      prolog->size = size;
++      memcpy(prolog->binary, pco_shader_binary_data(pco), size);
++      _mesa_hash_table_u64_insert(cache->vs_prologs, key, prolog);
++   }
++
++   ralloc_free(mem_ctx);
++
++out_unlock:
++   simple_mtx_unlock(&cache->lock);
++
++   return prolog;
++}
++
++/* The pipelines without a fragment shader use the same one. */
++static VkResult
++pvr_fs_passthrough_get(struct pvr_device *device,
++                       const struct pvr_graphics_pipeline_info *gfx_info,
++                       const bool depth_clamp,
++                       const struct pvr_shader_part **const part_out)
++{
++   struct pvr_device_shader_parts *const cache = &device->shader_parts;
++   struct pvr_shader_part **const part = &cache->fs_passthrough[depth_clamp];
++   VkResult result = VK_SUCCESS;
++
++   simple_mtx_lock(&cache->lock);
++   if (!*part) {
++      result = pvr_shader_part_get(device,
++                                   NULL,
++                                   gfx_info,
++                                   PCO_PART_FS,
++                                   depth_clamp,
++                                   NULL,
++                                   NULL,
++                                   cache->mem_ctx,
++                                   part);
++   }
++   *part_out = *part;
++   simple_mtx_unlock(&cache->lock);
++
++   return result;
++}
++
++static bool pvr_blend_factor_is_dual_src(VkBlendFactor factor)
++{
++   switch (factor) {
++   case VK_BLEND_FACTOR_SRC1_COLOR:
++   case VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR:
++   case VK_BLEND_FACTOR_SRC1_ALPHA:
++   case VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA:
++      return true;
++
++   default:
++      return false;
++   }
++}
++
++static bool pvr_blend_uses_dual_src(const struct vk_color_blend_state *cb)
++{
++   const struct vk_color_blend_attachment_state *const rt = &cb->attachments[0];
++
++   return cb->attachment_count && !cb->logic_op_enable && rt->blend_enable &&
++          (pvr_blend_factor_is_dual_src(rt->src_color_blend_factor) ||
++           pvr_blend_factor_is_dual_src(rt->dst_color_blend_factor) ||
++           pvr_blend_factor_is_dual_src(rt->src_alpha_blend_factor) ||
++           pvr_blend_factor_is_dual_src(rt->dst_alpha_blend_factor));
++}
++
++/* Ignores the outputs that don't change any attachment, so that most of the
++ * fragment shaders can use the same epilog.
++ */
++static void
++pvr_fs_epilog_simplify_outputs(const struct vk_graphics_pipeline_state *state,
++                               pco_fs_part_outputs *const outputs)
++{
++   const struct vk_color_blend_state *const cb = state->cb;
++   uint8_t written = 0;
++
++   for (uint32_t i = 0; i < cb->attachment_count; i++) {
++      const uint8_t location = state->cal ? state->cal->color_map[i] : i;
++
++      if (location < MESA_VK_MAX_COLOR_ATTACHMENTS &&
++          state->rp->attachments & MESA_VK_RP_ATTACHMENT_COLOR_BIT(i) &&
++          cb->attachments[i].write_mask)
++         written |= BITFIELD_BIT(location);
++   }
++
++   if (outputs->dual_src) {
++      /* The place of the second source depends on all of the locations. */
++      if (pvr_blend_uses_dual_src(cb))
++         return;
++
++      outputs->dual_src = false;
++   }
++
++   outputs->locations &= written;
++   if (!outputs->locations)
++      outputs->discard = false;
++}
++
++static VkResult pvr_fs_epilog_get(struct pvr_device *device,
++                                  struct vk_pipeline_cache *cache,
++                                  const struct pvr_graphics_pipeline_info *info,
++                                  const pco_fs_part_outputs *const fs_outputs,
++                                  struct usc_mrt_setup *const mrt_setup,
++                                  void *mem_ctx,
++                                  const struct pvr_shader_part **const part_out)
++{
++   pco_fs_part_outputs simplified = *fs_outputs;
++   const pco_fs_part_outputs *const outputs = &simplified;
++   struct pvr_shader_parts *const parts = info->epilog_parts;
++   struct pvr_shader_part *part = NULL;
++   VkResult result;
++
++   pvr_fs_epilog_simplify_outputs(info->state, &simplified);
++
++   if (parts) {
++      simple_mtx_lock(&parts->lock);
++
++      util_dynarray_foreach (&parts->epilogs,
++                             struct pvr_fs_epilog_part,
++                             epilog) {
++         if (epilog->outputs.locations == outputs->locations &&
++             epilog->outputs.dual_src == outputs->dual_src &&
++             epilog->outputs.discard == outputs->discard) {
++            *part_out = epilog->part;
++            simple_mtx_unlock(&parts->lock);
++            return VK_SUCCESS;
++         }
++      }
++   }
++
++   result = pvr_shader_part_get(device,
++                                cache,
++                                info,
++                                PCO_PART_FS_EPILOG,
++                                false,
++                                outputs,
++                                mrt_setup,
++                                parts ? parts->mem_ctx : mem_ctx,
++                                &part);
++
++   if (parts) {
++      if (part) {
++         const struct pvr_fs_epilog_part epilog = {
++            .outputs = *outputs,
++            .part = part,
++         };
++
++         util_dynarray_append(&parts->epilogs, epilog);
++      }
++      simple_mtx_unlock(&parts->lock);
++   }
++
++   *part_out = part;
++
++   return result;
++}
++
++static VkResult pvr_fs_part_get(struct pvr_device *device,
++                                struct vk_pipeline_cache *cache,
++                                const struct pvr_graphics_pipeline_info *info,
++                                const bool depth_clamp,
++                                const struct pvr_shader_part **const part_out)
++{
++   struct pvr_shader_parts *const parts = info->fs_parts;
++   struct pvr_shader_part **const part = &parts->fs[depth_clamp];
++   VkResult result = VK_SUCCESS;
++
++   simple_mtx_lock(&parts->lock);
++   if (!*part) {
++      result = pvr_shader_part_get(device,
++                                   cache,
++                                   info,
++                                   PCO_PART_FS,
++                                   depth_clamp,
++                                   NULL,
++                                   NULL,
++                                   parts->mem_ctx,
++                                   part);
++   }
++   *part_out = *part;
++   simple_mtx_unlock(&parts->lock);
++
++   return result;
++}
++
++/* Chooses the registers of the outputs of the vertex shader. Returns false if
++ * the fragment shader reads something that isn't written.
++ */
++static bool
++pvr_link_vs_varyings(pco_vs_data *const vs,
++                     const pco_fs_data *const fs,
++                     const uint8_t interpolation[static MAX_VARYING],
++                     uint8_t remap[static 256])
++{
++   const gl_varying_slot last_slots[] = {
++      VARYING_SLOT_PSIZ,
++      VARYING_SLOT_LAYER,
++      VARYING_SLOT_CLIP_DIST0,
++      VARYING_SLOT_CLIP_DIST1,
++   };
++   uint32_t next = vs->varyings[VARYING_SLOT_POS].count;
++   uint32_t counts[INTERP_MODE_COUNT] = { 0 };
++
++   memset(remap, 0, 256);
++   for (uint32_t c = 0; c < next; c++)
++      remap[vs->varyings[VARYING_SLOT_POS].start + c] = c;
++   vs->varyings[VARYING_SLOT_POS].start = 0;
++
++#define PLACE(slot)                                     \
++   do {                                                 \
++      pco_range *const range = &vs->varyings[slot];     \
++      for (uint32_t c = 0; c < range->count; c++)       \
++         remap[range->start + c] = next + c;            \
++      range->start = next;                              \
++      next += range->count;                             \
++   } while (0)
++
++   for (enum glsl_interp_mode mode = INTERP_MODE_SMOOTH;
++        mode <= INTERP_MODE_NOPERSPECTIVE;
++        mode++) {
++      for (uint32_t i = 0; i < MAX_VARYING; i++) {
++         const gl_varying_slot slot = VARYING_SLOT_VAR0 + i;
++         const uint32_t read =
++            fs->varyings[slot].count / ROGUE_USC_COEFFICIENT_SET_SIZE;
++         /* The ones that aren't read don't have to be interpolated. */
++         const enum glsl_interp_mode var_mode = read ? interpolation[i]
++                                                     : INTERP_MODE_FLAT;
++
++         if (var_mode != mode)
++            continue;
++
++         if (read > vs->varyings[slot].count)
++            return false;
++
++         if (!vs->varyings[slot].count)
++            continue;
++
++         counts[mode] += vs->varyings[slot].count;
++         PLACE(slot);
++      }
++   }
++
++   for (uint32_t i = 0; i < ARRAY_SIZE(last_slots); i++) {
++      if (vs->varyings[last_slots[i]].count)
++         PLACE(last_slots[i]);
++   }
++
++#undef PLACE
++
++   vs->f32_smooth = counts[INTERP_MODE_SMOOTH];
++   vs->f32_flat = counts[INTERP_MODE_FLAT];
++   vs->f32_npc = counts[INTERP_MODE_NOPERSPECTIVE];
++
++   assert(next == vs->vtxouts);
++
++   return true;
++}
++
++/* Joins the main part with the code that converts the attributes, and replaces
++ * the output registers.
++ */
++static VkResult
++pvr_link_vs(struct pvr_device *device,
++            const struct vk_vertex_input_state *const vi,
++            const uint8_t remap[static 256],
++            struct blob_reader *const reader,
++            void *mem_ctx,
++            pco_data *const data,
++            struct pvr_compiled_shader *const shader,
++            bool *const linked_out)
++{
++   const uint32_t entry_offset = data->common.entry_offset;
++   const struct pvr_vs_prolog *prologs[PVR_MAX_VERTEX_INPUT_BINDINGS * 2];
++   uint32_t prolog_count = 0;
++   uint32_t prologs_size = 0;
++   uint8_t *binary;
++   uint8_t *ptr;
++
++   *linked_out = false;
++
++   u_foreach_bit (location, vi->attributes_valid) {
++      const enum pipe_format format =
++         vk_format_to_pipe_format(vi->attributes[location].format);
++      const gl_vert_attrib attrib = location + VERT_ATTRIB_GENERIC0;
++      const uint32_t comps = data->vs.attrib_comps[attrib];
++      pco_range *const range = &data->vs.attribs[attrib];
++
++      if (!range->count)
++         continue;
++
++      if (util_format_get_blocksize(format) > 4 * sizeof(uint32_t))
++         return VK_SUCCESS;
++
++      data->vs.attrib_formats[attrib] = format;
++      range->count =
++         DIV_ROUND_UP(util_format_get_blocksize(format), sizeof(uint32_t));
++
++      if (!comps || !pco_format_needs_vs_prolog(format, comps))
++         continue;
++
++      const struct pvr_vs_prolog *const prolog =
++         pvr_vs_prolog_get(device, format, range->start, comps);
++      if (!prolog)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      assert(prolog_count < ARRAY_SIZE(prologs));
++      prologs[prolog_count++] = prolog;
++      prologs_size += prolog->size;
++      data->common.temps = MAX2(data->common.temps, prolog->temps);
++   }
++
++   binary = ralloc_size(mem_ctx, shader->binary_size + prologs_size);
++   if (!binary)
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   /* The preamble is before the entry point. */
++   ptr = mempcpy(binary, shader->binary, entry_offset);
++   for (uint32_t i = 0; i < prolog_count; i++)
++      ptr = mempcpy(ptr, prologs[i]->binary, prologs[i]->size);
++   memcpy(ptr,
++          (const uint8_t *)shader->binary + entry_offset,
++          shader->binary_size - entry_offset);
++
++   const uint32_t reloc_count = blob_read_uint32(reader);
++   for (uint32_t i = 0; i < reloc_count && !reader->overrun; i++) {
++      const uint32_t offset = blob_read_uint32(reader);
++
++      if (offset < entry_offset || offset >= shader->binary_size)
++         return VK_SUCCESS;
++
++      binary[offset + prologs_size] = remap[binary[offset + prologs_size]];
++   }
++
++   if (reader->overrun)
++      return VK_SUCCESS;
++
++   shader->binary = binary;
++   shader->binary_size += prologs_size;
++   *linked_out = true;
++
++   return VK_SUCCESS;
++}
++
++/* Joins the main part with the epilog. */
++static VkResult pvr_link_fs(struct pvr_device *device,
++                            const struct pvr_shader_part *const epilog,
++                            void *mem_ctx,
++                            pco_data *const data,
++                            struct pvr_compiled_shader *const shader,
++                            bool *const linked_out)
++{
++   struct pvr_compiled_shader epilog_shader;
++   pco_fs_data *const fs = &data->fs;
++   struct blob_reader reader;
++   pco_data epilog_data;
++   uint8_t *binary;
++
++   *linked_out = false;
++
++   blob_reader_init(&reader, epilog->data, epilog->size);
++   if (!pvr_shader_deserialize(&reader,
++                               MESA_SHADER_FRAGMENT,
++                               &epilog_data,
++                               &epilog_shader))
++      return VK_SUCCESS;
++
++   binary = ralloc_size(mem_ctx,
++                        shader->binary_size + epilog_shader.binary_size);
++   if (!binary)
++      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   memcpy(mempcpy(binary, shader->binary, shader->binary_size),
++          epilog_shader.binary,
++          epilog_shader.binary_size);
++
++   shader->binary = binary;
++   shader->binary_size += epilog_shader.binary_size;
++
++   data->common.temps = MAX2(data->common.temps, epilog_data.common.temps);
++
++   typed_memcpy(fs->outputs, epilog_data.fs.outputs, ARRAY_SIZE(fs->outputs));
++   typed_memcpy(fs->output_formats,
++                epilog_data.fs.output_formats,
++                ARRAY_SIZE(fs->output_formats));
++   typed_memcpy(fs->output_map,
++                epilog_data.fs.output_map,
++                ARRAY_SIZE(fs->output_map));
++   fs->output_tile_buffers = epilog_data.fs.output_tile_buffers;
++   fs->num_tile_buffers = epilog_data.fs.num_tile_buffers;
++   fs->tile_buffers = epilog_data.fs.tile_buffers;
++   fs->remap_outputs = epilog_data.fs.remap_outputs;
++   fs->blend_opts = epilog_data.fs.blend_opts;
++   fs->blend_consts = epilog_data.fs.blend_consts;
++   fs->blend_consts_needed = epilog_data.fs.blend_consts_needed;
++   fs->meta_present = epilog_data.fs.meta_present;
++   fs->uses.fbfetch |= epilog_data.fs.uses.fbfetch;
++   fs->uses.sample_shading |= epilog_data.fs.uses.sample_shading;
++   fs->uses.alpha_to_coverage = epilog_data.fs.uses.alpha_to_coverage;
++
++   pvr_shader_data_finish(MESA_SHADER_FRAGMENT, &epilog_data);
++   *linked_out = true;
++
++   return VK_SUCCESS;
++}
++
++/* Joins the parts of the libraries. If it can't be done *linked_out is false, and
++ * the pipeline is as it was before.
++ */
++static VkResult
++pvr_graphics_shaders_fast_link(struct pvr_device *const device,
++                               struct vk_pipeline_cache *cache,
++                               const struct pvr_graphics_pipeline_info *gfx_info,
++                               struct pvr_graphics_pipeline *const gfx_pipeline,
++                               const pco_prim_data *const table_prim,
++                               struct usc_mrt_setup *const mrt_setup,
++                               void *shader_mem_ctx,
++                               struct pvr_compiled_gfx_shaders *const shaders,
++                               bool *const linked_out)
++{
++   const struct vk_graphics_pipeline_state *const state = gfx_info->state;
++   const bool has_fs = gfx_info->stages[MESA_SHADER_FRAGMENT];
++   const struct pvr_shader_part *vs_part;
++   const struct pvr_shader_part *fs_part = NULL;
++   const struct pvr_shader_part *epilog = NULL;
++   uint8_t interpolation[MAX_VARYING] = { 0 };
++   struct blob_reader vs_reader;
++   struct blob_reader fs_reader;
++   uint8_t remap[256];
++   bool linked;
++   VkResult result;
++
++   *linked_out = false;
++
++   if (!gfx_info->vs_parts || (has_fs && !gfx_info->fs_parts) || table_prim)
++      return VK_SUCCESS;
++
++   if (gfx_info->flags &
++       (VK_PIPELINE_CREATE_2_LINK_TIME_OPTIMIZATION_BIT_EXT |
++        VK_PIPELINE_CREATE_2_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR))
++      return VK_SUCCESS;
++
++   if (pvr_get_prim_data(device, state).enabled ||
++       pvr_pipeline_uses_multiview(gfx_info) ||
++       (gfx_info->pass && pvr_get_hw_subpass(gfx_info)->z_replicate >= 0))
++      return VK_SUCCESS;
++
++   vs_part = gfx_info->vs_parts->vs;
++   if (!vs_part)
++      return VK_SUCCESS;
++
++   const bool depth_clamp = pvr_fs_needs_depth_clamp(device, gfx_info);
++
++   if (has_fs) {
++      result =
++         pvr_fs_part_get(device, cache, gfx_info, depth_clamp, &fs_part);
++   } else if (pvr_build_fs_passthrough(true, &device->pdevice->dev_info)) {
++      result =
++         pvr_fs_passthrough_get(device, gfx_info, depth_clamp, &fs_part);
++   } else {
++      result = VK_SUCCESS;
++   }
++   if (result != VK_SUCCESS || !fs_part)
++      return result;
++
++   blob_reader_init(&vs_reader, vs_part->data, vs_part->size);
++   if (!pvr_shader_deserialize(&vs_reader,
++                               MESA_SHADER_VERTEX,
++                               &gfx_pipeline->vs_data,
++                               &shaders->vs))
++      goto err_clear;
++
++   blob_reader_init(&fs_reader, fs_part->data, fs_part->size);
++   if (!pvr_shader_deserialize(&fs_reader,
++                               MESA_SHADER_FRAGMENT,
++                               &gfx_pipeline->fs_data,
++                               &shaders->fs))
++      goto err_clear;
++
++   blob_copy_bytes(&fs_reader, interpolation, sizeof(interpolation));
++
++   const bool sample_shading = blob_read_uint8(&fs_reader);
++   if (fs_reader.overrun ||
++       (has_fs &&
++        sample_shading != (state->ms && state->ms->sample_shading_enable)))
++      goto err_clear;
++
++   result = pvr_fs_epilog_get(device,
++                              cache,
++                              gfx_info,
++                              &gfx_pipeline->fs_data.fs.part_outputs,
++                              mrt_setup,
++                              shader_mem_ctx,
++                              &epilog);
++   if (result != VK_SUCCESS || !epilog)
++      goto err_clear;
++
++   result = pvr_link_fs(device,
++                        epilog,
++                        shader_mem_ctx,
++                        &gfx_pipeline->fs_data,
++                        &shaders->fs,
++                        &linked);
++   if (result != VK_SUCCESS || !linked)
++      goto err_clear;
++
++   result = VK_SUCCESS;
++   if (!pvr_link_vs_varyings(&gfx_pipeline->vs_data.vs,
++                             &gfx_pipeline->fs_data.fs,
++                             interpolation,
++                             remap))
++      goto err_clear;
++
++   result = pvr_link_vs(device,
++                        state->vi,
++                        remap,
++                        &vs_reader,
++                        shader_mem_ctx,
++                        &gfx_pipeline->vs_data,
++                        &shaders->vs,
++                        &linked);
++   if (result != VK_SUCCESS || !linked)
++      goto err_clear;
++
++   gfx_pipeline->shader_state.fragment.is_passthrough = !has_fs;
++
++   uint64_t varyings_used = 0;
++   for (uint32_t i = 0; i < MAX_VARYING; i++) {
++      if (gfx_pipeline->fs_data.fs.varyings[VARYING_SLOT_VAR0 + i].count)
++         varyings_used |= BITFIELD64_BIT(VARYING_SLOT_VAR0 + i);
++   }
++
++   pvr_graphics_pipeline_setup_fragment_coeff_program(gfx_pipeline,
++                                                      varyings_used,
++                                                      interpolation);
++
++   *linked_out = true;
++
++   return VK_SUCCESS;
++
++err_clear:
++   pvr_shader_data_finish(MESA_SHADER_VERTEX, &gfx_pipeline->vs_data);
++   pvr_shader_data_finish(MESA_SHADER_FRAGMENT, &gfx_pipeline->fs_data);
++   memset(&gfx_pipeline->vs_data, 0, sizeof(gfx_pipeline->vs_data));
++   memset(&gfx_pipeline->fs_data, 0, sizeof(gfx_pipeline->fs_data));
++   *shaders = (struct pvr_compiled_gfx_shaders){ 0 };
++
++   return result;
++}
++
++/* Compiles what a library can compile alone. */
++static VkResult
++pvr_graphics_library_compile(struct pvr_device *device,
++                             struct vk_pipeline_cache *cache,
++                             VkGraphicsPipelineLibraryFlagsEXT parts,
++                             struct pvr_graphics_pipeline_info *const info)
++{
++   const struct vk_graphics_pipeline_state *const state = info->state;
++   VkResult result = VK_SUCCESS;
++
++   if (parts & VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT &&
++       state->vi && !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_VI)) {
++      uint32_t base = 0;
++
++      /* If the shader reads all of the attributes, these are the registers. */
++      u_foreach_bit (location, state->vi->attributes_valid) {
++         const enum pipe_format format =
++            vk_format_to_pipe_format(state->vi->attributes[location].format);
++         const uint32_t size = util_format_get_blocksize(format);
++         const uint32_t comps = util_format_get_nr_components(format);
++
++         if (size <= 4 * sizeof(uint32_t)) {
++            if (pco_format_needs_vs_prolog(format, comps))
++               pvr_vs_prolog_get(device, format, base, comps);
++            if (comps < 4)
++               pvr_vs_prolog_get(device, format, base, 4);
++         }
++         base += 4;
++      }
++   }
++
++   if (parts & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT &&
++       info->stages[MESA_SHADER_VERTEX]) {
++      info->vs_parts = pvr_shader_parts_create();
++      if (!info->vs_parts)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      result = pvr_shader_part_get(device,
++                                   cache,
++                                   info,
++                                   PCO_PART_VS,
++                                   false,
++                                   NULL,
++                                   NULL,
++                                   info->vs_parts->mem_ctx,
++                                   &info->vs_parts->vs);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   if (parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT &&
++       info->stages[MESA_SHADER_FRAGMENT]) {
++      /* The other libraries can have what decides if the depth is clamped. */
++      const bool has_depth_state =
++         info->pass || (state->rp && vk_render_pass_state_has_attachment_info(
++                                        state->rp));
++      const bool has_clamp_state =
++         parts & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT;
++      bool compile[2] = { true, true };
++
++      if (has_depth_state) {
++         struct pvr_graphics_pipeline_info clamp_info = *info;
++         struct vk_graphics_pipeline_state clamp_state = *state;
++         const struct vk_rasterization_state rs = { .depth_clamp_enable = true };
++
++         if (!has_clamp_state)
++            clamp_state.rs = &rs;
++         clamp_info.state = &clamp_state;
++
++         compile[true] = pvr_fs_needs_depth_clamp(device, &clamp_info);
++         compile[false] = !compile[true] || !has_clamp_state;
++      }
++
++      if (!device->vk.enabled_features.depthClamp &&
++          !device->vk.enabled_features.depthClampZeroOne)
++         compile[true] = false;
++
++      info->fs_parts = pvr_shader_parts_create();
++      if (!info->fs_parts)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      for (uint32_t clamp = 0; clamp < ARRAY_SIZE(compile); clamp++) {
++         const struct pvr_shader_part *part;
++
++         if (!compile[clamp])
++            continue;
++
++         result = pvr_fs_part_get(device, cache, info, clamp, &part);
++         if (result != VK_SUCCESS)
++            return result;
++
++         if (!part)
++            break;
++      }
++   }
++
++   if (parts & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) {
++      info->epilog_parts = pvr_shader_parts_create();
++      if (!info->epilog_parts)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      const bool variants =
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_LOGIC_OP_ENABLE) ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_LOGIC_OP) ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_ENABLES) ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS) ||
++         BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
++
++      if (!variants && state->rp && state->cb &&
++          (info->pass || vk_render_pass_state_has_attachment_info(state->rp))) {
++         const bool dual_src = pvr_blend_uses_dual_src(state->cb);
++         const uint8_t locations =
++            dual_src ? 1
++                     : state->rp->attachments &
++                          MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS;
++         struct usc_mrt_setup mrt_setup = { 0 };
++         const struct pvr_shader_part *part;
++
++         if (!info->pass) {
++            result = pvr_pipeline_mrt_setup_init(device, state->rp, &mrt_setup);
++            if (result != VK_SUCCESS)
++               return result;
++         }
++
++         /* Most of the shaders write all of the attachments, or nothing. */
++         for (uint32_t all = 0; all <= 1 && result == VK_SUCCESS; all++) {
++            const pco_fs_part_outputs outputs = {
++               .locations = all ? locations : 0,
++               .dual_src = all && dual_src,
++            };
++
++            if (all && !outputs.locations)
++               break;
++
++            result = pvr_fs_epilog_get(device,
++                                       cache,
++                                       info,
++                                       &outputs,
++                                       &mrt_setup,
++                                       NULL,
++                                       &part);
++         }
++
++         if (!info->pass)
++            pvr_arch_destroy_mrt_setup(device, &mrt_setup);
++      }
++   }
++
++   return result;
++}
++
+ /* Compiles, or finds in the cache, and uploads shaders and PDS programs. */
+ static VkResult
+ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3588,12 +4885,26 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+    if (!found) {
+       *cache_hit_out = false;
+ 
++      shader_mem_ctx = ralloc_context(NULL);
++      result = pvr_graphics_shaders_fast_link(device,
++                                              cache,
++                                              gfx_info,
++                                              gfx_pipeline,
++                                              table_prim,
++                                              &mrt_setup,
++                                              shader_mem_ctx,
++                                              &shaders,
++                                              &found);
++      if (result != VK_SUCCESS)
++         goto out;
++   }
++
++   if (!found) {
+       if (pvr_pipeline_compile_forbidden(flags)) {
+          result = VK_PIPELINE_COMPILE_REQUIRED;
+          goto out;
+       }
+ 
+-      shader_mem_ctx = ralloc_context(NULL);
+       result = pvr_graphics_shaders_compile(device,
+                                             gfx_info,
+                                             gfx_pipeline,
+@@ -3884,6 +5195,7 @@ static VkResult pvr_graphics_pipeline_create_vs(
+                       MESA_VK_DYNAMIC_CB_BLEND_ADVANCED);
+ 
+    info.state = &state;
++   info.vs_parts = NULL;
+ 
+    return pvr_graphics_pipeline_create(device,
+                                        cache,
+@@ -4129,6 +5441,10 @@ static void pvr_saved_pipeline_info_finish(struct pvr_device *device,
+    if (saved->info.layout)
+       vk_pipeline_layout_unref(&device->vk, saved->info.layout);
+ 
++   pvr_shader_parts_unref(saved->info.vs_parts);
++   pvr_shader_parts_unref(saved->info.fs_parts);
++   pvr_shader_parts_unref(saved->info.epilog_parts);
++
+    ralloc_free(saved->stage_mem_ctx);
+    vk_free(&device->vk.alloc, saved->state_mem);
+ }
+@@ -4156,6 +5472,9 @@ pvr_saved_pipeline_info_init(struct pvr_device *device,
+       pvr_render_pass_ref(saved->info.pass);
+    if (saved->info.layout)
+       vk_pipeline_layout_ref(saved->info.layout);
++   pvr_shader_parts_ref(saved->info.vs_parts);
++   pvr_shader_parts_ref(saved->info.fs_parts);
++   pvr_shader_parts_ref(saved->info.epilog_parts);
+ 
+    /* The compilation doesn't belong to a call that can refuse it anymore. */
+    saved->info.flags &=
+@@ -4379,6 +5698,7 @@ pvr_graphics_variant_create(struct pvr_device *device,
+ 
+    BITSET_ANDNOT(state.dynamic, state.dynamic, base->variant_states);
+    info.state = &state;
++   info.vs_parts = NULL;
+ 
+    return pvr_graphics_pipeline_create(device,
+                                        NULL,
+@@ -4539,9 +5859,10 @@ err_free_pipeline:
+ 
+ /* The shaders need the state of all of the parts: the fragment shader does the
+  * blending and the vertex shader reads the formats of the attributes, and both
+- * share the varyings. So, a library only saves what the application gave, and
+- * the pipeline that links them compiles the shaders, or finds them in the
+- * cache.
++ * share the varyings. So, a library saves what the application gave, and the
++ * pipeline that links them compiles the shaders, or finds them in the cache.
++ * With the fast linking a library also has the parts of its shaders, and the
++ * pipeline only joins them.
+  */
+ struct pvr_graphics_library {
+    struct pvr_pipeline base;
+@@ -4712,6 +6033,13 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+          gfx_info.subpass = info->subpass;
+       }
+ 
++      if (info->vs_parts && !gfx_info.vs_parts)
++         gfx_info.vs_parts = pvr_shader_parts_ref(info->vs_parts);
++      if (info->fs_parts && !gfx_info.fs_parts)
++         gfx_info.fs_parts = pvr_shader_parts_ref(info->fs_parts);
++      if (info->epilog_parts && !gfx_info.epilog_parts)
++         gfx_info.epilog_parts = pvr_shader_parts_ref(info->epilog_parts);
++
+       if (info->layout) {
+          assert(layout_count < ARRAY_SIZE(layouts) - 1);
+          layouts[layout_count++] = info->layout;
+@@ -4744,7 +6072,7 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+                                             0,
+                                             NULL);
+    if (result != VK_SUCCESS)
+-      return result;
++      goto out_unref_parts;
+ 
+    for (uint32_t i = 0; parts & PVR_LIBRARY_SHADERS &&
+                         i < pCreateInfo->stageCount; i++) {
+@@ -4776,9 +6104,15 @@ static VkResult pvr_graphics_pipeline_create_from_api(
+                                        layout_count,
+                                        &gfx_info.layout);
+    if (result != VK_SUCCESS)
+-      return result;
++      goto out_unref_parts;
+ 
+    if (is_library) {
++      if (pvr_uses_fast_linking(device)) {
++         result = pvr_graphics_library_compile(device, cache, parts, &gfx_info);
++         if (result != VK_SUCCESS)
++            goto out_unref_layout;
++      }
++
+       result = pvr_graphics_library_create(device,
+                                            &gfx_info,
+                                            allocator,
+@@ -4809,6 +6143,11 @@ out_unref_layout:
+    if (gfx_info.layout)
+       vk_pipeline_layout_unref(&device->vk, gfx_info.layout);
+ 
++out_unref_parts:
++   pvr_shader_parts_unref(gfx_info.vs_parts);
++   pvr_shader_parts_unref(gfx_info.fs_parts);
++   pvr_shader_parts_unref(gfx_info.epilog_parts);
++
+    return result;
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 07fcf84..68bec88 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -140,6 +140,18 @@ struct pvr_device {
+ 
+    struct pvr_border_color_table *border_color_table;
+ 
++   /* What the pipelines that are linked from libraries share. */
++   struct pvr_device_shader_parts {
++      simple_mtx_t lock;
++      void *mem_ctx;
++
++      /* struct pvr_vs_prolog, see pvr_vs_prolog_get(). */
++      struct hash_table_u64 *vs_prologs;
++
++      /* Without and with the depth clamp. */
++      struct pvr_shader_part *fs_passthrough[2];
++   } shader_parts;
++
+    /* Render target state for geometry-only kicks outside a render pass. */
+    struct {
+       struct pvr_rt_dataset *rt_dataset;
+-- 
+2.47.3
+

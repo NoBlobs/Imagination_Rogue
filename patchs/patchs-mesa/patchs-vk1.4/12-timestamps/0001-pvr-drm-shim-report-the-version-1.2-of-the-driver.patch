@@ -1,0 +1,69 @@
+From fcd8ff2dec13881d6bcc5b3a6e99782334bdfba7 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 07:26:17 -0300
+Subject: [PATCH 1/2] pvr/drm-shim: report the version 1.2 of the driver
+
+With the query of the firmware information, including the timestamps, and
+the one of the state of a context.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/drm-shim/pvr_noop.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/drm-shim/pvr_noop.c b/src/imagination/drm-shim/pvr_noop.c
+index b4d13ad..256bf77 100644
+--- a/src/imagination/drm-shim/pvr_noop.c
++++ b/src/imagination/drm-shim/pvr_noop.c
+@@ -372,6 +372,21 @@ dev_query_static_data_areas_set_size:
+    return 0;
+ }
+ 
++static int pvr_dev_query_fw_info_get(struct drm_pvr_ioctl_dev_query_args *args)
++{
++   struct drm_pvr_dev_query_fw_info *fw_info =
++      (struct drm_pvr_dev_query_fw_info *)args->pointer;
++
++   if (fw_info) {
++      fw_info->major_version = 1;
++      fw_info->minor_version = 2;
++      fw_info->flags = DRM_PVR_FW_INFO_TIMESTAMPS;
++   }
++
++   args->size = sizeof(*fw_info);
++   return 0;
++}
++
+ static int
+ pvr_ioctl_dev_query(UNUSED int fd, UNUSED unsigned long request, void *arg)
+ {
+@@ -396,6 +411,9 @@ pvr_ioctl_dev_query(UNUSED int fd, UNUSED unsigned long request, void *arg)
+    case DRM_PVR_DEV_QUERY_STATIC_DATA_AREAS_GET:
+       return pvr_dev_query_static_data_areas_get(args);
+ 
++   case DRM_PVR_DEV_QUERY_FW_INFO_GET:
++      return pvr_dev_query_fw_info_get(args);
++
+    default:
+       break;
+    }
+@@ -451,6 +469,7 @@ static ioctl_fn_t driver_ioctls[] = {
+    [PVR_IOC_NR(CREATE_HWRT_DATASET)] = pvr_ioctl_noop,
+    [PVR_IOC_NR(DESTROY_HWRT_DATASET)] = pvr_ioctl_noop,
+    [PVR_IOC_NR(SUBMIT_JOBS)] = pvr_ioctl_noop,
++   [PVR_IOC_NR(GET_CONTEXT_STATE)] = pvr_ioctl_noop,
+ };
+ 
+ static unsigned count_elems(const char *str, const char *delims)
+@@ -549,7 +568,7 @@ void drm_shim_driver_init(void)
+    shim_device.driver_ioctl_count = ARRAY_SIZE(driver_ioctls);
+ 
+    shim_device.version_major = 1;
+-   shim_device.version_minor = 0;
++   shim_device.version_minor = 2;
+    shim_device.version_patchlevel = 0;
+ 
+    drm_shim_platform_device_setup("powervr", "/soc/pvr", "img,img-rogue");
+-- 
+2.47.3
+

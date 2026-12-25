@@ -1,0 +1,2643 @@
+From 6d67addc026d0d7d735bd447f9c3cbbf0316e9de Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:11:45 -0300
+Subject: [PATCH] pvr, pco: implement the line rasterization modes and polygons
+ as lines
+
+The hardware can only fill triangles, and draw lines that are
+parallelograms or that have the fragments of Bresenham's algorithm. For
+rectangular, smooth and stippled lines, and for polygons that are drawn as
+lines or points, assemble the primitives in the vertex shader: the draw
+becomes a list of triangles without vertex buffers, and the shader reads
+the indices and attributes from memory. The fragment shader does the
+stipple, and calculates the coverage of smooth lines.
+
+Pipelines with transform feedback still use the primitives of the
+hardware.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_intrinsics.py            |    4 +
+ src/imagination/pco/meson.build               |    1 +
+ src/imagination/pco/pco.h                     |    4 +
+ src/imagination/pco/pco_data.h                |   68 +
+ src/imagination/pco/pco_internal.h            |   16 +-
+ src/imagination/pco/pco_nir.c                 |   10 +-
+ src/imagination/pco/pco_nir_prim.c            | 1451 +++++++++++++++++
+ src/imagination/pco/pco_nir_pvfio.c           |   53 +-
+ src/imagination/pco/pco_trans_nir.c           |   12 +
+ .../pdsc/programs/pdsc_draw_indirect.c        |   12 +-
+ .../pdsc/programs/pdsc_draw_indirect.h        |    2 +
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  |  291 +++-
+ src/imagination/vulkan/pvr_arch_pipeline.c    |   92 +-
+ src/imagination/vulkan/pvr_cmd_buffer.h       |    6 +
+ src/imagination/vulkan/pvr_pipeline.h         |    9 +
+ 15 files changed, 1969 insertions(+), 62 deletions(-)
+ create mode 100644 src/imagination/pco/pco_nir_prim.c
+
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index c31421ec859..74e2a9cadee 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3421,6 +3421,10 @@ system_value("fs_meta_pco", 1, bit_sizes=[32])
+ # Loads from the table with the state of each viewport.
+ intrinsic("load_viewport_pco", src_comp=[1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+ 
++# load_prim_state_pco(offset)
++# Loads from the state of the primitives that the vertex shader assembles.
++intrinsic("load_prim_state_pco", src_comp=[1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
++
+ # load_depth_clamp_range_pco(offset)
+ intrinsic("load_depth_clamp_range_pco", src_comp=[1], dest_comp=2, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+ 
+diff --git a/src/imagination/pco/meson.build b/src/imagination/pco/meson.build
+index 57be1b5ca59..49879d74133 100644
+--- a/src/imagination/pco/meson.build
++++ b/src/imagination/pco/meson.build
+@@ -22,6 +22,7 @@ libpowervr_compiler_files = files(
+   'pco_nir_io.c',
+   'pco_nir_lower_null_descriptors.c',
+   'pco_nir_preamble.c',
++  'pco_nir_prim.c',
+   'pco_nir_pvfio.c',
+   'pco_nir_sync.c',
+   'pco_nir_tex.c',
+diff --git a/src/imagination/pco/pco.h b/src/imagination/pco/pco.h
+index 3432b368c45..20be4215706 100644
+--- a/src/imagination/pco/pco.h
++++ b/src/imagination/pco/pco.h
+@@ -45,6 +45,10 @@ void pco_link_nir(pco_ctx *ctx,
+ bool pco_nir_link_viewport_index(nir_shader *producer,
+                                  nir_shader *consumer,
+                                  pco_data *consumer_data);
++bool pco_nir_link_prim(nir_shader *producer,
++                       nir_shader *consumer,
++                       pco_data *producer_data,
++                       pco_data *consumer_data);
+ 
+ void pco_rev_link_nir(pco_ctx *ctx,
+                       nir_shader *producer,
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index eda8a893aa4..d4ef3730665 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -46,6 +46,65 @@ typedef struct _pco_range {
+  */
+ #define PCO_VIEWPORT_DWORDS 6
+ 
++/**
++ * State of the primitives that the vertex shader assembles, in dwords.
++ */
++enum pco_prim_state {
++   PCO_PRIM_INDEX_ADDR = 0, /** Two dwords. */
++   PCO_PRIM_INDEX_SIZE = 2, /** Bytes of each index, zero if not indexed. */
++   PCO_PRIM_INDEX_COUNT = 3, /** Number of indices in the index buffer. */
++   PCO_PRIM_INDIRECT_ADDR = 4, /** Two dwords. */
++   PCO_PRIM_INDIRECT_STRIDE = 6,
++   PCO_PRIM_FLAGS = 7,
++
++   /** The number of vertices, the first one (or index), the offset of the
++    * indices, and the first instance.
++    */
++   PCO_PRIM_DRAW = 8,
++
++   PCO_PRIM_VIEWPORT_SCALE = 12, /** x and y. */
++   PCO_PRIM_VIEWPORT_TRANSLATE = 14, /** x and y. */
++   PCO_PRIM_DEPTH_SLOPE = 16, /** Factor and clamp of the depth bias. */
++   PCO_PRIM_LINE_WIDTH = 18,
++   PCO_PRIM_STIPPLE = 19, /** The pattern, and the factor in the high half. */
++
++   PCO_PRIM_ATTRIBS = 20,
++};
++
++/** State of each attribute after PCO_PRIM_ATTRIBS, in dwords. */
++enum pco_prim_attrib_state {
++   PCO_PRIM_ATTRIB_ADDR = 0, /** Two dwords. */
++   PCO_PRIM_ATTRIB_STRIDE = 2,
++   PCO_PRIM_ATTRIB_SIZE = 3, /** Bytes that can be read. */
++   PCO_PRIM_ATTRIB_DIVISOR = 4, /** ~0 if the attribute isn't per instance. */
++
++   PCO_PRIM_ATTRIB_DWORDS = 5,
++};
++
++#define PCO_PRIM_FLAG_INDIRECT BITFIELD_BIT(0)
++#define PCO_PRIM_FLAG_RESTART BITFIELD_BIT(1)
++#define PCO_PRIM_FLAG_STRIP BITFIELD_BIT(2)
++#define PCO_PRIM_FLAG_FAN BITFIELD_BIT(3)
++#define PCO_PRIM_FLAG_PROVOKING_LAST BITFIELD_BIT(4)
++#define PCO_PRIM_FLAG_CULL_CW BITFIELD_BIT(5)
++#define PCO_PRIM_FLAG_CULL_CCW BITFIELD_BIT(6)
++#define PCO_PRIM_FLAG_CLOCKWISE BITFIELD_BIT(7) /** For the lines. */
++
++/** How the vertex shader assembles the primitives. */
++typedef struct _pco_prim_data {
++   bool enabled;
++   bool triangles; /** The primitives are triangles, not lines. */
++   bool points; /** Draw the points of the triangles, not the lines. */
++   bool hw_lines; /** Draw lines of the hardware, not triangles. */
++   bool rect; /** The lines are rectangles, not parallelograms. */
++   bool smooth;
++   bool stipple;
++   uint8_t sub_pixel_bits; /** Precision of the lines of the hardware. */
++
++   /** First varying for the fragment shader, if it needs them. */
++   gl_varying_slot slot;
++} pco_prim_data;
++
+ /** PCO vertex shader-specific data. */
+ typedef struct _pco_vs_data {
+    /** Attributes/input mappings. */
+@@ -73,6 +132,11 @@ typedef struct _pco_vs_data {
+ 
+    /** Table with the state of each viewport, if the shader selects one. */
+    pco_range viewports;
++
++   /** Attributes that are read from memory if the primitives are assembled. */
++   gl_vert_attrib prim_attribs[VERT_ATTRIB_GENERIC_MAX];
++   unsigned prim_attrib_count;
++   pco_range prim_state;
+ } pco_vs_data;
+ 
+ enum pco_front_face_op {
+@@ -262,6 +326,9 @@ typedef struct _pco_common_data {
+    /** Push constant data. */
+    pco_push_const_data push_consts;
+ 
++   /** How the vertex shader assembles the primitives. */
++   pco_prim_data prim;
++
+    pco_range point_sampler;
+    pco_range ia_sampler;
+ 
+@@ -298,6 +365,7 @@ typedef struct _pco_common_data {
+       bool point_sampler; /** Whether the shader uses a point sampler. */
+       bool ia_sampler; /** Does the shader use an input attachment sampler? */
+       bool viewports; /** Does the shader use the viewport table? */
++      bool prim_state; /** Does the shader assemble the primitives? */
+       bool smp_state; /** Does the shader set the state of its samplers? */
+       bool usclib; /** Does the shader use usclib functions? */
+       bool preamble; /** Does the shader have a preamble shader? */
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 1db1129e96a..2096d36c70d 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1818,6 +1818,18 @@ bool pco_nir_link_multiview(nir_shader *producer,
+                             nir_shader *consumer,
+                             pco_data *consumer_data);
+ bool pco_nir_lower_viewport_index(nir_shader *shader, pco_data *data);
++bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data);
++bool pco_nir_lower_fs_prim(nir_shader *shader, pco_data *data);
++nir_def *pco_nir_line_coverage(nir_builder *b, const pco_prim_data *prim);
++nir_def *pco_nir_load_npc_input(nir_builder *b,
++                                gl_varying_slot location,
++                                unsigned component,
++                                const struct glsl_type *type);
++nir_def *pco_nir_unpack_format(nir_builder *b,
++                               nir_def *packed_comps[static 4],
++                               nir_alu_type dest_type,
++                               enum pipe_format format,
++                               unsigned components_needed);
+ bool pco_nir_lower_algebraic(nir_shader *shader);
+ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
+@@ -1851,7 +1863,9 @@ bool pco_nir_lower_variable_ptrs(nir_shader *shader);
+ 
+ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
+ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data);
+-bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs);
++bool pco_nir_pfo(nir_shader *shader,
++                 pco_fs_data *fs,
++                 const pco_prim_data *prim);
+ bool pco_nir_point_size(nir_shader *shader);
+ bool pco_nir_point_size_xfb(nir_shader *shader);
+ bool pco_nir_prop_access(nir_shader *shader);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 919e0c370a1..a875e20b929 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -839,6 +839,7 @@ void pco_link_nir(pco_ctx *ctx,
+ 
+    pco_nir_link_multiview(producer, consumer, consumer_data);
+    pco_nir_link_viewport_index(producer, consumer, consumer_data);
++   pco_nir_link_prim(producer, consumer, producer_data, consumer_data);
+    pco_nir_link_clip_cull_vars(producer, consumer);
+ 
+    nir_lower_io_array_vars_to_elements(producer, consumer);
+@@ -1182,6 +1183,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    NIR_PASS(_, nir, nir_opt_constant_folding);
+ 
+    NIR_PASS(_, nir, pco_nir_lower_viewport_index, data);
++   if (nir->info.stage == MESA_SHADER_FRAGMENT)
++      NIR_PASS(_, nir, pco_nir_lower_fs_prim, data);
+ 
+    if (nir->info.stage == MESA_SHADER_FRAGMENT && !internal)
+       NIR_PASS(_, nir, nir_lower_helper_writes, true);
+@@ -1235,10 +1238,12 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
+       if (!internal)
+          NIR_PASS(_, nir, pco_nir_lower_sample_mask_out);
+-      NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
++      NIR_PASS(_, nir, pco_nir_pfo, &data->fs, &data->common.prim);
+       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
+       NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
+    } else if (nir->info.stage == MESA_SHADER_VERTEX) {
++      NIR_PASS(_, nir, pco_nir_lower_vs_prim, data);
++
+       /* If needed, duplicate the point size for xfb prior to it being clamped.
+        */
+       NIR_PASS(_, nir, pco_nir_point_size_xfb);
+@@ -1252,7 +1257,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       if (!internal)
+          NIR_PASS(_, nir, pco_nir_point_size);
+ 
+-      NIR_PASS(_, nir, pco_nir_pvi, &data->vs);
++      if (!data->common.prim.enabled)
++         NIR_PASS(_, nir, pco_nir_pvi, &data->vs);
+       NIR_PASS(_, nir, pco_nir_lower_vs_intrinsics);
+    }
+ 
+diff --git a/src/imagination/pco/pco_nir_prim.c b/src/imagination/pco/pco_nir_prim.c
+new file mode 100644
+index 00000000000..70b24ada63d
+--- /dev/null
++++ b/src/imagination/pco/pco_nir_prim.c
+@@ -0,0 +1,1451 @@
++/*
++ * Copyright © 2026 Thalles Campagnani
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/**
++ * \file pco_nir_prim.c
++ *
++ * \brief Primitives that are assembled by the vertex shader.
++ *
++ * The hardware can only fill triangles, and its wide lines are parallelograms.
++ * To draw other lines, or the lines and points of polygons, the draw becomes a
++ * list of triangles (or of lines) that isn't indexed, with a fixed number of
++ * vertices for each primitive of the application. The vertex shader finds the
++ * primitive of each of these vertices, reads the indices and the attributes
++ * from memory, and runs the code of the application in a loop, for all of the
++ * vertices of the primitive. Then it selects one of the ends of the line, and
++ * moves it to a corner.
++ */
++
++#include "nir/nir.h"
++#include "nir/nir_builder.h"
++#include "nir/nir_builtin_builder.h"
++#include "nir/nir_control_flow.h"
++#include "pco.h"
++#include "pco_internal.h"
++#include "util/macros.h"
++
++#include <assert.h>
++#include <stdbool.h>
++
++/* Locations written by the application, by component. */
++struct prim_output {
++   nir_io_semantics io_semantics;
++   nir_alu_type type;
++   bool written;
++   bool provoking; /* The value is the one of the provoking vertex. */
++   nir_variable *value; /* Of the last vertex that was run. */
++
++   /* At the ends of the line, or only the first one for the provoking vertex. */
++   nir_variable *ends[2];
++};
++
++struct prim_state {
++   pco_data *data;
++   const pco_prim_data *prim;
++
++   struct prim_output outputs[VARYING_SLOT_MAX][4];
++
++   /* Index of the vertex that is being run. */
++   nir_variable *vertex_index;
++
++   nir_def *hw_vertex;
++   nir_def *hw_instance;
++
++   /* Of the draw. */
++   nir_def *flags;
++   nir_def *index_size;
++   nir_def *count;
++   nir_def *first;
++   nir_def *vertex_offset;
++   nir_def *first_instance;
++   nir_def *raw_vertex; /* Counts from zero, as the next one. */
++   nir_def *raw_instance;
++};
++
++static nir_def *load_state(nir_builder *b, unsigned dword, unsigned dwords)
++{
++   return nir_load_prim_state_pco(b, dwords, nir_imm_int(b, dword));
++}
++
++static nir_def *
++load_mem(nir_builder *b, nir_def *addr, nir_def *offset, unsigned dwords)
++{
++   addr = nir_uadd64_32(b,
++                        nir_channel(b, addr, 0),
++                        nir_channel(b, addr, 1),
++                        offset);
++
++   return nir_load_global_2x32(b,
++                               dwords,
++                               32,
++                               addr,
++                               .access = ACCESS_NON_WRITEABLE,
++                               .align_mul = sizeof(uint32_t));
++}
++
++/* Address of the dword that contains the first byte. */
++static nir_def *dword_addr(nir_builder *b,
++                           nir_def *addr,
++                           nir_def *offset,
++                           nir_def **misalign)
++{
++   addr = nir_uadd64_32(b,
++                        nir_channel(b, addr, 0),
++                        nir_channel(b, addr, 1),
++                        offset);
++   *misalign = nir_iand_imm(b, nir_channel(b, addr, 0), 3);
++
++   return nir_vec2(b,
++                   nir_iand_imm(b, nir_channel(b, addr, 0), ~3),
++                   nir_channel(b, addr, 1));
++}
++
++static nir_def *test_flag(nir_builder *b, struct prim_state *state, uint32_t flag)
++{
++   return nir_test_mask(b, state->flags, flag);
++}
++
++static nir_variable *
++local_var(nir_builder *b, const struct glsl_type *type, const char *name)
++{
++   return nir_local_variable_create(b->impl, type, name);
++}
++
++/* Largest value of an index, which restarts the primitives. */
++static nir_def *index_mask(nir_builder *b, struct prim_state *state)
++{
++   nir_def *bits = nir_imul_imm(b, state->index_size, 8);
++   return nir_ushr(b, nir_imm_int(b, ~0), nir_isub_imm(b, 32, bits));
++}
++
++/* Reads the index at a position of the draw. */
++static nir_def *
++load_index(nir_builder *b, struct prim_state *state, nir_def *position)
++{
++   nir_def *elem = nir_iadd(b, state->first, position);
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *index;
++
++   nir_push_if(b, nir_ult(b, elem, load_state(b, PCO_PRIM_INDEX_COUNT, 1)));
++   {
++      nir_def *misalign;
++      nir_def *addr = dword_addr(b,
++                                 load_state(b, PCO_PRIM_INDEX_ADDR, 2),
++                                 nir_imul(b, elem, state->index_size),
++                                 &misalign);
++      nir_def *dword = load_mem(b, addr, nir_imm_int(b, 0), 1);
++
++      dword = nir_ushr(b, dword, nir_imul_imm(b, misalign, 8));
++      index = nir_iand(b, dword, index_mask(b, state));
++   }
++   nir_pop_if(b, NULL);
++
++   return nir_if_phi(b, index, zero);
++}
++
++static nir_def *
++load_vertex_index(nir_builder *b, struct prim_state *state, nir_def *position)
++{
++   nir_def *index;
++   nir_def *vertex;
++
++   nir_push_if(b, nir_ine_imm(b, state->index_size, 0));
++   {
++      index = nir_iadd(b, load_index(b, state, position), state->vertex_offset);
++   }
++   nir_push_else(b, NULL);
++   {
++      vertex = nir_iadd(b, state->first, position);
++   }
++   nir_pop_if(b, NULL);
++
++   return nir_if_phi(b, index, vertex);
++}
++
++/* Replaces the DMA of the attributes. */
++static nir_def *
++load_attrib(nir_builder *b, struct prim_state *state, gl_vert_attrib location)
++{
++   pco_vs_data *vs = &state->data->vs;
++   const enum pipe_format format = vs->attrib_formats[location];
++   nir_def *packed[4];
++   unsigned u;
++
++   if (format == PIPE_FORMAT_NONE)
++      return nir_imm_zero(b, 4, 32);
++
++   for (u = 0; u < vs->prim_attrib_count; ++u) {
++      if (vs->prim_attribs[u] == location)
++         break;
++   }
++
++   if (u == vs->prim_attrib_count) {
++      assert(u < ARRAY_SIZE(vs->prim_attribs));
++      vs->prim_attribs[vs->prim_attrib_count++] = location;
++   }
++
++   const unsigned size = util_format_get_blocksize(format);
++   const unsigned dwords = DIV_ROUND_UP(size, sizeof(uint32_t));
++   const unsigned base = PCO_PRIM_ATTRIBS + u * PCO_PRIM_ATTRIB_DWORDS;
++
++   nir_def *addr = load_state(b, base + PCO_PRIM_ATTRIB_ADDR, 2);
++   nir_def *stride = load_state(b, base + PCO_PRIM_ATTRIB_STRIDE, 1);
++   nir_def *avail = load_state(b, base + PCO_PRIM_ATTRIB_SIZE, 1);
++   nir_def *divisor = load_state(b, base + PCO_PRIM_ATTRIB_DIVISOR, 1);
++
++   /* The divisor is ~0 for the attributes that change for each vertex, and zero
++    * if all of the instances have the same value.
++    */
++   nir_def *vertex = nir_load_var(b, state->vertex_index);
++   nir_def *elem;
++
++   nir_push_if(b, nir_ine_imm(b, divisor, ~0));
++   nir_def *instance = nir_udiv(b, state->raw_instance, nir_umax_imm(b, divisor, 1));
++   instance =
++      nir_bcsel(b, nir_ieq_imm(b, divisor, 0), nir_imm_int(b, 0), instance);
++   instance = nir_iadd(b, instance, state->first_instance);
++   nir_pop_if(b, NULL);
++   elem = nir_if_phi(b, instance, vertex);
++
++   nir_def *offset = nir_imul(b, elem, stride);
++   nir_def *offset_hi = nir_umul_high(b, elem, stride);
++   nir_def *end = nir_uadd_sat(b, offset, nir_imm_int(b, size));
++   nir_def *in_bounds =
++      nir_iand(b, nir_ieq_imm(b, offset_hi, 0), nir_uge(b, avail, end));
++
++   nir_def *no_data = nir_imm_zero(b, dwords, 32);
++   nir_def *data;
++
++   nir_push_if(b, in_bounds);
++   {
++      /* The formats with small components can be unaligned. */
++      const bool is_aligned = util_format_get_max_channel_size(format) == 32;
++      nir_def *words[5];
++
++      if (is_aligned) {
++         data = load_mem(b, addr, offset, dwords);
++      } else {
++         nir_def *misalign;
++         nir_def *base_addr = dword_addr(b, addr, offset, &misalign);
++         nir_def *shift = nir_imul_imm(b, misalign, 8);
++
++         for (unsigned w = 0; w < dwords; ++w) {
++            words[w] =
++               load_mem(b, base_addr, nir_imm_int(b, w * sizeof(uint32_t)), 1);
++         }
++
++         nir_def *zero = nir_imm_int(b, 0);
++
++         /* Only read after the end of the last dword if it's needed. */
++         nir_push_if(b, nir_ugt_imm(b, nir_iadd_imm(b, misalign, size), dwords * 4));
++         nir_def *extra =
++            load_mem(b, base_addr, nir_imm_int(b, dwords * sizeof(uint32_t)), 1);
++         nir_pop_if(b, NULL);
++         words[dwords] = nir_if_phi(b, extra, zero);
++
++         for (unsigned w = 0; w < dwords; ++w) {
++            nir_def *high = nir_ishl(b, words[w + 1], nir_isub_imm(b, 32, shift));
++
++            high = nir_bcsel(b,
++                             nir_ieq_imm(b, misalign, 0),
++                             nir_imm_int(b, 0),
++                             high);
++            words[w] = nir_ior(b, nir_ushr(b, words[w], shift), high);
++         }
++
++         data = nir_vec(b, words, dwords);
++      }
++   }
++   nir_pop_if(b, NULL);
++   data = nir_if_phi(b, data, no_data);
++
++   for (unsigned c = 0; c < ARRAY_SIZE(packed); ++c)
++      packed[c] = c < dwords ? nir_channel(b, data, c) : nir_imm_int(b, 0);
++
++   nir_alu_type type = nir_type_float32;
++   nir_foreach_shader_in_variable (var, b->shader) {
++      if (var->data.location == location)
++         type = nir_get_nir_type_for_glsl_type(var->type);
++   }
++
++   return pco_nir_unpack_format(b, packed, type, format, 4);
++}
++
++static bool
++lower_body_intr(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   struct prim_state *state = cb_data;
++
++   /* This one was added by this pass. */
++   if (&intr->def == state->hw_vertex || &intr->def == state->hw_instance)
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_vertex_id:
++      nir_def_replace(&intr->def, nir_load_var(b, state->vertex_index));
++      return true;
++
++   case nir_intrinsic_load_first_vertex:
++   case nir_intrinsic_load_base_vertex:
++      nir_def_replace(&intr->def,
++                      nir_bcsel(b,
++                                nir_ine_imm(b, state->index_size, 0),
++                                state->vertex_offset,
++                                state->first));
++      return true;
++
++   case nir_intrinsic_load_instance_id:
++      /* It includes the first one. */
++      nir_def_replace(&intr->def,
++                      nir_iadd(b, state->raw_instance, state->first_instance));
++      return true;
++
++   case nir_intrinsic_load_base_instance:
++      nir_def_replace(&intr->def, state->first_instance);
++      return true;
++
++   case nir_intrinsic_load_input: {
++      const unsigned component = nir_intrinsic_component(intr);
++      nir_def *attrib =
++         load_attrib(b, state, nir_intrinsic_io_semantics(intr).location);
++
++      attrib = nir_channels(b,
++                            attrib,
++                            BITFIELD_RANGE(component, intr->def.num_components));
++      nir_def_replace(&intr->def, attrib);
++      return true;
++   }
++
++   case nir_intrinsic_store_output: {
++      const nir_io_semantics io_semantics = nir_intrinsic_io_semantics(intr);
++      const unsigned component = nir_intrinsic_component(intr);
++
++      assert(nir_src_as_uint(intr->src[1]) == 0);
++
++      u_foreach_bit (c, nir_intrinsic_write_mask(intr)) {
++         struct prim_output *output =
++            &state->outputs[io_semantics.location][component + c];
++
++         output->written = true;
++         output->io_semantics = io_semantics;
++         output->type = nir_intrinsic_src_type(intr);
++         if (!output->value)
++            output->value = local_var(b, glsl_uint_type(), "output");
++
++         nir_store_var(b, output->value, nir_channel(b, intr->src[0].ssa, c), 1);
++      }
++
++      nir_instr_remove(&intr->instr);
++      return true;
++   }
++
++   default:
++      return false;
++   }
++}
++
++/* The parameters of the draw, which are in memory if it's indirect. */
++static void load_draw(nir_builder *b, struct prim_state *state)
++{
++   nir_def *direct_vec = load_state(b, PCO_PRIM_DRAW, 4);
++   nir_def *direct[4];
++   nir_def *indirect[4];
++
++   for (unsigned u = 0; u < ARRAY_SIZE(direct); ++u)
++      direct[u] = nir_channel(b, direct_vec, u);
++
++   nir_push_if(b, test_flag(b, state, PCO_PRIM_FLAG_INDIRECT));
++   {
++      nir_def *addr = load_state(b, PCO_PRIM_INDIRECT_ADDR, 2);
++      nir_def *offset = nir_imul(b,
++                                 nir_load_draw_id(b),
++                                 load_state(b, PCO_PRIM_INDIRECT_STRIDE, 1));
++
++      /* VkDrawIndirectCommand or VkDrawIndexedIndirectCommand. */
++      nir_def *command = load_mem(b, addr, offset, 4);
++
++      indirect[0] = nir_channel(b, command, 0);
++      indirect[1] = nir_channel(b, command, 2);
++      indirect[2] = nir_channel(b, command, 3);
++
++      nir_push_if(b, nir_ine_imm(b, state->index_size, 0));
++      nir_def *instance = load_mem(b, addr, nir_iadd_imm(b, offset, 16), 1);
++      nir_pop_if(b, NULL);
++
++      indirect[3] = nir_if_phi(b, instance, indirect[2]);
++   }
++   nir_pop_if(b, NULL);
++
++   nir_def *draw[4];
++   for (unsigned u = 0; u < ARRAY_SIZE(draw); ++u)
++      draw[u] = nir_if_phi(b, indirect[u], direct[u]);
++
++   state->count = draw[0];
++   state->first = draw[1];
++   state->vertex_offset = draw[2];
++   state->first_instance = draw[3];
++
++   /* The hardware adds the third and fourth values of the indirect commands,
++    * and the first instance of the other draws.
++    */
++   nir_def *is_indirect = test_flag(b, state, PCO_PRIM_FLAG_INDIRECT);
++   nir_def *first_vertex =
++      nir_bcsel(b, is_indirect, state->first, nir_imm_int(b, 0));
++   nir_def *first_instance =
++      nir_bcsel(b, is_indirect, state->vertex_offset, state->first_instance);
++
++   state->raw_vertex = nir_isub(b, state->hw_vertex, first_vertex);
++   state->raw_instance = nir_isub(b, state->hw_instance, first_instance);
++}
++
++/* Position after the last index before "last" that restarts the primitives. */
++static nir_def *
++find_restart(nir_builder *b, struct prim_state *state, nir_def *last)
++{
++   nir_variable *start = local_var(b, glsl_uint_type(), "start");
++   nir_def *mask = index_mask(b, state);
++
++   nir_store_var(b, start, nir_iadd_imm(b, last, 1), 1);
++
++   nir_push_loop(b);
++   {
++      nir_def *pos = nir_load_var(b, start);
++
++      nir_break_if(b, nir_ieq_imm(b, pos, 0));
++      pos = nir_iadd_imm(b, pos, -1);
++      nir_break_if(b, nir_ieq(b, load_index(b, state, pos), mask));
++      nir_store_var(b, start, pos, 1);
++   }
++   nir_pop_loop(b, NULL);
++
++   return nir_load_var(b, start);
++}
++
++/* Homogeneous position, with x and y in pixels from the center. */
++static nir_def *scale_position(nir_builder *b, nir_def *pos)
++{
++   nir_def *scale = load_state(b, PCO_PRIM_VIEWPORT_SCALE, 2);
++
++   return nir_vec4(
++      b,
++      nir_fmul(b, nir_channel(b, pos, 0), nir_channel(b, scale, 0)),
++      nir_fmul(b, nir_channel(b, pos, 1), nir_channel(b, scale, 1)),
++      nir_channel(b, pos, 2),
++      nir_channel(b, pos, 3));
++}
++
++/* Position in the window. */
++static nir_def *project(nir_builder *b, nir_def *pos)
++{
++   nir_def *translate = load_state(b, PCO_PRIM_VIEWPORT_TRANSLATE, 2);
++
++   return nir_fadd(b,
++                   nir_fmul(b,
++                            nir_channels(b, pos, 0x3),
++                            nir_frcp(b, nir_channel(b, pos, 3))),
++                   translate);
++}
++
++static nir_def *in_front(nir_builder *b, nir_def *pos)
++{
++   return nir_flt_imm(b, nir_fneg(b, nir_channel(b, pos, 3)), 0.0f);
++}
++
++/* The first pixel that has a fragment in the major axis for a line of the
++ * hardware. A line has a fragment for the pixels where it leaves the diamond
++ * around the center, so it doesn't have the one where it ends if it's inside of
++ * its diamond. The two lower edges are part of the diamond, and the position is
++ * rounded to the subpixel precision of the lines.
++ */
++static nir_def *first_pixel(nir_builder *b,
++                            const pco_prim_data *prim,
++                            nir_def *point,
++                            nir_def *x_major,
++                            nir_def *major_direction)
++{
++   const float sub_pixels = BITFIELD_BIT(prim->sub_pixel_bits);
++
++   point = nir_fround_even(b, nir_fmul_imm(b, point, sub_pixels));
++   point = nir_fmul_imm(b, point, 1.0f / sub_pixels);
++
++   nir_def *pixel = nir_ffloor(b, point);
++   nir_def *delta = nir_fadd_imm(b, nir_fsub(b, point, pixel), -0.5f);
++   nir_def *is_lower = nir_fgt_imm(b, nir_channel(b, delta, 1), 0.0f);
++   nir_def *distance = nir_fadd(b,
++                                nir_fabs(b, nir_channel(b, delta, 0)),
++                                nir_fabs(b, nir_channel(b, delta, 1)));
++
++   pixel = nir_bcsel(b, x_major, nir_channel(b, pixel, 0), nir_channel(b, pixel, 1));
++   delta = nir_bcsel(b, x_major, nir_channel(b, delta, 0), nir_channel(b, delta, 1));
++
++   nir_def *step = nir_fsign(b, major_direction);
++   nir_def *is_outside = nir_bcsel(b,
++                                   is_lower,
++                                   nir_fgt_imm(b, distance, 0.5f),
++                                   nir_fge_imm(b, distance, 0.5f));
++   nir_def *is_after =
++      nir_iand(b,
++               is_outside,
++               nir_fgt_imm(b, nir_fmul(b, delta, step), 0.0f));
++
++   return nir_bcsel(b, is_after, nir_fadd(b, pixel, step), pixel);
++}
++
++/* Length of a line that is behind the viewer at one of its ends. */
++#define CLIPPED_LENGTH 16384.0f
++
++/* Number that the stipple counter advances in a line. */
++static nir_def *line_length(nir_builder *b,
++                            const struct prim_state *state,
++                            nir_def *start,
++                            nir_def *end)
++{
++   nir_def *visible = nir_iand(b, in_front(b, start), in_front(b, end));
++   nir_def *p0 = project(b, start);
++   nir_def *p1 = project(b, end);
++   nir_def *length;
++
++   if (state->prim->hw_lines) {
++      nir_def *delta = nir_fsub(b, p1, p0);
++      nir_def *x_major = nir_fge(b,
++                                 nir_fabs(b, nir_channel(b, delta, 0)),
++                                 nir_fabs(b, nir_channel(b, delta, 1)));
++
++      delta = nir_bcsel(b, x_major, nir_channel(b, delta, 0), nir_channel(b, delta, 1));
++      length = nir_fabs(b,
++                        nir_fsub(b,
++                                 first_pixel(b, state->prim, p1, x_major, delta),
++                                 first_pixel(b, state->prim, p0, x_major, delta)));
++   } else {
++      length = nir_fast_length(b, nir_fsub(b, p1, p0));
++   }
++
++   return nir_bcsel(b, visible, length, nir_imm_float(b, 0.0f));
++}
++
++/* Has the sign of the area in the window, positive if it's clockwise. It's also
++ * right if some of the vertices are behind the viewer, and it's exactly zero if
++ * two of the vertices are the same.
++ */
++static nir_def *triangle_area(nir_builder *b, nir_def *pos[static 3])
++{
++   nir_def *w0 = nir_channel(b, pos[0], 3);
++   nir_def *edges[2];
++
++   for (unsigned u = 0; u < ARRAY_SIZE(edges); ++u) {
++      nir_def *end = pos[u + 1];
++
++      edges[u] = nir_fsub(b,
++                          nir_fmul(b, nir_channels(b, end, 0x3), w0),
++                          nir_fmul(b,
++                                   nir_channels(b, pos[0], 0x3),
++                                   nir_channel(b, end, 3)));
++   }
++
++   nir_def *area = nir_fsub(b,
++                            nir_fmul(b,
++                                     nir_channel(b, edges[0], 0),
++                                     nir_channel(b, edges[1], 1)),
++                            nir_fmul(b,
++                                     nir_channel(b, edges[0], 1),
++                                     nir_channel(b, edges[1], 0)));
++   area = nir_fmul(b, area, nir_fsign(b, w0));
++
++   nir_def *is_empty = nir_ior(b,
++                               nir_ball_fequal4(b, pos[0], pos[1]),
++                               nir_ior(b,
++                                       nir_ball_fequal4(b, pos[1], pos[2]),
++                                       nir_ball_fequal4(b, pos[2], pos[0])));
++
++   return nir_bcsel(b, is_empty, nir_imm_float(b, 0.0f), area);
++}
++
++/* The part of the depth bias that comes from the slope of the polygon. */
++static nir_def *slope_bias(nir_builder *b, nir_def *pos[static 3])
++{
++   nir_def *factor = load_state(b, PCO_PRIM_DEPTH_SLOPE, 2);
++   nir_def *clamp = nir_channel(b, factor, 1);
++   nir_def *no_bias = nir_imm_float(b, 0.0f);
++   nir_def *bias;
++
++   factor = nir_channel(b, factor, 0);
++
++   nir_def *visible = nir_iand(b,
++                               in_front(b, pos[0]),
++                               nir_iand(b, in_front(b, pos[1]), in_front(b, pos[2])));
++
++   nir_push_if(b, nir_iand(b, visible, nir_fneu_imm(b, factor, 0.0f)));
++   {
++      nir_def *win[3];
++      for (unsigned u = 0; u < ARRAY_SIZE(win); ++u) {
++         win[u] = nir_fmul(b,
++                           nir_channels(b, pos[u], 0x7),
++                           nir_frcp(b, nir_channel(b, pos[u], 3)));
++      }
++
++      nir_def *normal = nir_cross3(b,
++                                   nir_fsub(b, win[1], win[0]),
++                                   nir_fsub(b, win[2], win[0]));
++      nir_def *slope = nir_fmax(b,
++                                nir_fabs(b, nir_channel(b, normal, 0)),
++                                nir_fabs(b, nir_channel(b, normal, 1)));
++      slope = nir_fdiv(b, slope, nir_fabs(b, nir_channel(b, normal, 2)));
++      bias = nir_fmul(b, slope, factor);
++
++      /* A clamp of zero doesn't limit it. */
++      nir_def *limited = nir_bcsel(b,
++                                   nir_flt_imm(b, clamp, 0.0f),
++                                   nir_fmax(b, bias, clamp),
++                                   nir_fmin(b, bias, clamp));
++      bias = nir_bcsel(b, nir_feq_imm(b, clamp, 0.0f), bias, limited);
++   }
++   nir_pop_if(b, NULL);
++
++   return nir_if_phi(b, bias, no_bias);
++}
++
++/* The value of an output at one of the ends of the line, or where it's clipped.
++ */
++static nir_def *select_end(nir_builder *b,
++                           nir_def *value0,
++                           nir_def *value1,
++                           nir_def *end,
++                           nir_def *clip,
++                           nir_def *clip_at)
++{
++   nir_def *value = nir_bcsel(b, end, value1, value0);
++   nir_def *other = nir_bcsel(b, end, value0, value1);
++   nir_def *clipped =
++      nir_fadd(b, value, nir_fmul(b, nir_fsub(b, other, value), clip_at));
++
++   return nir_bcsel(b, clip, clipped, value);
++}
++
++static void
++store_output(nir_builder *b, const struct prim_output *output, unsigned c, nir_def *value)
++{
++   nir_store_output(b,
++                    value,
++                    nir_imm_int(b, 0),
++                    .base = 0,
++                    .range = 1,
++                    .write_mask = 1,
++                    .component = c,
++                    .src_type = output->type,
++                    .io_semantics = output->io_semantics);
++}
++
++static void store_line(nir_builder *b,
++                       struct prim_state *state,
++                       unsigned slot,
++                       nir_def *value)
++{
++   const gl_varying_slot location = state->prim->slot + slot;
++
++   nir_store_output(b,
++                    value,
++                    nir_imm_int(b, 0),
++                    .base = 0,
++                    .range = 1,
++                    .write_mask = BITFIELD_MASK(value->num_components),
++                    .component = 0,
++                    .src_type = nir_type_float32,
++                    .io_semantics = (nir_io_semantics){
++                       .location = location,
++                       .num_slots = 1,
++                    });
++}
++
++/* The start and the direction, half of the width and the length for smooth
++ * lines, and the counter, the pattern and the factor of the stipple.
++ */
++static unsigned line_slots(const pco_prim_data *prim)
++{
++   return 1 + prim->smooth + prim->stipple;
++}
++
++static const struct glsl_type *line_slot_type(const pco_prim_data *prim,
++                                              unsigned slot)
++{
++   if (!slot)
++      return glsl_vec4_type();
++
++   return slot == 1 && prim->smooth ? glsl_vec2_type() : glsl_vec_type(3);
++}
++
++/**
++ * \brief Makes the vertex shader assemble the primitives.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in,out] data Shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
++{
++   assert(shader->info.stage == MESA_SHADER_VERTEX);
++
++   const pco_prim_data *prim = &data->common.prim;
++   if (!prim->enabled)
++      return false;
++
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   struct prim_state *state = rzalloc(NULL, struct prim_state);
++   nir_builder b = nir_builder_at(nir_before_impl(impl));
++
++   state->data = data;
++   state->prim = prim;
++   data->common.uses.prim_state = true;
++
++   state->vertex_index = local_var(&b, glsl_uint_type(), "vertex_index");
++
++   nir_cf_list body;
++   nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
++
++   b.cursor = nir_after_impl(impl);
++
++   state->hw_vertex = nir_load_vertex_id(&b);
++   state->hw_instance = nir_load_instance_id(&b);
++   state->flags = load_state(&b, PCO_PRIM_FLAGS, 1);
++   state->index_size = load_state(&b, PCO_PRIM_INDEX_SIZE, 1);
++   load_draw(&b, state);
++
++   nir_def *indexed = nir_ine_imm(&b, state->index_size, 0);
++   nir_def *restart = nir_iand(&b,
++                               indexed,
++                               test_flag(&b, state, PCO_PRIM_FLAG_RESTART));
++
++   /* The vertices of each line or point, and of each primitive. */
++   const unsigned edge_vertices = prim->hw_lines ? 2 : 6;
++   const unsigned vertices = edge_vertices * (prim->triangles ? 3 : 1);
++   const unsigned prim_size = prim->triangles ? 3 : 2;
++
++   nir_def *slot = nir_udiv_imm(&b, state->raw_vertex, vertices);
++   nir_def *corner = nir_umod_imm(&b, state->raw_vertex, vertices);
++   nir_def *edge = nir_udiv_imm(&b, corner, edge_vertices);
++   corner = nir_umod_imm(&b, corner, edge_vertices);
++
++   nir_def *is_list = nir_inot(
++      &b,
++      nir_test_mask(&b, state->flags, PCO_PRIM_FLAG_STRIP | PCO_PRIM_FLAG_FAN));
++   nir_def *is_fan = test_flag(&b, state, PCO_PRIM_FLAG_FAN);
++   nir_def *is_packed = nir_iand(&b, is_list, nir_inot(&b, restart));
++
++   /* Position in the draw of the last vertex of the primitive. */
++   nir_def *last =
++      nir_bcsel(&b,
++                is_packed,
++                nir_iadd_imm(&b, nir_imul_imm(&b, slot, prim_size), prim_size - 1),
++                slot);
++   nir_def *valid = nir_ult(&b, last, state->count);
++
++   nir_def *draw_start = nir_imm_int(&b, 0);
++   nir_push_if(&b, nir_iand(&b, valid, restart));
++   nir_def *restart_start = find_restart(&b, state, last);
++   nir_pop_if(&b, NULL);
++   nir_def *start = nir_if_phi(&b, restart_start, draw_start);
++
++   nir_def *position = nir_isub(&b, last, start);
++   valid = nir_iand(&b, valid, nir_ige_imm(&b, position, prim_size - 1));
++   valid = nir_iand(
++      &b,
++      valid,
++      nir_ior(&b,
++              nir_inot(&b, is_list),
++              nir_ieq_imm(&b, nir_umod_imm(&b, position, prim_size), prim_size - 1)));
++
++   /* The vertices of the primitive, and the ones that are run. */
++   nir_def *order[3];
++   nir_def *run_first;
++   nir_def *run_count;
++   nir_def *end = nir_uge_imm(&b, corner, 2);
++   end = nir_iand(&b, end, nir_ine_imm(&b, corner, 4));
++   if (prim->hw_lines)
++      end = nir_ine_imm(&b, corner, 0);
++
++   nir_def *corner_end = end;
++   nir_def *flat_last = test_flag(&b, state, PCO_PRIM_FLAG_PROVOKING_LAST);
++   nir_def *provoking;
++   nir_def *end_vertices[2];
++
++   if (prim->triangles) {
++      nir_def *odd = nir_iand(&b,
++                              test_flag(&b, state, PCO_PRIM_FLAG_STRIP),
++                              nir_ine_imm(&b, nir_iand_imm(&b, position, 1), 0));
++
++      order[0] = nir_iadd_imm(&b, last, -2);
++      order[1] = nir_iadd_imm(&b, last, -1);
++      order[2] = last;
++
++      nir_def *order1 = nir_bcsel(&b, odd, order[2], order[1]);
++      nir_def *order2 = nir_bcsel(&b, odd, order[1], order[2]);
++
++      order[0] = nir_bcsel(&b, is_fan, order[1], order[0]);
++      order[1] = nir_bcsel(&b, is_fan, last, order1);
++      order[2] = nir_bcsel(&b, is_fan, start, order2);
++
++      provoking = nir_bcsel(&b, flat_last, last, order[0]);
++      run_first = nir_imm_int(&b, 0);
++      run_count = nir_imm_int(&b, 3);
++
++      nir_def *next[] = { order[1], order[2], order[0] };
++      end_vertices[0] = nir_select_from_ssa_def_array(&b, order, 3, edge);
++      end_vertices[1] = nir_select_from_ssa_def_array(&b, next, 3, edge);
++   } else {
++      nir_def *before = nir_iadd_imm(&b, last, -1);
++
++      provoking = nir_bcsel(&b, flat_last, last, before);
++      end_vertices[0] = before;
++      end_vertices[1] = last;
++
++      /* The stipple goes on in the next line of a strip, so all of the lines
++       * before this one have to be measured.
++       */
++      run_first = before;
++      if (prim->stipple)
++         run_first = nir_bcsel(&b, is_list, before, start);
++
++      run_count = nir_iadd_imm(&b, nir_isub(&b, last, run_first), 1);
++   }
++
++   nir_variable *iter = local_var(&b, glsl_uint_type(), "iter");
++   nir_variable *length = local_var(&b, glsl_float_type(), "length");
++   nir_variable *prev_length = local_var(&b, glsl_float_type(), "prev_length");
++   nir_variable *positions[3];
++   for (unsigned u = 0; u < ARRAY_SIZE(positions); ++u) {
++      positions[u] = local_var(&b, glsl_vec4_type(), "position");
++      nir_store_var(&b, positions[u], nir_imm_zero(&b, 4, 32), 0xf);
++   }
++
++   nir_store_var(&b, iter, nir_imm_int(&b, 0), 1);
++   nir_store_var(&b, length, nir_imm_float(&b, 0.0f), 1);
++   nir_store_var(&b, prev_length, nir_imm_float(&b, 0.0f), 1);
++
++   nir_if *save_provoking;
++   nir_if *save_ends[2];
++
++   nir_push_if(&b, valid);
++   nir_push_loop(&b);
++   {
++      nir_def *i = nir_load_var(&b, iter);
++      nir_break_if(&b, nir_uge(&b, i, run_count));
++
++      nir_def *current =
++         prim->triangles
++            ? nir_select_from_ssa_def_array(&b, order, 3, i)
++            : nir_iadd(&b, run_first, i);
++
++      nir_store_var(&b,
++                    state->vertex_index,
++                    load_vertex_index(&b, state, current),
++                    1);
++
++      /* The code of the application. */
++      b.cursor = nir_cf_reinsert(&body, b.cursor);
++
++      nir_def *pos[4];
++      for (unsigned c = 0; c < ARRAY_SIZE(pos); ++c) {
++         struct prim_output *output = &state->outputs[VARYING_SLOT_POS][c];
++
++         output->value = local_var(&b, glsl_uint_type(), "output");
++         pos[c] = nir_load_var(&b, output->value);
++      }
++
++      nir_def *scaled = scale_position(&b, nir_vec(&b, pos, 4));
++      nir_def *previous = nir_load_var(&b, positions[2]);
++
++      nir_store_var(&b, positions[0], nir_load_var(&b, positions[1]), 0xf);
++      nir_store_var(&b, positions[1], previous, 0xf);
++      nir_store_var(&b, positions[2], scaled, 0xf);
++
++      if (prim->stipple && !prim->triangles) {
++         nir_push_if(&b, nir_ine_imm(&b, i, 0));
++         nir_def *total = nir_load_var(&b, length);
++         nir_store_var(&b, prev_length, total, 1);
++         total = nir_fadd(&b, total, line_length(&b, state, previous, scaled));
++         nir_store_var(&b, length, total, 1);
++         nir_pop_if(&b, NULL);
++      }
++
++      /* Filled below, when the outputs are known. */
++      save_provoking = nir_push_if(&b, nir_ieq(&b, current, provoking));
++      nir_pop_if(&b, NULL);
++
++      for (unsigned e = 0; e < ARRAY_SIZE(save_ends); ++e) {
++         save_ends[e] = nir_push_if(&b, nir_ieq(&b, current, end_vertices[e]));
++         nir_pop_if(&b, NULL);
++      }
++
++      nir_store_var(&b, iter, nir_iadd_imm(&b, i, 1), 1);
++   }
++   nir_pop_loop(&b, NULL);
++   nir_pop_if(&b, NULL);
++
++   nir_shader_intrinsics_pass(shader,
++                              lower_body_intr,
++                              nir_metadata_none,
++                              state);
++
++   nir_foreach_shader_out_variable (var, shader) {
++      for (unsigned c = 0; c < 4; ++c) {
++         struct prim_output *output = &state->outputs[var->data.location][c];
++
++         if (var->data.interpolation == INTERP_MODE_FLAT ||
++             var->data.location == VARYING_SLOT_LAYER) {
++            output->provoking = true;
++         }
++      }
++   }
++
++   for (unsigned l = 0; l < VARYING_SLOT_MAX; ++l) {
++      for (unsigned c = 0; c < 4; ++c) {
++         struct prim_output *output = &state->outputs[l][c];
++
++         if (!output->written)
++            continue;
++
++         for (unsigned e = 0; e < (output->provoking ? 1 : 2); ++e) {
++            nir_if *save = output->provoking ? save_provoking : save_ends[e];
++
++            b.cursor = nir_after_cf_list(&save->then_list);
++            output->ends[e] = local_var(&b, glsl_uint_type(), "saved");
++            nir_store_var(&b,
++                          output->ends[e],
++                          nir_load_var(&b, output->value),
++                          1);
++         }
++      }
++   }
++
++   b.cursor = nir_after_impl(impl);
++
++   nir_def *pos[3];
++   for (unsigned u = 0; u < ARRAY_SIZE(pos); ++u)
++      pos[u] = nir_load_var(&b, positions[u]);
++
++   /* The two ends of the line. */
++   nir_def *end_pos[2][4];
++   for (unsigned e = 0; e < ARRAY_SIZE(end_pos); ++e) {
++      for (unsigned c = 0; c < ARRAY_SIZE(end_pos[e]); ++c) {
++         nir_variable *var = state->outputs[VARYING_SLOT_POS][c].ends[e];
++         end_pos[e][c] = var ? nir_load_var(&b, var) : nir_imm_float(&b, 0.0f);
++      }
++   }
++
++   nir_def *line_start = scale_position(&b, nir_vec(&b, end_pos[0], 4));
++   nir_def *line_end = scale_position(&b, nir_vec(&b, end_pos[1], 4));
++   nir_def *counter = nir_load_var(&b, prev_length);
++   nir_def *bias = nir_imm_float(&b, 0.0f);
++
++   /* Whether the triangles of the line are drawn clockwise, for the state of the
++    * faces.
++    */
++   nir_def *clockwise = test_flag(&b, state, PCO_PRIM_FLAG_CLOCKWISE);
++
++   if (prim->triangles) {
++      nir_def *area = triangle_area(&b, pos);
++      nir_def *culled = nir_bcsel(&b,
++                                  nir_flt_imm(&b, area, 0.0f),
++                                  test_flag(&b, state, PCO_PRIM_FLAG_CULL_CCW),
++                                  test_flag(&b, state, PCO_PRIM_FLAG_CULL_CW));
++
++      valid = nir_iand(&b, valid, nir_inot(&b, culled));
++      valid = nir_iand(&b, valid, nir_fneu_imm(&b, area, 0.0f));
++      clockwise = nir_fgt_imm(&b, area, 0.0f);
++
++      if (prim->stipple) {
++         nir_def *edge0 = line_length(&b, state, pos[0], pos[1]);
++         nir_def *counters[] = {
++            nir_imm_float(&b, 0.0f),
++            edge0,
++            nir_fadd(&b, edge0, line_length(&b, state, pos[1], pos[2])),
++         };
++         counter = nir_select_from_ssa_def_array(&b, counters, 3, edge);
++      }
++
++      bias = slope_bias(&b, pos);
++   }
++
++   if (prim->points)
++      line_end = line_start;
++
++   nir_def *start_front = in_front(&b, line_start);
++   nir_def *end_front = in_front(&b, line_end);
++   valid = nir_iand(&b, valid, nir_ior(&b, start_front, end_front));
++
++   nir_def *line_width = load_state(&b, PCO_PRIM_LINE_WIDTH, 1);
++   nir_def *half_width = nir_fmul_imm(&b, line_width, 0.5f);
++   nir_def *direction;
++   nir_def *extend = nir_imm_float(&b, 0.0f);
++
++   if (prim->points) {
++      /* A square. The points outside of the view volume aren't drawn. */
++      for (unsigned c = 0; c < 2; ++c) {
++         valid = nir_iand(
++            &b,
++            valid,
++            nir_fge(&b, end_pos[0][3], nir_fabs(&b, end_pos[0][c])));
++      }
++
++      half_width = extend = nir_imm_float(&b, 0.5f);
++      direction = nir_imm_vec2(&b, 1.0f, 0.0f);
++   } else {
++      /* This is the direction of the visible part of the line, also if one of
++       * the ends is behind the viewer.
++       */
++      nir_def *delta = nir_fsub(&b,
++                                nir_fmul(&b,
++                                         nir_channels(&b, line_end, 0x3),
++                                         nir_channel(&b, line_start, 3)),
++                                nir_fmul(&b,
++                                         nir_channels(&b, line_start, 0x3),
++                                         nir_channel(&b, line_end, 3)));
++
++      /* Avoid the underflow of the square. */
++      nir_def *largest = nir_fmax(&b,
++                                  nir_fabs(&b, nir_channel(&b, delta, 0)),
++                                  nir_fabs(&b, nir_channel(&b, delta, 1)));
++      nir_def *not_empty = nir_fgt_imm(&b, largest, 0.0f);
++      if (!prim->hw_lines)
++         valid = nir_iand(&b, valid, not_empty);
++
++      delta = nir_fmul(&b, delta, nir_frcp(&b, largest));
++      direction = nir_fmul(&b, delta, nir_frsq(&b, nir_fdot2(&b, delta, delta)));
++      direction =
++         nir_bcsel(&b, not_empty, direction, nir_imm_vec2(&b, 1.0f, 0.0f));
++   }
++
++   nir_def *dir_x = nir_channel(&b, direction, 0);
++   nir_def *dir_y = nir_channel(&b, direction, 1);
++
++   /* The corners of a line that goes behind the viewer aren't a rectangle, so
++    * remove that part of it. This is much closer than the near plane. The
++    * hardware does the same for its lines.
++    */
++   nir_def *clip = nir_imm_false(&b);
++   nir_def *clip_at = nir_imm_float(&b, 0.0f);
++
++   if (prim->points) {
++      end = nir_imm_false(&b);
++   } else if (!prim->hw_lines) {
++      nir_def *w = nir_bcsel(&b, end, end_pos[1][3], end_pos[0][3]);
++      nir_def *other_w = nir_bcsel(&b, end, end_pos[0][3], end_pos[1][3]);
++      nir_def *min_w = nir_fmul_imm(&b, other_w, 1.0f / 65536.0f);
++
++      clip = nir_flt(&b, w, min_w);
++      clip_at = nir_fdiv(&b, nir_fsub(&b, min_w, w), nir_fsub(&b, other_w, w));
++   }
++
++   nir_def *out_pos[4];
++   for (unsigned c = 0; c < ARRAY_SIZE(out_pos); ++c)
++      out_pos[c] = select_end(&b, end_pos[0][c], end_pos[1][c], end, clip, clip_at);
++
++   if (!prim->hw_lines) {
++      nir_def *side;
++
++      if (prim->rect || prim->smooth || prim->points) {
++         side = nir_vec2(&b, nir_fneg(&b, dir_y), dir_x);
++      } else {
++         /* The same as the lines of the hardware: parallelograms where two of
++          * the sides are vertical or horizontal.
++          */
++         nir_def *x_major = nir_fge(&b, nir_fabs(&b, dir_x), nir_fabs(&b, dir_y));
++         nir_def *zero = nir_imm_float(&b, 0.0f);
++
++         side = nir_vec2(
++            &b,
++            nir_bcsel(&b, x_major, zero, nir_fneg(&b, nir_fsign(&b, dir_y))),
++            nir_bcsel(&b, x_major, nir_fsign(&b, dir_x), zero));
++      }
++
++      if (prim->smooth) {
++         /* Place for the fragments that are partially covered. */
++         half_width = nir_fadd_imm(&b, half_width, 1.0f);
++         extend = nir_imm_float(&b, 1.0f);
++      }
++
++      /* 0+ 0- 1+, 1+ 0- 1- */
++      nir_def *minus = nir_ior(&b,
++                               nir_ieq_imm(&b, corner, 1),
++                               nir_uge_imm(&b, corner, 4));
++      minus = nir_ixor(&b, minus, nir_inot(&b, clockwise));
++
++      nir_def *across = nir_bcsel(&b, minus, nir_fneg(&b, half_width), half_width);
++      nir_def *along = nir_bcsel(&b, corner_end, extend, nir_fneg(&b, extend));
++      nir_def *offset = nir_fadd(&b,
++                                 nir_fmul(&b, side, across),
++                                 nir_fmul(&b, direction, along));
++      offset =
++         nir_fdiv(&b, offset, load_state(&b, PCO_PRIM_VIEWPORT_SCALE, 2));
++
++      for (unsigned c = 0; c < 2; ++c) {
++         out_pos[c] =
++            nir_fadd(&b,
++                     out_pos[c],
++                     nir_fmul(&b, nir_channel(&b, offset, c), out_pos[3]));
++      }
++
++      out_pos[2] = nir_fadd(&b, out_pos[2], nir_fmul(&b, bias, out_pos[3]));
++   }
++
++   if (prim->slot) {
++      nir_def *p0 = project(&b, line_start);
++      nir_def *p1 = project(&b, line_end);
++      nir_def *both = nir_iand(&b, start_front, end_front);
++      nir_def *clipped = nir_imm_float(&b, CLIPPED_LENGTH);
++      nir_def *line = nir_fast_length(&b, nir_fsub(&b, p1, p0));
++
++      line = nir_bcsel(&b, both, line, clipped);
++      p0 = nir_bcsel(&b,
++                     start_front,
++                     p0,
++                     nir_fsub(&b, p1, nir_fmul(&b, direction, clipped)));
++
++      if (prim->hw_lines) {
++         nir_def *x_major =
++            nir_fge(&b, nir_fabs(&b, dir_x), nir_fabs(&b, dir_y));
++         nir_def *first = first_pixel(&b,
++                                      prim,
++                                      p0,
++                                      x_major,
++                                      nir_bcsel(&b, x_major, dir_x, dir_y));
++
++         /* Only the major axis is used. */
++         p0 = nir_replicate(&b, nir_fadd_imm(&b, first, 0.5f), 2);
++      }
++
++      store_line(&b,
++                 state,
++                 0,
++                 nir_vec4(&b,
++                          nir_channel(&b, p0, 0),
++                          nir_channel(&b, p0, 1),
++                          dir_x,
++                          dir_y));
++      unsigned slot = 1;
++      if (prim->smooth) {
++         store_line(&b,
++                    state,
++                    slot++,
++                    nir_vec2(&b, line, nir_fmul_imm(&b, line_width, 0.5f)));
++      }
++
++      if (prim->stipple) {
++         nir_def *stipple = load_state(&b, PCO_PRIM_STIPPLE, 1);
++
++         store_line(
++            &b,
++            state,
++            slot++,
++            nir_vec3(&b,
++                     counter,
++                     nir_u2f32(&b, nir_iand_imm(&b, stipple, 0xffff)),
++                     nir_u2f32(&b, nir_ushr_imm(&b, stipple, 16))));
++      }
++   }
++
++   /* What isn't drawn goes outside of the view volume. */
++   static const float outside[] = { 4.0f, 4.0f, 0.0f, 1.0f };
++   for (unsigned c = 0; c < ARRAY_SIZE(out_pos); ++c) {
++      struct prim_output *output = &state->outputs[VARYING_SLOT_POS][c];
++
++      if (!output->written) {
++         output->written = true;
++         output->type = nir_type_float32;
++         output->io_semantics = (nir_io_semantics){
++            .location = VARYING_SLOT_POS,
++            .num_slots = 1,
++         };
++      }
++
++      out_pos[c] =
++         nir_bcsel(&b, valid, out_pos[c], nir_imm_float(&b, outside[c]));
++      store_output(&b, output, c, out_pos[c]);
++   }
++
++   for (unsigned l = 0; l < VARYING_SLOT_MAX; ++l) {
++      if (l == VARYING_SLOT_POS ||
++          (prim->slot && l >= prim->slot && l < prim->slot + line_slots(prim)))
++         continue;
++
++      for (unsigned c = 0; c < 4; ++c) {
++         const struct prim_output *output = &state->outputs[l][c];
++
++         if (!output->written)
++            continue;
++
++         nir_def *value = nir_load_var(&b, output->ends[0]);
++         if (!output->provoking) {
++            value = select_end(&b,
++                               value,
++                               nir_load_var(&b, output->ends[1]),
++                               end,
++                               clip,
++                               clip_at);
++         }
++
++         store_output(&b, output, c, value);
++      }
++   }
++
++   ralloc_free(state);
++
++   nir_foreach_shader_in_variable_safe(var, shader)
++   {
++      exec_node_remove(&var->node);
++   }
++
++   nir_progress(true, impl, nir_metadata_none);
++
++   NIR_PASS(_, shader, nir_lower_vars_to_ssa);
++   NIR_PASS(_, shader, nir_lower_alu_to_scalar, NULL, NULL);
++   NIR_PASS(_, shader, nir_opt_copy_prop);
++   NIR_PASS(_, shader, nir_opt_dce);
++   NIR_PASS(_, shader, nir_opt_constant_folding);
++   NIR_PASS(_, shader, nir_opt_idiv_const, 32);
++   NIR_PASS(_,
++            shader,
++            nir_lower_idiv,
++            &(nir_lower_idiv_options){
++               .allow_fp16 = false,
++            });
++   NIR_PASS(_, shader, nir_opt_cse);
++   NIR_PASS(_, shader, nir_opt_dce);
++
++   nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
++
++   return true;
++}
++
++static nir_variable *create_line_var(nir_shader *shader,
++                                     nir_variable_mode mode,
++                                     gl_varying_slot location,
++                                     const struct glsl_type *type)
++{
++   nir_variable *var = nir_variable_create(shader, mode, type, "line");
++
++   var->data.location = location;
++   var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
++   var->data.always_active_io = true;
++
++   return var;
++}
++
++/**
++ * \brief Passes the line to the fragment shader, if it has to select or change
++ * the fragments.
++ *
++ * \param[in,out] producer NIR producer shader.
++ * \param[in,out] consumer NIR consumer shader.
++ * \param[in,out] producer_data Producer shader data.
++ * \param[in,out] consumer_data Consumer shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_link_prim(nir_shader *producer,
++                       nir_shader *consumer,
++                       pco_data *producer_data,
++                       pco_data *consumer_data)
++{
++   pco_prim_data *prim = &producer_data->common.prim;
++
++   if (producer->info.stage != MESA_SHADER_VERTEX ||
++       consumer->info.stage != MESA_SHADER_FRAGMENT || !prim->enabled ||
++       (!prim->stipple && !prim->smooth)) {
++      return false;
++   }
++
++   gl_varying_slot slot = VARYING_SLOT_VAR0;
++   nir_foreach_shader_out_variable (var, producer) {
++      unsigned slots = glsl_count_vec4_slots(var->type, false, false);
++      slot = MAX2(slot, var->data.location + slots);
++   }
++   nir_foreach_shader_in_variable (var, consumer) {
++      unsigned slots = glsl_count_vec4_slots(var->type, false, false);
++      slot = MAX2(slot, var->data.location + slots);
++   }
++   assert(slot + line_slots(prim) <= VARYING_SLOT_MAX);
++
++   prim->slot = slot;
++   consumer_data->common.prim = *prim;
++
++   nir_builder b = nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(producer)));
++
++   /* All of the components are always used by the fragment shader. */
++   for (unsigned u = 0; u < line_slots(prim); ++u) {
++      const struct glsl_type *type = line_slot_type(prim, u);
++      nir_variable *var =
++         create_line_var(producer, nir_var_shader_out, slot + u, type);
++
++      /* The value is written by pco_nir_lower_vs_prim(). */
++      nir_store_var(&b,
++                    var,
++                    nir_imm_zero(&b, glsl_get_components(type), 32),
++                    BITFIELD_MASK(glsl_get_components(type)));
++
++      create_line_var(consumer, nir_var_shader_in, slot + u, type);
++   }
++
++   nir_progress(true, b.impl, nir_metadata_control_flow);
++
++   return true;
++}
++
++static nir_def *load_line(nir_builder *b,
++                          const pco_prim_data *prim,
++                          unsigned slot,
++                          unsigned component)
++{
++   return pco_nir_load_npc_input(b,
++                                 prim->slot + slot,
++                                 component,
++                                 line_slot_type(prim, slot));
++}
++
++/**
++ * \brief Returns how much of the fragment is covered by the line that the
++ * vertex shader assembled.
++ *
++ * \param[in,out] b NIR builder.
++ * \param[in] prim How the primitives are assembled.
++ * \return The coverage, zero if the fragment doesn't exist.
++ */
++nir_def *pco_nir_line_coverage(nir_builder *b, const pco_prim_data *prim)
++{
++   nir_def *x =
++      pco_nir_load_npc_input(b, VARYING_SLOT_POS, 0, glsl_vec4_type());
++   nir_def *y =
++      pco_nir_load_npc_input(b, VARYING_SLOT_POS, 1, glsl_vec4_type());
++   nir_def *dir_x = load_line(b, prim, 0, 2);
++   nir_def *dir_y = load_line(b, prim, 0, 3);
++   nir_def *coverage = nir_imm_float(b, 1.0f);
++
++   x = nir_fsub(b, x, load_line(b, prim, 0, 0));
++   y = nir_fsub(b, y, load_line(b, prim, 0, 1));
++
++   nir_def *along = nir_fadd(b, nir_fmul(b, x, dir_x), nir_fmul(b, y, dir_y));
++
++   if (prim->smooth) {
++      nir_def *across =
++         nir_fsub(b, nir_fmul(b, y, dir_x), nir_fmul(b, x, dir_y));
++      nir_def *from_end = nir_fsub(b, load_line(b, prim, 1, 0), along);
++
++      coverage = nir_fsub(b, load_line(b, prim, 1, 1), nir_fabs(b, across));
++      coverage = nir_fsat(b, nir_fadd_imm(b, coverage, 0.5f));
++
++      nir_def *ends = nir_fmin(b, along, from_end);
++      coverage =
++         nir_fmul(b, coverage, nir_fsat(b, nir_fadd_imm(b, ends, 0.5f)));
++   }
++
++   if (prim->stipple) {
++      const unsigned stipple_slot = prim->smooth ? 2 : 1;
++      nir_def *distance = nir_fmax_imm(b, along, 0.0f);
++
++      /* These lines have a fragment for each step in the major axis. */
++      if (prim->hw_lines) {
++         distance = nir_fadd_imm(b,
++                                 nir_bcsel(b,
++                                           nir_fge(b,
++                                                   nir_fabs(b, dir_x),
++                                                   nir_fabs(b, dir_y)),
++                                           nir_fabs(b, x),
++                                           nir_fabs(b, y)),
++                                 0.5f);
++      }
++
++      nir_def *counter =
++         nir_f2u32(b, nir_fadd(b, distance, load_line(b, prim, stipple_slot, 0)));
++      nir_def *pattern =
++         nir_f2u32(b, nir_fadd_imm(b, load_line(b, prim, stipple_slot, 1), 0.5f));
++      nir_def *factor = nir_f2u32(b, nir_fadd_imm(b, load_line(b, prim, stipple_slot, 2), 0.5f));
++
++      nir_def *bit = nir_udiv(b, counter, nir_umax_imm(b, factor, 1));
++      bit = nir_iand_imm(b, bit, 15);
++
++      nir_def *visible =
++         nir_ine_imm(b, nir_iand_imm(b, nir_ushr(b, pattern, bit), 1), 0);
++      coverage = nir_bcsel(b, visible, coverage, nir_imm_float(b, 0.0f));
++   }
++
++   return coverage;
++}
++
++static bool
++multiply_alpha(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   nir_def *coverage = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_store_output)
++      return false;
++
++   const nir_io_semantics io_semantics = nir_intrinsic_io_semantics(intr);
++   const unsigned component = nir_intrinsic_component(intr);
++   nir_def *value = intr->src[0].ssa;
++
++   if ((io_semantics.location != FRAG_RESULT_DATA0 &&
++        io_semantics.location != FRAG_RESULT_COLOR) ||
++       io_semantics.dual_source_blend_index ||
++       component + value->num_components != 4 ||
++       nir_alu_type_get_base_type(nir_intrinsic_src_type(intr)) !=
++          nir_type_float) {
++      return false;
++   }
++
++   const unsigned alpha = 3 - component;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   value =
++      nir_vector_insert_imm(b,
++                            value,
++                            nir_fmul(b, nir_channel(b, value, alpha), coverage),
++                            alpha);
++   nir_src_rewrite(&intr->src[0], value);
++
++   return true;
++}
++
++/**
++ * \brief Removes the fragments that the line doesn't have, and multiplies the
++ * alpha of the ones that are partially covered.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in,out] data Shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_fs_prim(nir_shader *shader, pco_data *data)
++{
++   assert(shader->info.stage == MESA_SHADER_FRAGMENT);
++
++   const pco_prim_data *prim = &data->common.prim;
++   if (!prim->slot)
++      return false;
++
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   nir_builder b = nir_builder_at(nir_before_impl(impl));
++
++   nir_def *coverage = pco_nir_line_coverage(&b, prim);
++   nir_demote_if(&b, nir_feq_imm(&b, coverage, 0.0f));
++   shader->info.fs.uses_discard = true;
++
++   nir_progress(true, impl, nir_metadata_control_flow);
++
++   if (prim->smooth) {
++      nir_shader_intrinsics_pass(shader,
++                                 multiply_alpha,
++                                 nir_metadata_control_flow,
++                                 coverage);
++   }
++
++   NIR_PASS(_,
++            shader,
++            nir_lower_idiv,
++            &(nir_lower_idiv_options){
++               .allow_fp16 = false,
++            });
++
++   return true;
++}
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index 020c418dd09..3e012508381 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -36,6 +36,7 @@ struct pfo_state {
+    nir_def *depth_feedback_src;
+ 
+    pco_fs_data *fs; /** Fragment-specific data. */
++   const pco_prim_data *prim; /** How the primitives are assembled. */
+ };
+ 
+ /** Per-vertex input pass state. */
+@@ -210,11 +211,11 @@ static nir_def *pack_to_format(nir_builder *b,
+    return nir_vec(b, packed_comps, format_dwords);
+ }
+ 
+-static nir_def *unpack_from_format(nir_builder *b,
+-                                   nir_def *packed_comps[static 4],
+-                                   nir_alu_type dest_type,
+-                                   enum pipe_format format,
+-                                   unsigned components_needed)
++nir_def *pco_nir_unpack_format(nir_builder *b,
++                               nir_def *packed_comps[static 4],
++                               nir_alu_type dest_type,
++                               enum pipe_format format,
++                               unsigned components_needed)
+ {
+    const struct util_format_description *desc = util_format_description(format);
+ 
+@@ -421,11 +422,11 @@ static bool lower_pfo_load(nir_builder *b,
+       }
+ 
+       nir_alu_type dest_type = nir_intrinsic_dest_type(intr);
+-      repl = unpack_from_format(b,
+-                                packed_comps,
+-                                dest_type,
+-                                format,
+-                                intr->def.num_components);
++      repl = pco_nir_unpack_format(b,
++                                   packed_comps,
++                                   dest_type,
++                                   format,
++                                   intr->def.num_components);
+    }
+ 
+    nir_def_rewrite_uses(&intr->def, repl);
+@@ -516,10 +517,10 @@ bool pco_nir_lower_sample_mask_out(nir_shader *shader)
+    return true;
+ }
+ 
+-static nir_def *load_npc_input(nir_builder *b,
+-                               gl_varying_slot location,
+-                               unsigned component,
+-                               const struct glsl_type *type)
++nir_def *pco_nir_load_npc_input(nir_builder *b,
++                                gl_varying_slot location,
++                                unsigned component,
++                                const struct glsl_type *type)
+ {
+    nir_variable *var = nir_get_variable_with_location(b->shader,
+                                                       nir_var_shader_in,
+@@ -551,7 +552,7 @@ static nir_def *load_npc_input(nir_builder *b,
+ static nir_def *load_viewport_index(nir_builder *b, const pco_fs_data *fs)
+ {
+    nir_def *index =
+-      load_npc_input(b, fs->viewport_index_slot, 0, glsl_float_type());
++      pco_nir_load_npc_input(b, fs->viewport_index_slot, 0, glsl_float_type());
+ 
+    index = nir_f2u32(b, nir_fadd_imm(b, index, 0.5));
+    return nir_umin_imm(b, index, PVR_MAX_VIEWPORTS - 1);
+@@ -567,9 +568,12 @@ static nir_def *outside_viewport(nir_builder *b, const pco_fs_data *fs)
+    nir_def *rect = nir_load_viewport_pco(b, 4, offset);
+    nir_def *range = nir_load_viewport_pco(b, 2, nir_iadd_imm(b, offset, 4));
+ 
+-   nir_def *x = load_npc_input(b, VARYING_SLOT_POS, 0, glsl_vec4_type());
+-   nir_def *y = load_npc_input(b, VARYING_SLOT_POS, 1, glsl_vec4_type());
+-   nir_def *z = load_npc_input(b, VARYING_SLOT_POS, 2, glsl_vec4_type());
++   nir_def *x =
++      pco_nir_load_npc_input(b, VARYING_SLOT_POS, 0, glsl_vec4_type());
++   nir_def *y =
++      pco_nir_load_npc_input(b, VARYING_SLOT_POS, 1, glsl_vec4_type());
++   nir_def *z =
++      pco_nir_load_npc_input(b, VARYING_SLOT_POS, 2, glsl_vec4_type());
+ 
+    nir_def *outside = nir_flt(b, x, nir_channel(b, rect, 0));
+    outside = nir_ior(b, outside, nir_flt(b, y, nir_channel(b, rect, 1)));
+@@ -657,6 +661,13 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
+        */
+       if (state->fs->viewport_index_slot)
+          discard_cond = outside_viewport(b, state->fs);
++
++      if (state->prim->slot) {
++         nir_def *outside =
++            nir_feq_imm(b, pco_nir_line_coverage(b, state->prim), 0.0f);
++         discard_cond = discard_cond ? nir_ior(b, discard_cond, outside)
++                                     : outside;
++      }
+    }
+ 
+    if (discard_cond || state->depth_feedback_src) {
+@@ -953,9 +964,10 @@ static bool lower_color_write_enable(nir_builder *b,
+  *
+  * \param[in,out] shader NIR shader.
+  * \param[in,out] fs Fragment shader-specific data.
++ * \param[in] prim How the primitives are assembled.
+  * \return True if the pass made progress.
+  */
+-bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
++bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
+ {
+    assert(shader->info.stage == MESA_SHADER_FRAGMENT);
+ 
+@@ -965,6 +977,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
+ 
+    struct pfo_state state = {
+       .fs = fs,
++      .prim = prim,
+    };
+ 
+    state.loads = UTIL_DYNARRAY_INIT;
+@@ -1119,7 +1132,7 @@ bool pco_nir_pvi(nir_shader *shader, pco_vs_data *vs)
+       }
+ 
+       state.attribs[u] =
+-         unpack_from_format(&b, packed_comps, base_type, format, 4);
++         pco_nir_unpack_format(&b, packed_comps, base_type, format, 4);
+    }
+ 
+    nir_shader_intrinsics_pass(shader,
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index d5162625eda..8a582b5ca6b 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -2969,6 +2969,18 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+                                          : &tctx->shader->data.fs.viewports);
+       break;
+ 
++   case nir_intrinsic_load_prim_state_pco:
++      assert(tctx->stage == MESA_SHADER_VERTEX);
++
++      instr = trans_load_common_store(tctx,
++                                      intr,
++                                      dest,
++                                      src[0],
++                                      0,
++                                      false,
++                                      &tctx->shader->data.vs.prim_state);
++      break;
++
+    case nir_intrinsic_load_depth_clamp_range_pco: {
+       assert(tctx->stage == MESA_SHADER_FRAGMENT);
+       assert(tctx->shader->data.fs.depth_clamp.count > 0);
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.c b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+index 6ed275faeef..85ffc479578 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.c
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+@@ -17,6 +17,7 @@
+ 
+ enum pvr_draw_indirect_patch_id {
+    PVR_DRAW_INDIRECT_PATCH_ID_NUM_VIEWS,
++   PVR_DRAW_INDIRECT_PATCH_ID_VERTEX_MULTIPLIER,
+ 
+    /* Draw programs reset or increment the current draw ID. If we want to reset
+     * the draw id, (first draw) we set this to 0, otherwise 0xffffffff.
+@@ -138,6 +139,9 @@ static pdsc_program *pdsc_draw_indirect_gen(void *mem_ctx,
+                           features,
+                           has_count ? "draw_indirect_count" : "draw_indirect");
+    ALLOC_CONST32(p, num_views, PVR_DRAW_INDIRECT_PATCH_ID_NUM_VIEWS);
++   ALLOC_CONST32(p,
++                 vertex_multiplier,
++                 PVR_DRAW_INDIRECT_PATCH_ID_VERTEX_MULTIPLIER);
+    ALLOC_CONST32(p,
+                  draw_id_mask,
+                  PVR_DRAW_INDIRECT_PATCH_ID_DRAW_ID_STORE_MASK);
+@@ -246,7 +250,8 @@ static pdsc_program *pdsc_draw_indirect_gen(void *mem_ctx,
+    pdsc_ref vdm_instance_count = pdsc_ref_elem32(vdm, 1);
+    pdsc_ref vdm_index_offset = pdsc_ref_elem32(vdm, 2);
+ 
+-   pdsc_mov32(p, vdm_index_count, vertex_count);
++   pdsc_mad(p, temp64, vertex_count, vertex_multiplier, zero);
++   pdsc_mov32(p, vdm_index_count, pdsc_ref_lo32(temp64));
+ 
+    /* instance count starts at 1, we need to repeat for all the views:
+     * vdm[3] = instance_count * num_views - 1
+@@ -562,6 +567,11 @@ void pdsc_patch_draw_indirect(pdsc_program *p,
+          .value = 1,
+       };
+ 
++      patches[patch++] = (pdsc_patch){
++         .patch_id = PVR_DRAW_INDIRECT_PATCH_ID_VERTEX_MULTIPLIER,
++         .value = args->vertex_multiplier,
++      };
++
+       patches[patch++] = (pdsc_patch){
+          .patch_id = PVR_DRAW_INDIRECT_PATCH_ID_DRAW_ID_STORE_MASK,
+          .value = (args->draw_index == 0) ? 0 : UINT32_MAX,
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.h b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+index 4a3d33e8372..4e7fc67e681 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.h
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+@@ -36,6 +36,8 @@ struct pdsc_draw_indirect_arguments {
+    uint64_t indirect_buffer_addr;
+    uint8_t indirect_buffer_align;
+ 
++   uint32_t vertex_multiplier; /** Only if there isn't an index buffer. */
++
+    uint64_t count_buffer_addr; /** Zero if there isn't a draw count. */
+ 
+    uint64_t vdm_buffer_addr;
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 3f23a75ea44..f8606dce6cc 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -6208,6 +6208,196 @@ pvr_upload_viewport_table(struct pvr_cmd_buffer *const cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++static const pco_prim_data *
++pvr_get_prim(const struct pvr_cmd_buffer *const cmd_buffer)
++{
++   return &cmd_buffer->state.gfx_pipeline->vs_data.common.prim;
++}
++
++/* The topology that the hardware draws. */
++static VkPrimitiveTopology
++pvr_get_hw_topology(const struct pvr_cmd_buffer *const cmd_buffer)
++{
++   const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
++
++   if (!prim->enabled)
++      return cmd_buffer->vk.dynamic_graphics_state.ia.primitive_topology;
++
++   return prim->hw_lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
++                         : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++}
++
++static bool pvr_topology_is_list(VkPrimitiveTopology topology)
++{
++   return topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
++          topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++}
++
++/* Vertices of the hardware for each vertex of the application, see
++ * pco_nir_lower_vs_prim().
++ */
++static uint32_t
++pvr_get_prim_vertex_multiplier(const struct pvr_cmd_buffer *const cmd_buffer)
++{
++   const struct vk_input_assembly_state *const ia =
++      &cmd_buffer->vk.dynamic_graphics_state.ia;
++   const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
++   const uint32_t prim_vertices =
++      (prim->hw_lines ? 2 : 6) * (prim->triangles ? 3 : 1);
++
++   if (!prim->enabled)
++      return 1;
++
++   if (!pvr_topology_is_list(ia->primitive_topology) ||
++       (cmd_buffer->state.draw_state.draw_indexed &&
++        ia->primitive_restart_enable)) {
++      return prim_vertices;
++   }
++
++   return prim_vertices / (prim->triangles ? 3 : 2);
++}
++
++/* What the vertex shader needs to assemble the primitives. */
++static VkResult pvr_upload_prim_state(struct pvr_cmd_buffer *const cmd_buffer,
++                                      pvr_dev_addr_t *const addr_out)
++{
++   const struct vk_dynamic_graphics_state *const dynamic_state =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   const struct vk_rasterization_state *const rs = &dynamic_state->rs;
++   const struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   const struct pvr_cmd_buffer_draw_state *const draw = &state->draw_state;
++   const pco_data *const vs_data = &state->gfx_pipeline->vs_data;
++   const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
++   const struct pvr_viewport_transform transform =
++      vs_data->common.uses.viewports
++         ? pvr_get_shared_viewport_transform(&dynamic_state->vp)
++         : pvr_get_viewport_transform(&dynamic_state->vp.viewports[0]);
++   const bool front_is_ccw = rs->front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE;
++   uint32_t data[PCO_PRIM_ATTRIBS +
++                 MAX_VERTEX_GENERIC_ATTRIBS * PCO_PRIM_ATTRIB_DWORDS] = { 0 };
++   struct pvr_suballoc_bo *bo;
++   uint32_t flags = 0;
++   VkResult result;
++
++   data[PCO_PRIM_DRAW + 0] = draw->count;
++   data[PCO_PRIM_DRAW + 2] = draw->base_vertex;
++   data[PCO_PRIM_DRAW + 3] = draw->base_instance;
++
++   if (draw->draw_indexed) {
++      const uint32_t index_size =
++         vk_index_type_to_bytes(state->index_buffer_binding.type);
++      const struct pvr_buffer *const buffer =
++         state->index_buffer_binding.buffer;
++
++      data[PCO_PRIM_DRAW + 1] = draw->first_index;
++      data[PCO_PRIM_INDEX_SIZE] = index_size;
++
++      if (buffer) {
++         const VkDeviceSize offset = state->index_buffer_binding.offset;
++         const uint64_t addr = buffer->dev_addr.addr + offset;
++
++         data[PCO_PRIM_INDEX_ADDR + 0] = addr;
++         data[PCO_PRIM_INDEX_ADDR + 1] = addr >> 32;
++         data[PCO_PRIM_INDEX_COUNT] =
++            MIN2((buffer->vk.size - offset) / index_size, UINT32_MAX);
++      }
++
++      if (dynamic_state->ia.primitive_restart_enable)
++         flags |= PCO_PRIM_FLAG_RESTART;
++   } else {
++      data[PCO_PRIM_DRAW + 1] = draw->base_vertex;
++   }
++
++   if (draw->draw_indirect) {
++      data[PCO_PRIM_INDIRECT_ADDR + 0] = draw->indirect_addr.addr;
++      data[PCO_PRIM_INDIRECT_ADDR + 1] = draw->indirect_addr.addr >> 32;
++      data[PCO_PRIM_INDIRECT_STRIDE] = draw->indirect_stride;
++      flags |= PCO_PRIM_FLAG_INDIRECT;
++   }
++
++   switch (dynamic_state->ia.primitive_topology) {
++   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
++   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
++      flags |= PCO_PRIM_FLAG_STRIP;
++      break;
++
++   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
++      flags |= PCO_PRIM_FLAG_FAN;
++      break;
++
++   default:
++      break;
++   }
++
++   if (rs->provoking_vertex == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT)
++      flags |= PCO_PRIM_FLAG_PROVOKING_LAST;
++
++   if (prim->triangles) {
++      if (rs->cull_mode & VK_CULL_MODE_FRONT_BIT)
++         flags |= front_is_ccw ? PCO_PRIM_FLAG_CULL_CCW : PCO_PRIM_FLAG_CULL_CW;
++
++      if (rs->cull_mode & VK_CULL_MODE_BACK_BIT)
++         flags |= front_is_ccw ? PCO_PRIM_FLAG_CULL_CW : PCO_PRIM_FLAG_CULL_CCW;
++   } else if (!front_is_ccw) {
++      flags |= PCO_PRIM_FLAG_CLOCKWISE;
++   }
++
++   data[PCO_PRIM_FLAGS] = flags;
++
++   for (uint32_t c = 0; c < 2; c++) {
++      data[PCO_PRIM_VIEWPORT_SCALE + c] = fui(transform.scale[c]);
++      data[PCO_PRIM_VIEWPORT_TRANSLATE + c] = fui(transform.offset[c]);
++   }
++
++   if (rs->depth_bias.enable && transform.scale[2] != 0.0f) {
++      data[PCO_PRIM_DEPTH_SLOPE + 0] =
++         fui(copysignf(1.0f, transform.scale[2]) * rs->depth_bias.slope_factor);
++      data[PCO_PRIM_DEPTH_SLOPE + 1] =
++         fui(rs->depth_bias.clamp / transform.scale[2]);
++   }
++
++   data[PCO_PRIM_LINE_WIDTH] = fui(rs->line.width);
++   data[PCO_PRIM_STIPPLE] = rs->line.stipple.pattern | rs->line.stipple.factor
++                                                          << 16;
++
++   for (uint32_t i = 0; i < vs_data->vs.prim_attrib_count; i++) {
++      const uint32_t location =
++         vs_data->vs.prim_attribs[i] - VERT_ATTRIB_GENERIC0;
++      const struct pvr_vertex_attrib *const attrib =
++         &state->gfx_pipeline->shader_state.vertex.attribs[location];
++      const struct pvr_vertex_binding *const binding =
++         &state->vertex_bindings[attrib->binding];
++      uint32_t *const out =
++         &data[PCO_PRIM_ATTRIBS + i * PCO_PRIM_ATTRIB_DWORDS];
++
++      out[PCO_PRIM_ATTRIB_DIVISOR] = attrib->divisor;
++      out[PCO_PRIM_ATTRIB_STRIDE] =
++         dynamic_state->vi_binding_strides[attrib->binding];
++
++      if (binding->buffer && binding->size > attrib->offset) {
++         const uint64_t addr =
++            binding->buffer->dev_addr.addr + binding->offset + attrib->offset;
++
++         out[PCO_PRIM_ATTRIB_ADDR + 0] = addr;
++         out[PCO_PRIM_ATTRIB_ADDR + 1] = addr >> 32;
++         out[PCO_PRIM_ATTRIB_SIZE] =
++            MIN2(binding->size - attrib->offset, UINT32_MAX);
++      }
++   }
++
++   result = pvr_arch_cmd_buffer_upload_general(
++      cmd_buffer,
++      data,
++      PVR_DW_TO_BYTES(vs_data->vs.prim_state.count),
++      &bo);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *addr_out = bo->dev_addr;
++
++   return VK_SUCCESS;
++}
++
+ static VkResult pvr_setup_descriptor_mappings(
+    struct pvr_cmd_buffer *const cmd_buffer,
+    enum pvr_stage_allocation stage,
+@@ -6387,6 +6577,19 @@ static VkResult pvr_setup_descriptor_mappings(
+       buffer++;
+    }
+ 
++   if (data->common.uses.prim_state) {
++      pvr_dev_addr_t prim_state_addr;
++
++      result = pvr_upload_prim_state(cmd_buffer, &prim_state_addr);
++      if (result != VK_SUCCESS)
++         return result;
++
++      args.buffer[buffer].addr = prim_state_addr.addr;
++      args.buffer[buffer].start = data->vs.prim_state.start;
++      args.buffer[buffer].count = data->vs.prim_state.count;
++      buffer++;
++   }
++
+    if (data->common.point_sampler.count) {
+       uint64_t point_sampler_words[ROGUE_NUM_TEXSTATE_SAMPLER_WORDS];
+       pvr_csb_pack (&point_sampler_words[0], TEXSTATE_SAMPLER_WORD0, sampler) {
+@@ -7478,8 +7681,14 @@ pvr_setup_isp_faces_and_control(struct pvr_cmd_buffer *const cmd_buffer,
+             : NULL;
+    }
+ 
++   const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
+    const enum ROGUE_TA_OBJTYPE obj_type =
+-      pvr_ta_objtype(dynamic_state->ia.primitive_topology);
++      pvr_ta_objtype(pvr_get_hw_topology(cmd_buffer));
++
++   /* The lines that are drawn as triangles are always front facing. */
++   const bool is_line = prim->enabled && !prim->triangles;
++   const VkCullModeFlags cull_mode = is_line ? VK_CULL_MODE_NONE
++                                             : dynamic_state->rs.cull_mode;
+ 
+    VkImageAspectFlags ds_aspects =
+       (!rasterizer_discard && attachment)
+@@ -7618,9 +7827,9 @@ pvr_setup_isp_faces_and_control(struct pvr_cmd_buffer *const cmd_buffer,
+    }
+ 
+    if (front_a != back_a || front_b != back_b) {
+-      if (dynamic_state->rs.cull_mode & VK_CULL_MODE_BACK_BIT) {
++      if (cull_mode & VK_CULL_MODE_BACK_BIT) {
+          /* Single face, using front state. */
+-      } else if (dynamic_state->rs.cull_mode & VK_CULL_MODE_FRONT_BIT) {
++      } else if (cull_mode & VK_CULL_MODE_FRONT_BIT) {
+          /* Single face, using back state. */
+ 
+          front_a = back_a;
+@@ -7664,7 +7873,7 @@ pvr_setup_isp_faces_and_control(struct pvr_cmd_buffer *const cmd_buffer,
+ 
+       ispctl.dbenable = !rasterizer_discard &&
+                         dynamic_state->rs.depth_bias.enable &&
+-                        obj_type == ROGUE_TA_OBJTYPE_TRIANGLE;
++                        obj_type == ROGUE_TA_OBJTYPE_TRIANGLE && !is_line;
+       if (!rasterizer_discard && cmd_buffer->state.vis_test_enabled) {
+          ispctl.vistest = true;
+          ispctl.visreg = cmd_buffer->state.vis_reg;
+@@ -7795,7 +8004,8 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+       &cmd_buffer->device->pdevice->dev_info;
+ 
+    if (ispctl->dbenable &&
+-       (BITSET_TEST(dynamic_state->dirty,
++       (cmd_buffer->state.dirty.gfx_pipeline_binding ||
++        BITSET_TEST(dynamic_state->dirty,
+                     MESA_VK_DYNAMIC_RS_DEPTH_BIAS_FACTORS) ||
+         cmd_buffer->depth_bias_array.size == 0)) {
+       struct pvr_depth_bias_state depth_bias = {
+@@ -7803,7 +8013,10 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+             dev_info,
+             cmd_buffer->state.depth_format,
+             dynamic_state->rs.depth_bias.constant_factor),
+-         .slope_factor = dynamic_state->rs.depth_bias.slope_factor,
++         /* The slope is the one of the polygon, not of its lines. */
++         .slope_factor = pvr_get_prim(cmd_buffer)->enabled
++                            ? 0.0f
++                            : dynamic_state->rs.depth_bias.slope_factor,
+          .clamp = dynamic_state->rs.depth_bias.clamp,
+       };
+ 
+@@ -8083,7 +8296,7 @@ setup_pds_coeff_program(struct pvr_cmd_buffer *const cmd_buffer,
+       &cmd_buffer->vk.dynamic_graphics_state;
+    const VkProvokingVertexModeEXT provoking_vertex =
+       dynamic_state->rs.provoking_vertex;
+-   const VkPrimitiveTopology topology = dynamic_state->ia.primitive_topology;
++   const VkPrimitiveTopology topology = pvr_get_hw_topology(cmd_buffer);
+    VkResult result;
+ 
+    memset(pds_coeff_program, 0, sizeof(*pds_coeff_program));
+@@ -8308,7 +8521,7 @@ static void pvr_setup_ppp_control(struct pvr_cmd_buffer *const cmd_buffer)
+       &cmd_buffer->vk.dynamic_graphics_state;
+    const VkProvokingVertexModeEXT provoking_vertex =
+       dynamic_state->rs.provoking_vertex;
+-   const VkPrimitiveTopology topology = dynamic_state->ia.primitive_topology;
++   const VkPrimitiveTopology topology = pvr_get_hw_topology(cmd_buffer);
+    struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
+    struct ROGUE_TA_STATE_HEADER *const header = &state->emit_header;
+    struct pvr_ppp_state *const ppp_state = &state->ppp_state;
+@@ -8350,7 +8563,9 @@ static void pvr_setup_ppp_control(struct pvr_cmd_buffer *const cmd_buffer)
+        * 1|0 CULLMODE_CULL_CW,
+        * 1|1 CULLMODE_CULL_CCW,
+        */
+-      switch (dynamic_state->rs.cull_mode) {
++      /* The vertex shader culls the primitives that it assembles. */
++      switch (pvr_get_prim(cmd_buffer)->enabled ? VK_CULL_MODE_NONE
++                                                : dynamic_state->rs.cull_mode) {
+       case VK_CULL_MODE_BACK_BIT:
+       case VK_CULL_MODE_FRONT_BIT:
+          if ((dynamic_state->rs.front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE) ^
+@@ -8907,7 +9122,8 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
+-      if (dynamic_state->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK) {
++      if (dynamic_state->rs.cull_mode == VK_CULL_MODE_FRONT_AND_BACK &&
++          !pvr_get_prim(cmd_buffer)->enabled) {
+          /* Shift the viewport out of the guard-band culling everything. */
+          const uint32_t negative_vp_val = fui(-2.0f);
+ 
+@@ -9022,7 +9238,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+       &cmd_buffer->vk.dynamic_graphics_state;
+    const VkProvokingVertexModeEXT provoking_vertex =
+       dynamic_state->rs.provoking_vertex;
+-   const VkPrimitiveTopology topology = dynamic_state->ia.primitive_topology;
++   const VkPrimitiveTopology topology = pvr_get_hw_topology(cmd_buffer);
+    const struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
+    const pco_data *const vs_data = &state->gfx_pipeline->vs_data;
+    struct pvr_csb *const csb = &sub_cmd->control_stream;
+@@ -9044,6 +9260,7 @@ static void pvr_emit_dirty_vdm_state(struct pvr_cmd_buffer *const cmd_buffer,
+       state0.cam_size = cam_size;
+ 
+       if (state->draw_state.draw_indexed &&
++          !pvr_get_prim(cmd_buffer)->enabled &&
+           dynamic_state->ia.primitive_restart_enable) {
+          state0.cut_index_enable = true;
+          state0.cut_index_present = true;
+@@ -9280,6 +9497,9 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+    state->dirty.vertex_descriptors = state->dirty.gfx_pipeline_binding;
+    state->dirty.fragment_descriptors = state->dirty.vertex_descriptors;
+ 
++   /* This has the parameters of the draw. */
++   state->dirty.vertex_descriptors |= vs_data->common.uses.prim_state;
++
+    if (state->push_consts[PVR_STAGE_ALLOCATION_VERTEX_GEOMETRY].dirty) {
+       result = pvr_cmd_upload_push_consts(cmd_buffer,
+                                           PVR_STAGE_ALLOCATION_VERTEX_GEOMETRY);
+@@ -9434,6 +9654,8 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+                                    uint32_t stride,
+                                    pvr_dev_addr_t count_addr)
+ {
++   const bool draw_indexed = cmd_buffer->state.draw_state.draw_indexed &&
++                             !pvr_get_prim(cmd_buffer)->enabled;
+    uint32_t word0;
+ 
+    /* Draw indirect always has index offset and instance count. */
+@@ -9444,7 +9666,6 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+ 
+    /* Generate and upload the PDS programs (code + data). */
+    for (uint32_t i = 0U; i < count; i++) {
+-      struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+       struct pvr_suballoc_bo *dummy_bo;
+       uint32_t *dummy_stream;
+       VkResult result;
+@@ -9464,7 +9685,7 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+       pdsc_program *p;
+       uint32_t code_offset;
+ 
+-      if (count_addr.addr && state->draw_state.draw_indexed) {
++      if (count_addr.addr && draw_indexed) {
+          p = cmd_buffer->device->pdsc_precomp_programs
+                 .draw_indexed_indirect_count[align];
+          code_offset = cmd_buffer->device->pdsc_precomp_programs
+@@ -9476,7 +9697,7 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+          code_offset = cmd_buffer->device->pdsc_precomp_programs
+                           .draw_indirect_count_code[align]
+                           .code_offset;
+-      } else if (state->draw_state.draw_indexed) {
++      } else if (draw_indexed) {
+          p = cmd_buffer->device->pdsc_precomp_programs
+                 .draw_indexed_indirect[align];
+          code_offset = cmd_buffer->device->pdsc_precomp_programs
+@@ -9494,9 +9715,9 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+ 
+       struct pdsc_draw_indirect_arguments args = {
+          .draw_index = i,
+-         .index_buffer_addr =
+-            state->draw_state.draw_indexed ? idx_buffer_addr.addr : 0,
++         .index_buffer_addr = draw_indexed ? idx_buffer_addr.addr : 0,
+          .index_buffer_stride = idx_stride,
++         .vertex_multiplier = pvr_get_prim_vertex_multiplier(cmd_buffer),
+          .indirect_buffer_addr = addr,
+          .indirect_buffer_align = align,
+          .count_buffer_addr = count_addr.addr,
+@@ -9561,7 +9782,7 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+        * based on the indirect args) and increment by the in-use size of each
+        * dummy block.
+        */
+-      if (!state->draw_state.draw_indexed) {
++      if (!draw_indexed) {
+          dummy_stream[0] = word0;
+          dummy_stream += 4;
+       } else {
+@@ -9621,7 +9842,6 @@ static VkResult pvr_null_index_buffer_create(struct pvr_cmd_buffer *cmd_buffer,
+ 
+ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+                                     struct pvr_sub_cmd_gfx *const sub_cmd,
+-                                    VkPrimitiveTopology topology,
+                                     uint32_t index_offset,
+                                     uint32_t first_index,
+                                     uint32_t index_count,
+@@ -9641,7 +9861,13 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+    struct pvr_csb *const csb = &sub_cmd->control_stream;
+    unsigned int index_stride = 0;
+ 
+-   list_hdr.primitive_topology = pvr_get_hw_primitive_topology(topology);
++   list_hdr.primitive_topology =
++      pvr_get_hw_primitive_topology(pvr_get_hw_topology(cmd_buffer));
++
++   if (pvr_get_prim(cmd_buffer)->enabled) {
++      index_count *= pvr_get_prim_vertex_multiplier(cmd_buffer);
++      index_offset = 0;
++   }
+ 
+    /* firstInstance is not handled here in the VDM state, it's implemented as
+     * an addition in the PDS vertex fetch using
+@@ -9656,7 +9882,7 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+    if (index_offset)
+       list_hdr.index_offset_present = true;
+ 
+-   if (state->draw_state.draw_indexed) {
++   if (state->draw_state.draw_indexed && !pvr_get_prim(cmd_buffer)->enabled) {
+       list_hdr.index_size =
+          pvr_vdmctrl_index_size_from_type(state->index_buffer_binding.type);
+       index_stride = vk_index_type_to_bytes(state->index_buffer_binding.type);
+@@ -9746,11 +9972,10 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+    const struct pvr_cmd_buffer_draw_state draw_state = {
+       .base_vertex = firstVertex,
+       .base_instance = firstInstance,
++      .count = vertexCount,
+    };
+ 
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+-   struct vk_dynamic_graphics_state *const dynamic_state =
+-      &cmd_buffer->vk.dynamic_graphics_state;
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    VkResult result;
+ 
+@@ -9767,7 +9992,6 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+    /* Write the VDM control stream for the primitive. */
+    pvr_emit_vdm_index_list(cmd_buffer,
+                            &state->current_sub_cmd->gfx,
+-                           dynamic_state->ia.primitive_topology,
+                            firstVertex,
+                            0U,
+                            vertexCount,
+@@ -9793,11 +10017,11 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+       .base_vertex = vertexOffset,
+       .base_instance = firstInstance,
+       .draw_indexed = true,
++      .count = indexCount,
++      .first_index = firstIndex,
+    };
+ 
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+-   struct vk_dynamic_graphics_state *const dynamic_state =
+-      &cmd_buffer->vk.dynamic_graphics_state;
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    VkResult result;
+ 
+@@ -9814,7 +10038,6 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+    /* Write the VDM control stream for the primitive. */
+    pvr_emit_vdm_index_list(cmd_buffer,
+                            &state->current_sub_cmd->gfx,
+-                           dynamic_state->ia.primitive_topology,
+                            vertexOffset,
+                            firstIndex,
+                            indexCount,
+@@ -9840,10 +10063,10 @@ static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
+    const struct pvr_cmd_buffer_draw_state draw_state = {
+       .draw_indirect = true,
+       .draw_indexed = indexed,
++      .indirect_addr = PVR_DEV_ADDR_OFFSET(buffer->dev_addr, offset),
++      .indirect_stride = stride,
+    };
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+-   struct vk_dynamic_graphics_state *const dynamic_state =
+-      &cmd_buffer->vk.dynamic_graphics_state;
+ 
+    pvr_update_draw_state(state, &draw_state);
+ 
+@@ -9853,7 +10076,6 @@ static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
+    /* Write the VDM control stream for the primitive. */
+    pvr_emit_vdm_index_list(cmd_buffer,
+                            &state->current_sub_cmd->gfx,
+-                           dynamic_state->ia.primitive_topology,
+                            0U,
+                            0U,
+                            0U,
+@@ -10133,14 +10355,8 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+                                                uint32_t counterOffset,
+                                                uint32_t vertexStride)
+ {
+-   const struct pvr_cmd_buffer_draw_state draw_state = {
+-      .draw_indirect = true,
+-   };
+-
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+-   struct vk_dynamic_graphics_state *const dynamic_state =
+-      &cmd_buffer->vk.dynamic_graphics_state;
+    const struct pvr_graphics_pipeline *pipeline =
+       cmd_buffer->state.gfx_pipeline;
+    const struct pvr_xfb_shader_state *xfb_shader_state =
+@@ -10148,6 +10364,10 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+    struct pvr_buffer arg_buffer = {
+       .dev_addr = xfb_shader_state->indirect_byte_count->dev_addr
+    };
++   const struct pvr_cmd_buffer_draw_state draw_state = {
++      .draw_indirect = true,
++      .indirect_addr = arg_buffer.dev_addr,
++   };
+    VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+@@ -10177,7 +10397,6 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+    /* Write the VDM control stream for the primitive. */
+    pvr_emit_vdm_index_list(cmd_buffer,
+                            &state->current_sub_cmd->gfx,
+-                           dynamic_state->ia.primitive_topology,
+                            0U,
+                            0U,
+                            0U,
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 2e30a0b974b..f60a96262a8 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2210,6 +2210,16 @@ static void pvr_setup_descriptors(pco_data *data,
+       data->common.shareds += viewports.count;
+    }
+ 
++   if (data->common.uses.prim_state) {
++      data->vs.prim_state = (pco_range){
++         .start = data->common.shareds,
++         .count = PCO_PRIM_ATTRIBS +
++                  data->vs.prim_attrib_count * PCO_PRIM_ATTRIB_DWORDS,
++      };
++
++      data->common.shareds += data->vs.prim_state.count;
++   }
++
+    if (data->common.uses.smp_state) {
+       data->common.shareds = ALIGN_POT(data->common.shareds, 4);
+       data->common.smp_state = (pco_range){
+@@ -2723,6 +2733,58 @@ static bool pvr_build_fs_passthrough(bool no_fragment_shader,
+    return is_arch_rogue && no_fragment_shader;
+ }
+ 
++/* The hardware can only fill triangles, and draw lines that are parallelograms
++ * or that have the fragments of Bresenham's algorithm. The vertex shader has to
++ * assemble everything else.
++ */
++static pco_prim_data
++pvr_get_prim_data(const struct pvr_device *device,
++                  const struct vk_graphics_pipeline_state *state,
++                  const nir_shader *vs)
++{
++   const struct vk_rasterization_state *rs = state->rs;
++   const VkLineRasterizationModeKHR mode = rs->line.mode;
++   const bool smooth = mode ==
++                       VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH_KHR;
++   const bool stipple = rs->line.stipple.enable;
++   pco_prim_data prim = {
++      .rect = smooth || mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR,
++      .smooth = smooth,
++      .stipple = stipple,
++      .sub_pixel_bits =
++         device->pdevice->vk.properties.lineSubPixelPrecisionBits,
++   };
++
++   /* The transform feedback needs the original primitives. */
++   if (rs->rasterizer_discard_enable || vs->xfb_info)
++      return (pco_prim_data){ 0 };
++
++   switch (state->ia->primitive_topology) {
++   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
++   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
++      prim.enabled = prim.rect || stipple;
++      prim.hw_lines = stipple &&
++                      mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR;
++      break;
++
++   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
++   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
++   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
++      prim.enabled = rs->polygon_mode != VK_POLYGON_MODE_FILL;
++      prim.triangles = true;
++      if (rs->polygon_mode == VK_POLYGON_MODE_POINT) {
++         prim.points = true;
++         prim.rect = prim.smooth = prim.stipple = false;
++      }
++      break;
++
++   default:
++      break;
++   }
++
++   return prim.enabled ? prim : (pco_prim_data){ 0 };
++}
++
+ /* Compiles and uploads shaders and PDS programs. */
+ static VkResult
+ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2832,6 +2894,9 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       pco_preprocess_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
+    }
+ 
++   shader_data[MESA_SHADER_VERTEX].common.prim =
++      pvr_get_prim_data(device, state, nir_shaders[MESA_SHADER_VERTEX]);
++
+    for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+       if (!nir_shaders[stage])
+          continue;
+@@ -2875,6 +2940,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       pco_nir_link_viewport_index(nir_shaders[MESA_SHADER_VERTEX],
+                                   fs_pass,
+                                   &shader_data[MESA_SHADER_FRAGMENT]);
++      pco_nir_link_prim(nir_shaders[MESA_SHADER_VERTEX],
++                        fs_pass,
++                        &shader_data[MESA_SHADER_VERTEX],
++                        &shader_data[MESA_SHADER_FRAGMENT]);
+    }
+ 
+    for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+@@ -2965,6 +3034,22 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                                           vtx_dma_descriptions,
+                                           &vtx_dma_count);
+ 
++   u_foreach_bit (location, state->vi->attributes_valid) {
++      const struct vk_vertex_attribute_state *attrib =
++         &state->vi->attributes[location];
++      const struct vk_vertex_binding_state *binding =
++         &state->vi->bindings[attrib->binding];
++
++      assert(location < ARRAY_SIZE(vertex_state->attribs));
++      vertex_state->attribs[location] = (struct pvr_vertex_attrib){
++         .binding = attrib->binding,
++         .offset = attrib->offset,
++         .divisor = binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE
++                       ? binding->divisor
++                       : ~0U,
++      };
++   }
++
+    result = pvr_gpu_upload_usc(device,
+                                pco_shader_binary_data(*vs),
+                                pco_shader_binary_size(*vs),
+@@ -2979,10 +3064,13 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+ 
+    if (*fs) {
+       pvr_fragment_state_save(gfx_pipeline, *fs);
+-      /* The fragment shader is always needed when it does the scissor test. */
++      /* The fragment shader is always needed when it does the scissor test, or
++       * when it selects the fragments of the lines.
++       */
+       fragment_state->is_passthrough =
+          build_fs_passthrough &&
+-         !shader_data[MESA_SHADER_FRAGMENT].fs.viewport_index_slot;
++         !shader_data[MESA_SHADER_FRAGMENT].fs.viewport_index_slot &&
++         !shader_data[MESA_SHADER_FRAGMENT].common.prim.slot;
+ 
+       if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ||
+           gfx_pipeline->base.pipeline_flags &
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 3762edd9a9a..181d0a5c79f 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -451,6 +451,12 @@ struct pvr_cmd_buffer_draw_state {
+    uint32_t base_vertex;
+    bool draw_indirect;
+    bool draw_indexed;
++
++   /* These are only used if the vertex shader assembles the primitives. */
++   uint32_t count;
++   uint32_t first_index;
++   pvr_dev_addr_t indirect_addr;
++   uint32_t indirect_stride;
+ };
+ 
+ struct pvr_push_constants {
+diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
+index 091b9366d6e..f14d38e72aa 100644
+--- a/src/imagination/vulkan/pvr_pipeline.h
++++ b/src/imagination/vulkan/pvr_pipeline.h
+@@ -58,6 +58,13 @@ struct pvr_stage_allocation_descriptor_state {
+    struct pvr_suballoc_bo *static_consts;
+ };
+ 
++/* Used if the vertex shader reads the attributes from memory. */
++struct pvr_vertex_attrib {
++   uint32_t binding;
++   uint32_t offset;
++   uint32_t divisor; /* ~0 if it changes for each vertex. */
++};
++
+ struct pvr_vertex_shader_state {
+    /* Pointer to a buffer object that contains the shader binary. */
+    struct pvr_suballoc_bo *shader_bo;
+@@ -65,6 +72,8 @@ struct pvr_vertex_shader_state {
+    struct pvr_pds_attrib_program
+       pds_attrib_programs[PVR_PDS_VERTEX_ATTRIB_PROGRAM_COUNT];
+ 
++   struct pvr_vertex_attrib attribs[MAX_VERTEX_GENERIC_ATTRIBS];
++
+    struct pvr_pipeline_stage_state stage_state;
+    /* FIXME: Move this into stage_state? */
+    struct pvr_stage_allocation_descriptor_state descriptor_state;
+-- 
+2.47.3
+

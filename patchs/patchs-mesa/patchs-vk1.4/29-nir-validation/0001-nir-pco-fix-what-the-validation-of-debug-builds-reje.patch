@@ -1,0 +1,176 @@
+From 724c5e9a8eec2d3a36c6e9147290f40fd531f17a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:25:54 -0300
+Subject: [PATCH] nir, pco: fix what the validation of debug builds rejects
+
+A query of the level of detail with an explicit level or with derivatives, which
+the reduction modes and the minimum level use, 16-bit outputs with a transform
+feedback, and color outputs with an undefined component: nir_lower_blend() needs
+the whole vector, so the blending also had a wrong alpha there.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_gather_xfb_info.c |  7 ++-
+ src/compiler/nir/nir_validate.c        |  2 +-
+ src/imagination/pco/pco_internal.h     |  1 +
+ src/imagination/pco/pco_nir.c          |  1 +
+ src/imagination/pco/pco_nir_pvfio.c    | 73 ++++++++++++++++++++++++++
+ 5 files changed, 81 insertions(+), 3 deletions(-)
+
+diff --git a/src/compiler/nir/nir_gather_xfb_info.c b/src/compiler/nir/nir_gather_xfb_info.c
+index 8c9046d9998..815251fbf54 100644
+--- a/src/compiler/nir/nir_gather_xfb_info.c
++++ b/src/compiler/nir/nir_gather_xfb_info.c
+@@ -150,8 +150,10 @@ add_var_xfb_outputs(nir_xfb_info *xfb,
+          output->location = *location;
+          output->component_mask = comp_mask & 0xf;
+          output->component_offset = comp_offset;
++         output->data_is_16bit = glsl_type_is_16bit(glsl_without_array(type));
+ 
+-         *offset += util_bitcount(output->component_mask) * 4;
++         *offset += util_bitcount(output->component_mask) *
++                    (output->data_is_16bit ? 2 : 4);
+          (*location)++;
+          comp_mask >>= 4;
+          comp_offset = 0;
+@@ -280,7 +282,8 @@ nir_gather_xfb_info_with_varyings(nir_shader *shader,
+       assert(xfb->outputs[i].offset >= max_offset[xfb->outputs[i].buffer]);
+       assert(xfb->outputs[i].component_mask != 0);
+       unsigned slots = util_bitcount(xfb->outputs[i].component_mask);
+-      max_offset[xfb->outputs[i].buffer] = xfb->outputs[i].offset + slots * 4;
++      max_offset[xfb->outputs[i].buffer] =
++         xfb->outputs[i].offset + slots * (xfb->outputs[i].data_is_16bit ? 2 : 4);
+    }
+ #endif
+ 
+diff --git a/src/compiler/nir/nir_validate.c b/src/compiler/nir/nir_validate.c
+index daaefafdcc4..e46b057b346 100644
+--- a/src/compiler/nir/nir_validate.c
++++ b/src/compiler/nir/nir_validate.c
+@@ -1174,7 +1174,6 @@ validate_tex_instr(nir_tex_instr *instr, validate_state *state)
+          validate_assert(state, instr->op != nir_texop_tex &&
+                                    instr->op != nir_texop_txb &&
+                                    instr->op != nir_texop_txd &&
+-                                   instr->op != nir_texop_lod &&
+                                    instr->op != nir_texop_fragment_mask_fetch_amd);
+          break;
+ 
+@@ -1182,6 +1181,7 @@ validate_tex_instr(nir_tex_instr *instr, validate_state *state)
+       case nir_tex_src_ddy:
+          validate_assert(state,
+                          instr->op == nir_texop_txd ||
++                            instr->op == nir_texop_lod ||
+                             instr->op == nir_texop_sparse_residency_intel);
+          break;
+ 
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 78ab6f67dbd..8385fe86239 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1833,6 +1833,7 @@ nir_def *pco_nir_unpack_format(nir_builder *b,
+ bool pco_nir_lower_algebraic(nir_shader *shader);
+ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
++bool pco_nir_merge_fs_outputs(nir_shader *shader);
+ bool pco_nir_remap_fs_outputs(nir_shader *shader, pco_fs_data *fs);
+ bool pco_nir_lower_alu(nir_shader *shader);
+ bool pco_nir_lower_atomics(nir_shader *shader, pco_data *data);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 9006196a242..48e94c3893b 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1224,6 +1224,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       if (data->fs.remap_outputs)
+          NIR_PASS(_, nir, pco_nir_remap_fs_outputs, &data->fs);
+ 
++      NIR_PASS(_, nir, pco_nir_merge_fs_outputs);
+       NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+ 
+       /* The second source is only used by the blending. */
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index 259073c2c44..d34cec10687 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -854,6 +854,79 @@ remap_fs_output(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+    return true;
+ }
+ 
++/**
++ * \brief Merges the stores of the components of each color output.
++ *
++ * nir_lower_blend() needs the four components in a store. The compiler splits
++ * them if some of the components are undefined.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_merge_fs_outputs(nir_shader *shader)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   nir_builder b = nir_builder_create(impl);
++   bool progress = false;
++
++   nir_foreach_block (block, impl) {
++      nir_intrinsic_instr *stores[FRAG_RESULT_MAX][2] = { 0 };
++
++      nir_foreach_instr_safe (instr, block) {
++         if (instr->type != nir_instr_type_intrinsic)
++            continue;
++
++         nir_intrinsic_instr *store = nir_instr_as_intrinsic(instr);
++         if (store->intrinsic != nir_intrinsic_store_output)
++            continue;
++
++         const nir_io_semantics sem = nir_intrinsic_io_semantics(store);
++         if (sem.location < FRAG_RESULT_DATA0)
++            continue;
++
++         nir_intrinsic_instr **const previous =
++            &stores[sem.location][sem.dual_source_blend_index];
++         const unsigned component = nir_intrinsic_component(store);
++         const unsigned write_mask = nir_intrinsic_write_mask(store);
++
++         if (!*previous && !component) {
++            *previous = store;
++            continue;
++         }
++
++         b.cursor = nir_before_instr(instr);
++
++         nir_def *merged;
++         unsigned merged_mask = write_mask << component;
++         if (*previous) {
++            merged = nir_pad_vec4(&b, (*previous)->src[0].ssa);
++            merged_mask |= nir_intrinsic_write_mask(*previous);
++            nir_instr_remove(&(*previous)->instr);
++         } else {
++            merged = nir_undef(&b, 4, store->src[0].ssa->bit_size);
++         }
++
++         u_foreach_bit (c, write_mask) {
++            merged =
++               nir_vector_insert_imm(&b,
++                                     merged,
++                                     nir_channel(&b, store->src[0].ssa, c),
++                                     component + c);
++         }
++
++         nir_src_rewrite(&store->src[0], merged);
++         store->num_components = 4;
++         nir_intrinsic_set_component(store, 0);
++         nir_intrinsic_set_write_mask(store, merged_mask);
++
++         *previous = store;
++         progress = true;
++      }
++   }
++
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
+ /**
+  * \brief Changes the locations of the color outputs to the indices of the
+  * attachments that they are written to.
+-- 
+2.47.3
+

@@ -1,0 +1,71 @@
+From e9c902807e1addcc046b287a6517c81774024a00 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:11:45 -0300
+Subject: [PATCH] pco: keep the interpolation of the outputs of vertex shaders
+
+The outputs with flat interpolation were counted as smooth ones, so the
+hardware interpolated them when it clipped a triangle.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c | 37 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 8c66db115e4..919e0c370a1 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -785,6 +785,41 @@ static bool can_remove_var(nir_variable *var, UNUSED void *data)
+    return !var->data.always_active_io;
+ }
+ 
++/**
++ * \brief Creates the variables again from the IO intrinsics. The intrinsics of
++ * vertex shader outputs don't have the interpolation, which is needed to know
++ * which ones aren't interpolated by the clipping, so keep it.
++ *
++ * \param[in,out] nir NIR shader.
++ */
++static void unlower_io_to_vars(nir_shader *nir)
++{
++   uint8_t interpolation[VARYING_SLOT_MAX][4] = { 0 };
++   const bool keep = nir->info.stage == MESA_SHADER_VERTEX;
++
++   if (keep) {
++      nir_foreach_shader_out_variable (var, nir) {
++         const unsigned slots = glsl_count_vec4_slots(var->type, false, false);
++
++         for (unsigned u = 0; u < slots; ++u) {
++            for (unsigned c = var->data.location_frac; c < 4; ++c) {
++               interpolation[var->data.location + u][c] =
++                  var->data.interpolation;
++            }
++         }
++      }
++   }
++
++   NIR_PASS(_, nir, nir_unlower_io_to_vars, true);
++
++   if (keep) {
++      nir_foreach_shader_out_variable (var, nir) {
++         var->data.interpolation =
++            interpolation[var->data.location][var->data.location_frac];
++      }
++   }
++}
++
+ /**
+  * \brief Performs linking optimizations on consecutive NIR shader stages.
+  *
+@@ -1153,7 +1188,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+ 
+    /* Internal shaders will be using invalid32 types at this stage. */
+    if (!internal)
+-      NIR_PASS(_, nir, nir_unlower_io_to_vars, true);
++      unlower_io_to_vars(nir);
+ 
+    if (nir->info.stage == MESA_SHADER_VERTEX && !internal)
+       pco_nir_lower_clip_cull_vars(nir);
+-- 
+2.47.3
+

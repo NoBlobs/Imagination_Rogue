@@ -1,0 +1,401 @@
+From c968e27ed1b11553c73254b2941c6e307407b1a3 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:14:21 -0300
+Subject: [PATCH] pvr: report lost contexts
+
+A GPU reset signals the fences of the jobs that it discards, so the
+application saw a successful wait and used results that don't exist.
+
+Ask the kernel for the state of the contexts after each wait, and return
+VK_ERROR_DEVICE_LOST if one of them lost work. The kernel also refuses the
+next jobs of such a context with EIO, which is now the same error.
+
+This needs DRM_IOCTL_PVR_GET_CONTEXT_STATE, of version 1.2.0 of the driver
+interface. Nothing changes with older kernels.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ include/drm-uapi/pvr_drm.h                    | 46 +++++++++++++++++++
+ src/imagination/vulkan/pvr_arch_device.c      | 35 ++++++++++++++
+ .../vulkan/winsys/powervr/pvr_drm.c           | 41 +++++++++++++++++
+ .../vulkan/winsys/powervr/pvr_drm.h           | 10 ++++
+ .../winsys/powervr/pvr_drm_job_compute.c      | 10 +++-
+ .../winsys/powervr/pvr_drm_job_compute.h      |  2 +
+ .../winsys/powervr/pvr_drm_job_render.c       | 10 +++-
+ .../winsys/powervr/pvr_drm_job_render.h       |  2 +
+ .../winsys/powervr/pvr_drm_job_transfer.c     | 10 +++-
+ .../winsys/powervr/pvr_drm_job_transfer.h     |  2 +
+ src/imagination/vulkan/winsys/pvr_winsys.h    |  8 ++++
+ 11 files changed, 173 insertions(+), 3 deletions(-)
+
+diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
+index 1179c1e7d92..c4cbf9ef7a4 100644
+--- a/include/drm-uapi/pvr_drm.h
++++ b/include/drm-uapi/pvr_drm.h
+@@ -108,6 +108,7 @@ struct drm_pvr_obj_array {
+ #define DRM_IOCTL_PVR_CREATE_HWRT_DATASET PVR_IOCTL(0x0b, DRM_IOWR, create_hwrt_dataset)
+ #define DRM_IOCTL_PVR_DESTROY_HWRT_DATASET PVR_IOCTL(0x0c, DRM_IOW, destroy_hwrt_dataset)
+ #define DRM_IOCTL_PVR_SUBMIT_JOBS PVR_IOCTL(0x0d, DRM_IOW, submit_jobs)
++#define DRM_IOCTL_PVR_GET_CONTEXT_STATE PVR_IOCTL(0x0e, DRM_IOWR, get_context_state)
+ 
+ /**
+  * DOC: PowerVR IOCTL DEV_QUERY interface
+@@ -1309,6 +1310,51 @@ struct drm_pvr_ioctl_submit_jobs_args {
+ 	struct drm_pvr_obj_array jobs;
+ };
+ 
++/**
++ * DOC: PowerVR IOCTL GET_CONTEXT_STATE interface
++ */
++
++/**
++ * DOC: Flags for GET_CONTEXT_STATE
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_LOST
++ *
++ *    A job of the context did not complete because of a GPU reset. The fences
++ *    of its jobs signal with an error, new jobs are refused with -%EIO and the
++ *    context can only be destroyed.
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_GUILTY
++ *
++ *    The reset was caused by a job of this context.
++ *
++ * .. c:macro:: DRM_PVR_CONTEXT_STATE_PAGE_FAULT
++ *
++ *    The reset was caused by an invalid memory access.
++ */
++#define DRM_PVR_CONTEXT_STATE_LOST _BITUL(0)
++#define DRM_PVR_CONTEXT_STATE_GUILTY _BITUL(1)
++#define DRM_PVR_CONTEXT_STATE_PAGE_FAULT _BITUL(2)
++
++/**
++ * struct drm_pvr_ioctl_get_context_state_args - Arguments for
++ * %DRM_IOCTL_PVR_GET_CONTEXT_STATE
++ *
++ * The state of a context is final before the fence of a lost job signals.
++ */
++struct drm_pvr_ioctl_get_context_state_args {
++	/** @handle: [IN] Handle for the context to query. */
++	__u32 handle;
++
++	/** @flags: [OUT] Mask of ``DRM_PVR_CONTEXT_STATE_*`` flags. */
++	__u32 flags;
++
++	/**
++	 * @fault_address: [OUT] Device-virtual address of the invalid memory
++	 * access, or zero unless @flags has %DRM_PVR_CONTEXT_STATE_PAGE_FAULT.
++	 */
++	__u64 fault_address;
++};
++
+ #if defined(__cplusplus)
+ }
+ #endif
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index ce27d59490d..c9624419e42 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -10,6 +10,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "pvr_job_context.h"
+ #include "pvr_device.h"
+ 
+ #include "pvr_iface.h"
+@@ -678,6 +679,39 @@ err_pvr_finish_pdsc_precomp_programs:
+    return result;
+ }
+ 
++static VkResult pvr_queue_check_status(const struct pvr_winsys *ws,
++                                       const struct pvr_queue *queue)
++{
++   const struct pvr_winsys_ops *ops = ws->ops;
++   VkResult result = VK_SUCCESS;
++
++   if (ops->render_ctx_check_status)
++      result = ops->render_ctx_check_status(queue->gfx_ctx->ws_ctx);
++
++   if (result == VK_SUCCESS && ops->compute_ctx_check_status)
++      result = ops->compute_ctx_check_status(queue->compute_ctx->ws_ctx);
++
++   if (result == VK_SUCCESS && ops->compute_ctx_check_status)
++      result = ops->compute_ctx_check_status(queue->query_ctx->ws_ctx);
++
++   if (result == VK_SUCCESS && ops->transfer_ctx_check_status)
++      result = ops->transfer_ctx_check_status(queue->transfer_ctx->ws_ctx);
++
++   return result;
++}
++
++static VkResult pvr_device_check_status(struct vk_device *vk_device)
++{
++   struct pvr_device *device = container_of(vk_device, struct pvr_device, vk);
++
++   for (uint32_t i = 0; i < device->queue_count; i++) {
++      if (pvr_queue_check_status(device->ws, &device->queues[i]) != VK_SUCCESS)
++         return vk_device_set_lost(&device->vk, "a context lost work");
++   }
++
++   return VK_SUCCESS;
++}
++
+ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+                                      const VkDeviceCreateInfo *pCreateInfo,
+                                      const VkAllocationCallbacks *pAllocator,
+@@ -733,6 +767,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+    device->ws = ws;
+ 
+    vk_device_set_drm_fd(&device->vk, ws->render_fd);
++   device->vk.check_status = pvr_device_check_status;
+ 
+    if (ws->features.supports_threaded_submit) {
+       /* Queue submission can be blocked if the kernel CCBs become full,
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index 2dcbcddb73e..d5f570226d2 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -28,6 +28,7 @@
+ #include <xf86drm.h>
+ 
+ #include "drm-uapi/pvr_drm.h"
++#include "util/log.h"
+ #include "pvr_device_info.h"
+ #include "pvr_drm.h"
+ #include "pvr_drm_bo.h"
+@@ -492,6 +493,43 @@ static void pvr_drm_winsys_get_heaps_info(struct pvr_winsys *ws,
+       heaps->rgn_hdr_heap = &drm_ws->general_heap.base;
+ }
+ 
++/* A GPU reset signals the fences of the lost jobs, so a wait doesn't tell that
++ * the results are missing.
++ */
++VkResult
++pvr_drm_winsys_context_check_status(const struct pvr_drm_winsys *drm_ws,
++                                    uint32_t handle)
++{
++   struct drm_pvr_ioctl_get_context_state_args args = {
++      .handle = handle,
++   };
++   VkResult result;
++
++   if (drm_ws->drm_version < PVR_DRM_VERSION_PACK(1, 2, 0))
++      return VK_SUCCESS;
++
++   result = pvr_ioctlf(drm_ws->base.render_fd,
++                       DRM_IOCTL_PVR_GET_CONTEXT_STATE,
++                       &args,
++                       VK_ERROR_UNKNOWN,
++                       "Failed to query context state");
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (!(args.flags & DRM_PVR_CONTEXT_STATE_LOST))
++      return VK_SUCCESS;
++
++   if (args.flags & DRM_PVR_CONTEXT_STATE_PAGE_FAULT) {
++      mesa_loge("GPU reset: invalid access to 0x%" PRIx64,
++                (uint64_t)args.fault_address);
++   } else {
++      mesa_loge("GPU reset caused by %s context",
++                args.flags & DRM_PVR_CONTEXT_STATE_GUILTY ? "this" : "another");
++   }
++
++   return VK_ERROR_DEVICE_LOST;
++}
++
+ static const struct pvr_winsys_ops drm_winsys_ops = {
+    .destroy = pvr_drm_winsys_destroy,
+    .device_info_init = pvr_drm_winsys_device_info_init,
+@@ -512,12 +550,15 @@ static const struct pvr_winsys_ops drm_winsys_ops = {
+    .render_target_dataset_destroy = pvr_drm_render_target_dataset_destroy,
+    .render_ctx_create = pvr_drm_winsys_render_ctx_create,
+    .render_ctx_destroy = pvr_drm_winsys_render_ctx_destroy,
++   .render_ctx_check_status = pvr_drm_winsys_render_ctx_check_status,
+    .render_submit = pvr_drm_winsys_render_submit,
+    .compute_ctx_create = pvr_drm_winsys_compute_ctx_create,
+    .compute_ctx_destroy = pvr_drm_winsys_compute_ctx_destroy,
++   .compute_ctx_check_status = pvr_drm_winsys_compute_ctx_check_status,
+    .compute_submit = pvr_drm_winsys_compute_submit,
+    .transfer_ctx_create = pvr_drm_winsys_transfer_ctx_create,
+    .transfer_ctx_destroy = pvr_drm_winsys_transfer_ctx_destroy,
++   .transfer_ctx_check_status = pvr_drm_winsys_transfer_ctx_check_status,
+    .transfer_submit = pvr_drm_winsys_transfer_submit,
+    .null_job_submit = pvr_drm_winsys_null_job_submit,
+ };
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.h b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+index 3399fef8bf2..f34df8eaaa7 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+@@ -96,4 +96,14 @@ struct pvr_drm_winsys {
+ #define to_pvr_drm_winsys_heap(heap) \
+    container_of((heap), struct pvr_drm_winsys_heap, base)
+ 
++/* The kernel refuses the jobs of a context that lost work with EIO. Otherwise,
++ * match pvrsrv.
++ */
++#define PVR_DRM_SUBMIT_ERROR(err) \
++   ((err) == EIO ? VK_ERROR_DEVICE_LOST : VK_ERROR_OUT_OF_DEVICE_MEMORY)
++
++VkResult
++pvr_drm_winsys_context_check_status(const struct pvr_drm_winsys *drm_ws,
++                                    uint32_t handle);
++
+ #endif /* PVR_DRM_H */
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+index e40476b9477..92489db78ee 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+@@ -138,6 +138,14 @@ err_out:
+    return result;
+ }
+ 
++VkResult pvr_drm_winsys_compute_ctx_check_status(
++   const struct pvr_winsys_compute_ctx *ctx)
++{
++   return pvr_drm_winsys_context_check_status(
++      to_pvr_drm_winsys(ctx->ws),
++      to_pvr_drm_winsys_compute_ctx(ctx)->handle);
++}
++
+ void pvr_drm_winsys_compute_ctx_destroy(struct pvr_winsys_compute_ctx *ctx)
+ {
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+@@ -222,6 +230,6 @@ VkResult pvr_drm_winsys_compute_submit(
+    return pvr_ioctlf(drm_ws->base.render_fd,
+                      DRM_IOCTL_PVR_SUBMIT_JOBS,
+                      &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                     PVR_DRM_SUBMIT_ERROR(errno),
+                      "Failed to submit compute job");
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.h
+index 641b1d178d4..221a65cb0f7 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.h
+@@ -43,6 +43,8 @@ VkResult pvr_drm_winsys_compute_ctx_create(
+    const struct pvr_device_info *dev_info,
+    struct pvr_winsys_compute_ctx **const ctx_out);
+ void pvr_drm_winsys_compute_ctx_destroy(struct pvr_winsys_compute_ctx *ctx);
++VkResult pvr_drm_winsys_compute_ctx_check_status(
++   const struct pvr_winsys_compute_ctx *ctx);
+ 
+ VkResult pvr_drm_winsys_compute_submit(
+    const struct pvr_winsys_compute_ctx *ctx,
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
+index 57846d1b3c4..5709e50386c 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.c
+@@ -278,6 +278,14 @@ err_out:
+    return result;
+ }
+ 
++VkResult
++pvr_drm_winsys_render_ctx_check_status(const struct pvr_winsys_render_ctx *ctx)
++{
++   return pvr_drm_winsys_context_check_status(
++      to_pvr_drm_winsys(ctx->ws),
++      to_pvr_drm_winsys_render_ctx(ctx)->handle);
++}
++
+ void pvr_drm_winsys_render_ctx_destroy(struct pvr_winsys_render_ctx *ctx)
+ {
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+@@ -629,6 +637,6 @@ VkResult pvr_drm_winsys_render_submit(
+    return pvr_ioctlf(drm_ws->base.render_fd,
+                      DRM_IOCTL_PVR_SUBMIT_JOBS,
+                      &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                     PVR_DRM_SUBMIT_ERROR(errno),
+                      "Failed to submit render job");
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.h
+index 102084cc996..d88097e97e2 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_render.h
+@@ -59,6 +59,8 @@ VkResult pvr_drm_winsys_render_ctx_create(
+    const struct pvr_device_info *dev_info,
+    struct pvr_winsys_render_ctx **const ctx_out);
+ void pvr_drm_winsys_render_ctx_destroy(struct pvr_winsys_render_ctx *ctx);
++VkResult
++pvr_drm_winsys_render_ctx_check_status(const struct pvr_winsys_render_ctx *ctx);
+ 
+ VkResult pvr_drm_render_target_dataset_create(
+    struct pvr_winsys *const ws,
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
+index 9ae0f64dade..49ab83763bc 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.c
+@@ -93,6 +93,14 @@ err_out:
+    return result;
+ }
+ 
++VkResult pvr_drm_winsys_transfer_ctx_check_status(
++   const struct pvr_winsys_transfer_ctx *ctx)
++{
++   return pvr_drm_winsys_context_check_status(
++      to_pvr_drm_winsys(ctx->ws),
++      to_pvr_drm_winsys_transfer_ctx(ctx)->handle);
++}
++
+ void pvr_drm_winsys_transfer_ctx_destroy(struct pvr_winsys_transfer_ctx *ctx)
+ {
+    struct pvr_drm_winsys *drm_ws = to_pvr_drm_winsys(ctx->ws);
+@@ -175,6 +183,6 @@ VkResult pvr_drm_winsys_transfer_submit(
+    return pvr_ioctlf(drm_ws->base.render_fd,
+                      DRM_IOCTL_PVR_SUBMIT_JOBS,
+                      &args,
+-                     VK_ERROR_OUT_OF_DEVICE_MEMORY,
++                     PVR_DRM_SUBMIT_ERROR(errno),
+                      "Failed to submit transfer job");
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.h
+index f6ea0ab8516..597063f12be 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_transfer.h
+@@ -42,6 +42,8 @@ VkResult pvr_drm_winsys_transfer_ctx_create(
+    const struct pvr_winsys_transfer_ctx_create_info *create_info,
+    struct pvr_winsys_transfer_ctx **const ctx_out);
+ void pvr_drm_winsys_transfer_ctx_destroy(struct pvr_winsys_transfer_ctx *ctx);
++VkResult pvr_drm_winsys_transfer_ctx_check_status(
++   const struct pvr_winsys_transfer_ctx *ctx);
+ VkResult pvr_drm_winsys_transfer_submit(
+    const struct pvr_winsys_transfer_ctx *ctx,
+    const struct pvr_winsys_transfer_submit_info *submit_info,
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 90b229244c6..78e313d6a2a 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -417,6 +417,8 @@ struct pvr_winsys_ops {
+       const struct pvr_device_info *dev_info,
+       struct pvr_winsys_render_ctx **const ctx_out);
+    void (*render_ctx_destroy)(struct pvr_winsys_render_ctx *ctx);
++   /* Returns VK_ERROR_DEVICE_LOST if the context lost work. Optional. */
++   VkResult (*render_ctx_check_status)(const struct pvr_winsys_render_ctx *ctx);
+    VkResult (*render_submit)(
+       const struct pvr_winsys_render_ctx *ctx,
+       const struct pvr_winsys_render_submit_info *submit_info,
+@@ -430,6 +432,9 @@ struct pvr_winsys_ops {
+       const struct pvr_device_info *dev_info,
+       struct pvr_winsys_compute_ctx **const ctx_out);
+    void (*compute_ctx_destroy)(struct pvr_winsys_compute_ctx *ctx);
++   /* Returns VK_ERROR_DEVICE_LOST if the context lost work. Optional. */
++   VkResult (*compute_ctx_check_status)(
++      const struct pvr_winsys_compute_ctx *ctx);
+    VkResult (*compute_submit)(
+       const struct pvr_winsys_compute_ctx *ctx,
+       const struct pvr_winsys_compute_submit_info *submit_info,
+@@ -441,6 +446,9 @@ struct pvr_winsys_ops {
+       const struct pvr_winsys_transfer_ctx_create_info *create_info,
+       struct pvr_winsys_transfer_ctx **const ctx_out);
+    void (*transfer_ctx_destroy)(struct pvr_winsys_transfer_ctx *ctx);
++   /* Returns VK_ERROR_DEVICE_LOST if the context lost work. Optional. */
++   VkResult (*transfer_ctx_check_status)(
++      const struct pvr_winsys_transfer_ctx *ctx);
+    VkResult (*transfer_submit)(
+       const struct pvr_winsys_transfer_ctx *ctx,
+       const struct pvr_winsys_transfer_submit_info *submit_info,
+-- 
+2.47.3
+

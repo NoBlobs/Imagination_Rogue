@@ -1,0 +1,418 @@
+From e55971f8e7a6a1160fcac0a97d2af188c0fc6485 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 07:26:43 -0300
+Subject: [PATCH] drm/imagination: Add timestamps to the jobs
+
+Vulkan 1.4 requires timestamp queries, but the timer of the GPU can only
+be read by the firmware, and it restarts each time that the GPU is powered
+off.
+
+Add an address to struct drm_pvr_job where the firmware writes the time
+when the job ends, before the fence of the job is signaled. It is sent
+with ROGUE_FWIF_CCB_CMD_TYPE_POST_TIMESTAMP. The payload of that command
+isn't in the public headers, so this defines its own, and only uses it
+with a firmware that has PVR_FW_FLAGS_TIMESTAMPS in its header. Report
+that to userspace with a new flag in struct drm_pvr_dev_query_fw_info.
+
+To have a time that goes on after a power off, write an entry with the
+time of CLOCK_MONOTONIC_RAW to the time correlation array each time that
+the firmware boots.
+
+This is part of the driver version 1.2, like the state of the contexts.
+
+Tested on the SpacemiT K1 (BXE-2-32) and K3 (BXM-4-64).
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_drv.h        |  5 +-
+ drivers/gpu/drm/imagination/pvr_fw.c         | 77 ++++++++++++++++++--
+ drivers/gpu/drm/imagination/pvr_fw.h         |  7 ++
+ drivers/gpu/drm/imagination/pvr_fw_info.h    |  5 ++
+ drivers/gpu/drm/imagination/pvr_job.c        |  9 +++
+ drivers/gpu/drm/imagination/pvr_job.h        |  6 ++
+ drivers/gpu/drm/imagination/pvr_queue.c      | 22 +++++-
+ drivers/gpu/drm/imagination/pvr_rogue_fwif.h |  9 +++
+ include/uapi/drm/pvr_drm.h                   | 43 ++++++++++-
+ 9 files changed, 169 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.h b/drivers/gpu/drm/imagination/pvr_drv.h
+index 47ef0dead..cb802b89f 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.h
++++ b/drivers/gpu/drm/imagination/pvr_drv.h
+@@ -14,7 +14,8 @@
+  * Driver interface version:
+  *  - 1.0: Initial interface
+  *  - 1.1: Add DRM_PVR_DEV_QUERY_FW_INFO_GET query
+- *  - 1.2: Add DRM_IOCTL_PVR_GET_CONTEXT_STATE
++ *  - 1.2: Add DRM_IOCTL_PVR_GET_CONTEXT_STATE, timestamp_addr to struct
++ *         drm_pvr_job and flags to struct drm_pvr_dev_query_fw_info
+  */
+ #define PVR_DRIVER_MAJOR 1
+ #define PVR_DRIVER_MINOR 2
+@@ -70,7 +71,7 @@ int pvr_set_uobj_array(const struct drm_pvr_obj_array *out, u32 min_stride, u32
+ 	PVR_UOBJ_DECL(struct drm_pvr_dev_query_heap_info, heaps) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_static_data_area, offset) \
+ 	PVR_UOBJ_DECL(struct drm_pvr_dev_query_static_data_areas, static_data_areas) \
+-	PVR_UOBJ_DECL(struct drm_pvr_dev_query_fw_info, _padding_4) \
++	PVR_UOBJ_DECL(struct drm_pvr_dev_query_fw_info, flags) \
+ 	)
+ 
+ /**
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index 247a903db..ca1801fc2 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -501,11 +501,14 @@ pvr_fw_create_structures(struct pvr_device *pvr_dev)
+ 		goto err_release_sysdata;
+ 	}
+ 
+-	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_gpu_util_fwcb),
+-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+-				   fw_gpu_util_fwcb_init, pvr_dev, &fw_mem->gpu_util_fwcb_obj);
+-	if (err) {
++	fw_dev->gpu_util_fwcb = pvr_fw_object_create_and_map(pvr_dev,
++							     sizeof(*fw_dev->gpu_util_fwcb),
++							     PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
++							     fw_gpu_util_fwcb_init, pvr_dev,
++							     &fw_mem->gpu_util_fwcb_obj);
++	if (IS_ERR(fw_dev->gpu_util_fwcb)) {
+ 		drm_err(drm_dev, "Unable to allocate GPU util FWCB\n");
++		err = PTR_ERR(fw_dev->gpu_util_fwcb);
+ 		goto err_release_fault_page;
+ 	}
+ 
+@@ -571,7 +574,7 @@ pvr_fw_create_structures(struct pvr_device *pvr_dev)
+ 	pvr_fw_object_destroy(fw_mem->runtime_cfg_obj);
+ 
+ err_release_gpu_util_fwcb:
+-	pvr_fw_object_destroy(fw_mem->gpu_util_fwcb_obj);
++	pvr_fw_object_unmap_and_destroy(fw_mem->gpu_util_fwcb_obj);
+ 
+ err_release_fault_page:
+ 	pvr_fw_object_destroy(fw_mem->fault_page_obj);
+@@ -602,7 +605,7 @@ pvr_fw_destroy_structures(struct pvr_device *pvr_dev)
+ 
+ 	pvr_fw_trace_fini(pvr_dev);
+ 	pvr_fw_object_destroy(fw_mem->runtime_cfg_obj);
+-	pvr_fw_object_destroy(fw_mem->gpu_util_fwcb_obj);
++	pvr_fw_object_unmap_and_destroy(fw_mem->gpu_util_fwcb_obj);
+ 	pvr_fw_object_destroy(fw_mem->fault_page_obj);
+ 	pvr_fw_object_unmap_and_destroy(fw_mem->sysdata_obj);
+ 	pvr_fw_object_unmap_and_destroy(fw_mem->sysinit_obj);
+@@ -849,6 +852,60 @@ pvr_fw_cleanup(struct pvr_device *pvr_dev)
+ 	pvr_fw_object_destroy(fw_mem->data_obj);
+ }
+ 
++/**
++ * pvr_fw_has_timestamps() - Check if the firmware can write timestamps
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Returns: %true if %ROGUE_FWIF_CCB_CMD_TYPE_POST_TIMESTAMP can be used.
++ */
++bool
++pvr_fw_has_timestamps(const struct pvr_device *pvr_dev)
++{
++	return pvr_dev->fw_dev.header->flags & PVR_FW_FLAGS_TIMESTAMPS;
++}
++
++/**
++ * pvr_fw_update_time_corr() - Tell the firmware the current time
++ * @pvr_dev: Target PowerVR device.
++ *
++ * The timer of the GPU restarts when the GPU is powered off, so this has to be
++ * called each time that the firmware boots, before it gets any job. The
++ * firmware counts from the newest entry of the time correlation array.
++ */
++static void
++pvr_fw_update_time_corr(struct pvr_device *pvr_dev)
++{
++	struct rogue_fwif_gpu_util_fwcb *fwcb = pvr_dev->fw_dev.gpu_util_fwcb;
++	u32 core_clock = clk_get_rate(pvr_dev->core_clk);
++	u32 seq_count = READ_ONCE(fwcb->time_corr_seq_count) + 1;
++	struct rogue_fwif_time_corr *time_corr =
++		&fwcb->time_corr[seq_count % ARRAY_SIZE(fwcb->time_corr)];
++	unsigned long flags;
++	u64 before, after;
++	u64 timer;
++
++	if (!pvr_fw_has_timestamps(pvr_dev) || !core_clock)
++		return;
++
++	local_irq_save(flags);
++	before = ktime_get_raw_ns();
++	timer = pvr_cr_read64(pvr_dev, ROGUE_CR_TIMER);
++	after = ktime_get_raw_ns();
++	local_irq_restore(flags);
++
++	time_corr->os_timestamp = before + (after - before) / 2;
++	time_corr->os_mono_timestamp = time_corr->os_timestamp;
++	time_corr->cr_timestamp = timer & ~ROGUE_CR_TIMER_VALUE_CLRMSK;
++	time_corr->cr_delta_to_os_delta_kns =
++		div_u64((256ULL * NSEC_PER_SEC) << ROGUE_FWIF_CRDELTA_TO_OSDELTA_ACCURACY_SHIFT,
++			core_clock);
++	time_corr->core_clock_speed = core_clock;
++
++	/* The firmware must not see the new count before the entry. */
++	wmb();
++	WRITE_ONCE(fwcb->time_corr_seq_count, seq_count);
++}
++
+ /**
+  * pvr_wait_for_fw_boot() - Wait for firmware to finish booting
+  * @pvr_dev: Target PowerVR device.
+@@ -864,8 +921,10 @@ pvr_wait_for_fw_boot(struct pvr_device *pvr_dev)
+ 	struct pvr_fw_device *fw_dev = &pvr_dev->fw_dev;
+ 
+ 	while (ktime_to_ns(ktime_sub(deadline, ktime_get())) > 0) {
+-		if (READ_ONCE(fw_dev->fwif_sysinit->firmware_started))
++		if (READ_ONCE(fw_dev->fwif_sysinit->firmware_started)) {
++			pvr_fw_update_time_corr(pvr_dev);
+ 			return 0;
++		}
+ 	}
+ 
+ 	return -ETIMEDOUT;
+@@ -1559,11 +1618,13 @@ pvr_fw_info_get(const struct pvr_device *pvr_dev,
+ 	err = PVR_UOBJ_GET(fw_info, args->size, args->pointer);
+ 	if (err < 0)
+ 		return err;
+-	if (fw_info._padding_4)
++	if (fw_info.flags)
+ 		return -EINVAL;
+ 
+ 	fw_info.major_version = pvr_dev->fw_version.major;
+ 	fw_info.minor_version = pvr_dev->fw_version.minor;
++	if (pvr_fw_has_timestamps(pvr_dev))
++		fw_info.flags |= DRM_PVR_FW_INFO_TIMESTAMPS;
+ 
+ 	err = PVR_UOBJ_SET(args->pointer, args->size, fw_info);
+ 	if (err < 0)
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.h b/drivers/gpu/drm/imagination/pvr_fw.h
+index dab8292a8..9a8985ce4 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.h
++++ b/drivers/gpu/drm/imagination/pvr_fw.h
+@@ -316,6 +316,12 @@ struct pvr_fw_device {
+ 		struct pvr_fw_mips_data *mips_data;
+ 	} processor_data;
+ 
++	/**
++	 * @gpu_util_fwcb: Pointer to CPU mapping of the GPU utilisation control
++	 *                 structure, which has the time correlation data.
++	 */
++	struct rogue_fwif_gpu_util_fwcb *gpu_util_fwcb;
++
+ 	/** @fw_heap_info: Firmware heap information. */
+ 	struct {
+ 		/** @gpu_addr: Base address of firmware heap in GPU address space. */
+@@ -389,6 +395,7 @@ int pvr_fw_validate_init_device_info(struct pvr_device *pvr_dev);
+ int pvr_fw_init(struct pvr_device *pvr_dev);
+ void pvr_fw_fini(struct pvr_device *pvr_dev);
+ 
++bool pvr_fw_has_timestamps(const struct pvr_device *pvr_dev);
+ int pvr_wait_for_fw_boot(struct pvr_device *pvr_dev);
+ 
+ int
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_info.h b/drivers/gpu/drm/imagination/pvr_fw_info.h
+index c36394406..85ef72c04 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_info.h
++++ b/drivers/gpu/drm/imagination/pvr_fw_info.h
+@@ -70,6 +70,11 @@ enum pvr_fw_section_type {
+ #define PVR_FW_INFO_VERSION 3
+ 
+ #define PVR_FW_FLAGS_OPEN_SOURCE BIT(0)
++/*
++ * The firmware handles %ROGUE_FWIF_CCB_CMD_TYPE_POST_TIMESTAMP as described by
++ * &struct rogue_fwif_ccb_cmd_post_timestamp.
++ */
++#define PVR_FW_FLAGS_TIMESTAMPS BIT(31)
+ 
+ /** struct pvr_fw_info_header - Firmware header */
+ struct pvr_fw_info_header {
+diff --git a/drivers/gpu/drm/imagination/pvr_job.c b/drivers/gpu/drm/imagination/pvr_job.c
+index 261f43aba..8f101b1a5 100644
+--- a/drivers/gpu/drm/imagination/pvr_job.c
++++ b/drivers/gpu/drm/imagination/pvr_job.c
+@@ -4,6 +4,7 @@
+ #include "pvr_context.h"
+ #include "pvr_device.h"
+ #include "pvr_drv.h"
++#include "pvr_fw.h"
+ #include "pvr_gem.h"
+ #include "pvr_hwrt.h"
+ #include "pvr_job.h"
+@@ -15,6 +16,7 @@
+ #include "pvr_stream_defs.h"
+ #include "pvr_sync.h"
+ #include "pvr_trace.h"
++#include "pvr_vm.h"
+ 
+ #include <drm/drm_exec.h>
+ #include <drm/drm_gem.h>
+@@ -418,11 +420,18 @@ create_job(struct pvr_device *pvr_dev,
+ 	    (args->hwrt.set_handle || args->hwrt.data_index))
+ 		return ERR_PTR(-EINVAL);
+ 
++	if (args->timestamp_addr &&
++	    (!pvr_fw_has_timestamps(pvr_dev) ||
++	     !IS_ALIGNED(args->timestamp_addr, sizeof(struct drm_pvr_job_timestamp)) ||
++	     !pvr_device_addr_is_valid(args->timestamp_addr & PVR_DEVICE_PAGE_MASK)))
++		return ERR_PTR(-EINVAL);
++
+ 	job = kzalloc_obj(*job);
+ 	if (!job)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	kref_init(&job->ref_count);
++	job->timestamp_addr = args->timestamp_addr;
+ 	job->type = args->type;
+ 	job->pvr_dev = pvr_dev;
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_job.h b/drivers/gpu/drm/imagination/pvr_job.h
+index 0ca003c5c..fbb1d18e6 100644
+--- a/drivers/gpu/drm/imagination/pvr_job.h
++++ b/drivers/gpu/drm/imagination/pvr_job.h
+@@ -83,6 +83,12 @@ struct pvr_job {
+ 	/** @hwrt: HWRT object. Will be NULL for compute and transfer jobs. */
+ 	struct pvr_hwrt_data *hwrt;
+ 
++	/**
++	 * @timestamp_addr: Device virtual address of the &struct drm_pvr_job_timestamp
++	 *                  to write when the job ends, or zero.
++	 */
++	u64 timestamp_addr;
++
+ 	/**
+ 	 * @has_pm_ref: True if the job has a power ref, thus forcing the GPU to stay on until
+ 	 * the job is done.
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index b6a60c5c8..d66f1bb95 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -376,14 +376,22 @@ static u32 ufo_cmds_size(u32 elem_count)
+ 
+ static u32 job_cmds_size(struct pvr_job *job, u32 ufo_wait_count)
+ {
++	const u32 timestamp_size = sizeof(struct rogue_fwif_ccb_cmd_post_timestamp);
++	u32 size;
++
+ 	/*
+ 	 * One UFO command per native fence this job will be waiting on (unless any are
+ 	 * signaled by the time the job is submitted), plus a command for the job itself,
+-	 * plus one UFO command for the fence signaling.
++	 * plus one for its timestamp, plus one UFO command for the fence signaling.
+ 	 */
+-	return ufo_cmds_size(ufo_wait_count) +
++	size = ufo_cmds_size(ufo_wait_count) +
+ 	       pvr_cccb_get_size_of_cmd_with_hdr(job->cmd_len) +
+ 	       ufo_cmds_size(1);
++
++	if (job->timestamp_addr)
++		size += pvr_cccb_get_size_of_cmd_with_hdr(timestamp_size);
++
++	return size;
+ }
+ 
+ static bool
+@@ -731,6 +739,16 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
+ 	pvr_cccb_write_command_with_header(cccb, job->fw_ccb_cmd_type, job->cmd_len, job->cmd,
+ 					   job->id, job->id);
+ 
++	/* The timestamp has to be written before the job fence is signaled. */
++	if (job->timestamp_addr) {
++		struct rogue_fwif_ccb_cmd_post_timestamp timestamp = {
++			.dev_addr = job->timestamp_addr,
++		};
++
++		pvr_cccb_write_command_with_header(cccb, ROGUE_FWIF_CCB_CMD_TYPE_POST_TIMESTAMP,
++						   sizeof(timestamp), &timestamp, 0, 0);
++	}
++
+ 	/* Update command to signal the job fence. */
+ 	pvr_fw_object_get_fw_addr(queue->timeline_ufo.fw_obj, &ufos[0].addr);
+ 	ufos[0].value = job->done_fence->seqno;
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+index 2f8daa93c..b7fdf2173 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+@@ -1552,6 +1552,15 @@ struct rogue_fwif_workest_fwccb_cmd {
+ 
+ #define ROGUE_FWIF_CCB_CMD_TYPE_PADDING (221U | ROGUE_CMD_MAGIC_DWORD_SHIFTED)
+ 
++/*
++ * Payload of ROGUE_FWIF_CCB_CMD_TYPE_POST_TIMESTAMP. Only for firmware with
++ * PVR_FW_FLAGS_TIMESTAMPS in its header.
++ */
++struct rogue_fwif_ccb_cmd_post_timestamp {
++	/* Device virtual address of a struct drm_pvr_job_timestamp. */
++	aligned_u64 dev_addr;
++} __aligned(8);
++
+ struct rogue_fwif_workest_kick_data {
+ 	/* Index for the KM Workload estimation return data array */
+ 	u16 return_data_index __aligned(8);
+diff --git a/include/uapi/drm/pvr_drm.h b/include/uapi/drm/pvr_drm.h
+index c4cbf9ef7..512514043 100644
+--- a/include/uapi/drm/pvr_drm.h
++++ b/include/uapi/drm/pvr_drm.h
+@@ -446,10 +446,23 @@ struct drm_pvr_dev_query_fw_info {
+ 	/** @minor_version: Minor version of the Firmware. */
+ 	__u16 minor_version;
+ 
+-	/** @_padding_4: Reserved. This field must be zeroed. */
+-	__u32 _padding_4;
++	/**
++	 * @flags: [IN/OUT] What the firmware supports, any of
++	 * ``DRM_PVR_FW_INFO_*``. This field must be zeroed before the call.
++	 */
++	__u32 flags;
+ };
+ 
++/**
++ * DOC: Flags for DRM_PVR_DEV_QUERY_FW_INFO_GET
++ *
++ * .. c:macro:: DRM_PVR_FW_INFO_TIMESTAMPS
++ *
++ *    The firmware can write the time when a job ends, see
++ *    &drm_pvr_job.timestamp_addr.
++ */
++#define DRM_PVR_FW_INFO_TIMESTAMPS _BITUL(0)
++
+ /**
+  * enum drm_pvr_dev_query - For use with &drm_pvr_ioctl_dev_query_args.type to
+  * indicate the type of the receiving container.
+@@ -1296,6 +1309,32 @@ struct drm_pvr_job {
+ 	 * Must be zero for non-render jobs.
+ 	 */
+ 	struct drm_pvr_hwrt_data_ref hwrt;
++
++	/**
++	 * @timestamp_addr: [IN] Address, in the VM context of the job, of a
++	 * &struct drm_pvr_job_timestamp that the firmware writes when the job
++	 * ends, before its syncs are signaled. Zero for no timestamp.
++	 *
++	 * Must be aligned to 16 bytes. It must be zero if
++	 * %DRM_PVR_DEV_QUERY_FW_INFO_GET doesn't return
++	 * %DRM_PVR_FW_INFO_TIMESTAMPS. Nothing is written if the GPU can't
++	 * write to the address.
++	 */
++	__u64 timestamp_addr;
++};
++
++/**
++ * struct drm_pvr_job_timestamp - What is written at &drm_pvr_job.timestamp_addr
++ */
++struct drm_pvr_job_timestamp {
++	/** @time_ns: Time when the job ended, in the clock %CLOCK_MONOTONIC_RAW. */
++	__u64 time_ns;
++
++	/** @available: Set to one after @time_ns is written. */
++	__u32 available;
++
++	/** @_padding_c: Written with zero. */
++	__u32 _padding_c;
+ };
+ 
+ /**
+-- 
+2.47.3
+

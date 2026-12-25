@@ -1,0 +1,59 @@
+From a73b3637966dea9959420484ad7de6403ab64d66 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:33:39 -0300
+Subject: [PATCH] pvr: fix gl_BaseVertex of consecutive draws, and draws
+ without instances
+
+The vertex shader kept the first vertex of the previous draw if nothing else
+changed. A draw with zero instances drew one, since the control stream only
+has the number of instances if there is more than one.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 138accd..78a9649 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -7481,8 +7481,8 @@ pvr_update_draw_state(struct pvr_cmd_buffer_state *const state,
+     *
+     * If base_instance changes then we only need to update the data section.
+     *
+-    * The only draw call state that doesn't really matter is the start vertex
+-    * as that is handled properly in the VDM state in all cases.
++    * The start vertex only matters if the vertex shader reads it, as it's
++    * handled properly in the VDM state in all cases.
+     */
+    if ((state->draw_state.draw_indexed != draw_state->draw_indexed) ||
+        (state->draw_state.draw_indirect != draw_state->draw_indirect) ||
+@@ -7493,6 +7493,14 @@ pvr_update_draw_state(struct pvr_cmd_buffer_state *const state,
+       state->dirty.draw_base_instance = true;
+    }
+ 
++   /* The vertex shader gets this one from the data section too. */
++   if (state->gfx_pipeline &&
++       state->gfx_pipeline->vs_data.common.sys_vals[SYSTEM_VALUE_BASE_VERTEX]
++             .count > 0 &&
++       state->draw_state.base_vertex != draw_state->base_vertex) {
++      state->dirty.draw_base_instance = true;
++   }
++
+    state->draw_state = *draw_state;
+ }
+ 
+@@ -10176,6 +10184,10 @@ static void pvr_draw(struct pvr_cmd_buffer *const cmd_buffer,
+    const struct pvr_graphics_pipeline *const pipeline = state->gfx_pipeline;
+    VkResult result;
+ 
++   /* The control stream can't have zero instances. */
++   if (!params->buffer && (!params->index_count || !params->instance_count))
++      return;
++
+    if (!state->xfb_state.is_active || !pipeline->capture_pipeline) {
+       result = pvr_write_prim_table(cmd_buffer, params);
+       if (result != VK_SUCCESS)
+-- 
+2.47.3
+

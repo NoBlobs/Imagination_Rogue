@@ -32,5 +32,5 @@ do not tell whether the cause is in the firmware or in Mesa.
 
 ## Open
 
-- The cause, and on which side it is: not looked at.
+- The cause, and on which side it is: not looked at. Found in Mesa, see E073.
 - The BXM-4-64 fails in the same way, but only from 12M triangles on (E003 of that GPU).

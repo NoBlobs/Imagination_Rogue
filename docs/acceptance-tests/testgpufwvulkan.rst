@@ -102,7 +102,10 @@ kernel log of the run has no fault, lockup or failed poll.
 
 The two skips are features Mesa ``pvr`` does not expose, with any firmware:
 ``dynamicRenderingLocalRead`` (``local-read``) and sparse residency
-(``sparse``).
+(``sparse``). Since 2026-12-24 the patches of ``patchs/patchs-mesa/patchs-vk1.4`` with
+``--exp all`` implement both: 51 pass, 0 fail, 0 skip on the BXE-2-32 and on the BXM-4-64.
+With version 0.4 and the patches of ``patchs-performance`` too, the BXM-4-64 gives 61 pass,
+0 fail (:exp:`36.56.104.183/E005`); the BXE-2-32 has not run that version yet.
 
 ``prio`` (3/3) and ``hwr`` (0/4):
 

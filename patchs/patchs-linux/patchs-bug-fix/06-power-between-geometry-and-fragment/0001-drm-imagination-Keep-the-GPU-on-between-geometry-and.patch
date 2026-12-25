@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 16:38:23 -0300
+Subject: [PATCH] drm/imagination: Keep the GPU on between geometry and
+ fragment
+
+A job holds a power reference until it is done. When the fragment job of
+a render is submitted later than its geometry job, for example because
+it still waits for a fence, nothing holds one in between, and runtime PM
+may power the GPU off once the autosuspend delay is over. The fragment
+job then fails with a page fault at address 0 or hangs: what the
+geometry job left in the GPU is lost. Seen with the free firmware on the
+SpacemiT K1 (BXE-2-32) and K3 (BXM-4-64), with the two jobs submitted
+150 ms apart and an autosuspend delay of 20 ms. Without the power-off the
+same jobs pass.
+
+Let the HWRT data hold a power reference from the geometry job until its
+fragment job is submitted, which holds its own from then on. A partial
+render does not end the render, so it does not release it. If the
+fragment job never comes, the reference is dropped with the HWRT dataset.
+
+System suspend is not covered: it does not look at the references.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_hwrt.c  | 47 +++++++++++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_hwrt.h  | 13 +++++++
+ drivers/gpu/drm/imagination/pvr_queue.c | 37 +++++++++++++++++++
+ 3 files changed, 97 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_hwrt.c b/drivers/gpu/drm/imagination/pvr_hwrt.c
+index d3e8831..914f20a 100644
+--- a/drivers/gpu/drm/imagination/pvr_hwrt.c
++++ b/drivers/gpu/drm/imagination/pvr_hwrt.c
+@@ -4,6 +4,7 @@
+ #include "pvr_free_list.h"
+ #include "pvr_hwrt.h"
+ #include "pvr_gem.h"
++#include "pvr_power.h"
+ #include "pvr_rogue_cr_defs_client.h"
+ #include "pvr_rogue_fwif.h"
+ 
+@@ -518,6 +519,9 @@ pvr_hwrt_dataset_release(struct kref *ref_count)
+ 		WARN_ON(pvr_fw_structure_cleanup(hwrt->pvr_dev, ROGUE_FWIF_CLEANUP_HWRTDATA,
+ 						 hwrt->data[i].fw_obj, 0));
+ 		hwrt_data_fini_fw_structure(hwrt, i);
++
++		/* The fragment job of the last geometry job never came. */
++		pvr_hwrt_data_release_pm_ref(&hwrt->data[i]);
+ 	}
+ 
+ 	hwrt_fini_common_fw_structure(hwrt);
+@@ -556,3 +560,46 @@ pvr_hwrt_dataset_put(struct pvr_hwrt_dataset *hwrt)
+ 	if (hwrt)
+ 		kref_put(&hwrt->ref_count, pvr_hwrt_dataset_release);
+ }
++
++/**
++ * pvr_hwrt_data_get_pm_ref() - Keep the GPU on until the geometry is rendered
++ * @hwrt: HWRT data that a geometry job is about to write.
++ *
++ * The parameter memory of a render does not survive a power-off between its
++ * geometry and its fragment job. Hold one power reference, however many geometry
++ * jobs the render has, until pvr_hwrt_data_release_pm_ref() is called for its
++ * fragment job or the HWRT dataset is destroyed.
++ *
++ * Return:
++ *  * 0 on success, or
++ *  * Any error returned by pvr_power_get().
++ */
++int
++pvr_hwrt_data_get_pm_ref(struct pvr_hwrt_data *hwrt)
++{
++	struct pvr_device *pvr_dev = hwrt->hwrt_dataset->pvr_dev;
++	int err;
++
++	err = pvr_power_get(pvr_dev);
++	if (err)
++		return err;
++
++	/* An earlier geometry job of this render already holds it. */
++	if (atomic_xchg(&hwrt->has_pm_ref, 1))
++		pvr_power_put(pvr_dev);
++
++	return 0;
++}
++
++/**
++ * pvr_hwrt_data_release_pm_ref() - Drop the reference of pvr_hwrt_data_get_pm_ref()
++ * @hwrt: HWRT data.
++ *
++ * Does nothing if @hwrt holds no power reference.
++ */
++void
++pvr_hwrt_data_release_pm_ref(struct pvr_hwrt_data *hwrt)
++{
++	if (atomic_xchg(&hwrt->has_pm_ref, 0))
++		pvr_power_put(hwrt->hwrt_dataset->pvr_dev);
++}
+diff --git a/drivers/gpu/drm/imagination/pvr_hwrt.h b/drivers/gpu/drm/imagination/pvr_hwrt.h
+index 7c215e2..980e555 100644
+--- a/drivers/gpu/drm/imagination/pvr_hwrt.h
++++ b/drivers/gpu/drm/imagination/pvr_hwrt.h
+@@ -4,6 +4,7 @@
+ #ifndef PVR_HWRT_H
+ #define PVR_HWRT_H
+ 
++#include <linux/atomic.h>
+ #include <linux/compiler_attributes.h>
+ #include <linux/kref.h>
+ #include <linux/list.h>
+@@ -49,6 +50,12 @@ struct pvr_hwrt_data {
+ 
+ 	/** @hwrt_dataset: Back pointer to owning HWRT dataset. */
+ 	struct pvr_hwrt_dataset *hwrt_dataset;
++
++	/**
++	 * @has_pm_ref: Not zero while this HWRT data holds a power ref, which keeps the GPU
++	 * on from a geometry job to the fragment job that renders it.
++	 */
++	atomic_t has_pm_ref;
+ };
+ 
+ /**
+@@ -115,6 +122,12 @@ pvr_hwrt_dataset_lookup(struct pvr_file *pvr_file, u32 handle)
+ void
+ pvr_hwrt_dataset_put(struct pvr_hwrt_dataset *hwrt);
+ 
++int
++pvr_hwrt_data_get_pm_ref(struct pvr_hwrt_data *hwrt);
++
++void
++pvr_hwrt_data_release_pm_ref(struct pvr_hwrt_data *hwrt);
++
+ /**
+  * pvr_hwrt_data_lookup() - Lookup HWRT data pointer from handle and index
+  * @pvr_file: Pointer to pvr_file structure.
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index 24a8645..00a841a 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -9,6 +9,7 @@
+ #include "pvr_context.h"
+ #include "pvr_device.h"
+ #include "pvr_drv.h"
++#include "pvr_hwrt.h"
+ #include "pvr_job.h"
+ #include "pvr_queue.h"
+ #include "pvr_trace.h"
+@@ -737,6 +738,38 @@ static void pvr_queue_submit_job_to_cccb(struct pvr_job *job)
+ 					   sizeof(ufos[0]), ufos, 0, 0);
+ }
+ 
++/**
++ * pvr_queue_update_hwrt_pm_ref() - Keep the GPU on between geometry and fragment
++ * @job: Job about to be submitted to the firmware, with its paired job if it has one.
++ *
++ * Each job holds a power ref only until it is done. When the fragment job of a render is
++ * submitted later than its geometry job, for example because it waits for a fence, the GPU
++ * could be powered off in between, which loses the geometry. The HWRT data holds a ref for
++ * that time. It must be called with the power refs of the jobs already taken.
++ *
++ * Return:
++ *  * 0 on success, or
++ *  * Any error returned by pvr_hwrt_data_get_pm_ref().
++ */
++static int pvr_queue_update_hwrt_pm_ref(struct pvr_job *job)
++{
++	struct pvr_job *frag_job = job->type == DRM_PVR_JOB_TYPE_FRAGMENT ? job : job->paired_job;
++
++	/*
++	 * From here on the ref of the fragment job is enough. A partial render is not the
++	 * end of the render: the fragment job is still to come.
++	 */
++	if (frag_job && frag_job->fw_ccb_cmd_type == ROGUE_FWIF_CCB_CMD_TYPE_FRAG) {
++		pvr_hwrt_data_release_pm_ref(frag_job->hwrt);
++		return 0;
++	}
++
++	if (job->type == DRM_PVR_JOB_TYPE_GEOMETRY)
++		return pvr_hwrt_data_get_pm_ref(job->hwrt);
++
++	return 0;
++}
++
+ /**
+  * pvr_queue_run_job() - Submit a job to the FW.
+  * @sched_job: The job to submit.
+@@ -780,6 +813,10 @@ static struct dma_fence *pvr_queue_run_job(struct drm_sched_job *sched_job)
+ 			return ERR_PTR(err);
+ 	}
+ 
++	err = pvr_queue_update_hwrt_pm_ref(job);
++	if (WARN_ON(err))
++		return ERR_PTR(err);
++
+ 	/* Submit our job to the CCCB */
+ 	pvr_queue_submit_job_to_cccb(job);
+ 
+-- 
+2.47.3
+

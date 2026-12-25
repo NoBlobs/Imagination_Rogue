@@ -18,6 +18,9 @@ import sys
 FW_BLOCK = 4096
 INFO_VERSION = 3
 FLAGS_OPEN_SOURCE = 1 << 0
+# Local to this repository: the firmware writes timestamps (POST_TIMESTAMP with the payload of
+# struct cmd_post_timestamp, src/include/fwif.h). See patchs/patchs-linux/patchs-vk1.4/03-*.
+FLAGS_TIMESTAMPS = 1 << 31
 FW_BUILD = 1  # build number in the header; major.minor (the FWIF ABI) comes from --fwif
 
 # enum pvr_fw_section_id / pvr_fw_section_type (pvr_fw_info.h)
@@ -153,13 +156,13 @@ def main():
     ap.add_argument("--layout", required=True)
     ap.add_argument("--bvnc", required=True, help="per-BVNC header, src/bvnc/<bvnc>/bvnc.h")
     ap.add_argument("--fwif", required=True,
-                    help="FWIF ABI version major.minor (1.1 = render-target arrays, Q27)")
+                    help="FWIF ABI version major.minor (1.1 = render-target arrays, Q27; 1.2 = 1.1 and what this repository adds to it)")
     ap.add_argument("elf")
     ap.add_argument("out")
     a = ap.parse_args()
     m = re.fullmatch(r"(\d+)\.(\d+)", a.fwif)
     if not m:
-        sys.exit(f"--fwif {a.fwif!r}: expected major.minor, e.g. 1.1")
+        sys.exit(f"--fwif {a.fwif!r}: expected major.minor, e.g. 1.2")
     fw_major, fw_minor = int(m.group(1)), int(m.group(2))
 
     L = parse_layout(a.layout)
@@ -176,7 +179,7 @@ def main():
     b, v, n, c = bvnc_t
     bvnc = (b << 48) | (v << 32) | (n << 16) | c
     hdr = struct.pack("<4IQ2I2H3I", INFO_VERSION, 48, len(ents), 24, bvnc, 4096,
-                      FLAGS_OPEN_SOURCE, fw_major, fw_minor, FW_BUILD,
+                      FLAGS_OPEN_SOURCE | FLAGS_TIMESTAMPS, fw_major, fw_minor, FW_BUILD,
                       len(dinfo), 0)
     assert len(hdr) == 48
     tbl = b"".join(struct.pack("<6I", *e) for e in ents)

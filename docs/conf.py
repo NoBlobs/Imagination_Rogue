@@ -169,7 +169,7 @@ html_js_files = ["theme_persist.js"]
 #   :exp:`36.56.104.183/E001`       an experiment of another BVNC
 #   :lr:`36.29.52.182/data/x.txt`   file or directory under docs/logRefs/
 # ---------------------------------------------------------------------------
-REPO_URL = "https://github.com/NoBlobs/Imagination_BXE-2-32"
+REPO_URL = "https://github.com/NoBlobs/Imagination_Rogue"
 REPO_BRANCH = "main"
 # submodule path -> its GitHub repository
 DOCSCLEAN = {

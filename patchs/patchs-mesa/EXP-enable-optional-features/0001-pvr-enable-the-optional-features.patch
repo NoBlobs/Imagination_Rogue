@@ -1,0 +1,269 @@
+From bf24c831452d67fa948c37811b792ba283fb26d5 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:20:44 -0300
+Subject: [PATCH] pvr: enable the optional features
+
+These are not required by Vulkan 1.4: 64-bit integers, 16-bit floats and
+small types everywhere, ASTC, replayable buffer addresses, host image
+copies, descriptor indexing, the draw count, stores in vertex shaders,
+multiple viewports, dual source blending, multisample storage images, the
+minimum and maximum filters, the minimum LOD, the line rasterization modes
+and polygons that are drawn as lines or points.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 103 +++++++++++--------
+ 1 file changed, 58 insertions(+), 45 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 72287c8..80c9f64 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -138,6 +138,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .KHR_descriptor_update_template = true,
+       .KHR_device_group = true,
+       .KHR_driver_properties = true,
++      .KHR_draw_indirect_count = true,
+       .KHR_dynamic_rendering = true,
+       .KHR_external_fence = true,
+       .KHR_external_fence_fd = true,
+@@ -209,6 +210,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .EXT_depth_clamp_control = true,
+       .EXT_depth_clip_control = true,
+       .EXT_depth_clip_enable = true,
++      .EXT_descriptor_indexing = true,
+       .EXT_device_address_binding_report = true,
+       .EXT_device_memory_report = true,
+       .EXT_display_control = PVR_USE_WSI_PLATFORM_DISPLAY,
+@@ -220,6 +222,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .EXT_global_priority = true,
+       .EXT_global_priority_query = true,
+       .EXT_graphics_pipeline_library = true,
++      .EXT_host_image_copy = true,
+       .EXT_host_query_reset = true,
+       .EXT_image_2d_view_of_3d = true,
+       .EXT_image_drm_format_modifier = true,
+@@ -239,12 +242,14 @@ static void pvr_physical_device_get_supported_extensions(
+       .EXT_queue_family_foreign = true,
+       .EXT_rasterization_order_attachment_access = true,
+       .EXT_robustness2 = true,
++      .EXT_sampler_filter_minmax = true,
+       .EXT_scalar_block_layout = true,
+       .EXT_separate_stencil_usage = true,
+       .EXT_shader_demote_to_helper_invocation = true,
+       .EXT_shader_replicated_composites = true,
+       .EXT_shader_subgroup_ballot = true,
+       .EXT_shader_subgroup_vote = true,
++      .EXT_shader_viewport_index_layer = true,
+       .EXT_subgroup_size_control = true,
+       .EXT_texel_buffer_alignment = true,
+       .EXT_tooling_info = true,
+@@ -274,30 +279,30 @@ static void pvr_physical_device_get_supported_features(
+       .geometryShader = false,
+       .tessellationShader = false,
+       .sampleRateShading = true,
+-      .dualSrcBlend = false,
++      .dualSrcBlend = true,
+       .logicOp = true,
+       .multiDrawIndirect = true,
+       .drawIndirectFirstInstance = true,
+       .depthClamp = true,
+       .depthBiasClamp = true,
+-      .fillModeNonSolid = false,
++      .fillModeNonSolid = true,
+       .depthBounds = false,
+       .wideLines = true,
+       .largePoints = true,
+       .alphaToOne = true,
+-      .multiViewport = false,
++      .multiViewport = true,
+       .samplerAnisotropy = true,
+       .textureCompressionETC2 = true,
+-      .textureCompressionASTC_LDR = false,
++      .textureCompressionASTC_LDR = true,
+       .textureCompressionBC = false,
+       .occlusionQueryPrecise = true,
+       .pipelineStatisticsQuery = false,
+-      .vertexPipelineStoresAndAtomics = false,
++      .vertexPipelineStoresAndAtomics = true,
+       .fragmentStoresAndAtomics = true,
+       .shaderTessellationAndGeometryPointSize = false,
+       .shaderImageGatherExtended = true,
+       .shaderStorageImageExtendedFormats = true,
+-      .shaderStorageImageMultisample = false,
++      .shaderStorageImageMultisample = true,
+       .shaderStorageImageReadWithoutFormat = true,
+       .shaderStorageImageWriteWithoutFormat = true,
+       .shaderUniformBufferArrayDynamicIndexing = true,
+@@ -307,10 +312,10 @@ static void pvr_physical_device_get_supported_features(
+       .shaderClipDistance = true,
+       .shaderCullDistance = true,
+       .shaderFloat64 = false,
+-      .shaderInt64 = false,
++      .shaderInt64 = true,
+       .shaderInt16 = false,
+       .shaderResourceResidency = false,
+-      .shaderResourceMinLod = false,
++      .shaderResourceMinLod = true,
+       .sparseBinding = false,
+       .sparseResidencyBuffer = false,
+       .sparseResidencyImage2D = false,
+@@ -320,55 +325,55 @@ static void pvr_physical_device_get_supported_features(
+       .sparseResidency8Samples = false,
+       .sparseResidency16Samples = false,
+       .sparseResidencyAliased = false,
+-      .variableMultisampleRate = false,
+-      .inheritedQueries = false,
++      .variableMultisampleRate = true,
++      .inheritedQueries = true,
+ 
+       /* Vulkan 1.1 */
+       .storageBuffer16BitAccess = false,
+-      .uniformAndStorageBuffer16BitAccess = false,
+-      .storagePushConstant16 = false,
+-      .storageInputOutput16 = false,
++      .uniformAndStorageBuffer16BitAccess = true,
++      .storagePushConstant16 = true,
++      .storageInputOutput16 = true,
+       .variablePointers = false,
+       .protectedMemory = false,
+       .samplerYcbcrConversion = true,
+ 
+       /* Vulkan 1.2 */
+       .samplerMirrorClampToEdge = true,
+-      .drawIndirectCount = false,
++      .drawIndirectCount = true,
+       .storageBuffer8BitAccess = false,
+-      .uniformAndStorageBuffer8BitAccess = false,
+-      .storagePushConstant8 = false,
++      .uniformAndStorageBuffer8BitAccess = true,
++      .storagePushConstant8 = true,
+       .shaderBufferInt64Atomics = false,
+       .shaderSharedInt64Atomics = false,
+-      .shaderFloat16 = false,
++      .shaderFloat16 = true,
+       .shaderInt8 = false,
+-      .descriptorIndexing = false,
++      .descriptorIndexing = true,
+       .shaderInputAttachmentArrayDynamicIndexing = true,
+       .shaderUniformTexelBufferArrayDynamicIndexing = true,
+       .shaderStorageTexelBufferArrayDynamicIndexing = true,
+-      .shaderUniformBufferArrayNonUniformIndexing = false,
+-      .shaderSampledImageArrayNonUniformIndexing = false,
+-      .shaderStorageBufferArrayNonUniformIndexing = false,
+-      .shaderStorageImageArrayNonUniformIndexing = false,
+-      .shaderInputAttachmentArrayNonUniformIndexing = false,
+-      .shaderUniformTexelBufferArrayNonUniformIndexing = false,
+-      .shaderStorageTexelBufferArrayNonUniformIndexing = false,
+-      .descriptorBindingUniformBufferUpdateAfterBind = false,
+-      .descriptorBindingSampledImageUpdateAfterBind = false,
+-      .descriptorBindingStorageImageUpdateAfterBind = false,
+-      .descriptorBindingStorageBufferUpdateAfterBind = false,
+-      .descriptorBindingUniformTexelBufferUpdateAfterBind = false,
+-      .descriptorBindingStorageTexelBufferUpdateAfterBind = false,
+-      .descriptorBindingUpdateUnusedWhilePending = false,
+-      .descriptorBindingPartiallyBound = false,
+-      .descriptorBindingVariableDescriptorCount = false,
+-      .runtimeDescriptorArray = false,
+-      .samplerFilterMinmax = false,
++      .shaderUniformBufferArrayNonUniformIndexing = true,
++      .shaderSampledImageArrayNonUniformIndexing = true,
++      .shaderStorageBufferArrayNonUniformIndexing = true,
++      .shaderStorageImageArrayNonUniformIndexing = true,
++      .shaderInputAttachmentArrayNonUniformIndexing = true,
++      .shaderUniformTexelBufferArrayNonUniformIndexing = true,
++      .shaderStorageTexelBufferArrayNonUniformIndexing = true,
++      .descriptorBindingUniformBufferUpdateAfterBind = true,
++      .descriptorBindingSampledImageUpdateAfterBind = true,
++      .descriptorBindingStorageImageUpdateAfterBind = true,
++      .descriptorBindingStorageBufferUpdateAfterBind = true,
++      .descriptorBindingUniformTexelBufferUpdateAfterBind = true,
++      .descriptorBindingStorageTexelBufferUpdateAfterBind = true,
++      .descriptorBindingUpdateUnusedWhilePending = true,
++      .descriptorBindingPartiallyBound = true,
++      .descriptorBindingVariableDescriptorCount = true,
++      .runtimeDescriptorArray = true,
++      .samplerFilterMinmax = true,
+       .vulkanMemoryModel = true,
+       .vulkanMemoryModelDeviceScope = true,
+-      .vulkanMemoryModelAvailabilityVisibilityChains = false,
+-      .shaderOutputViewportIndex = false,
+-      .shaderOutputLayer = false,
++      .vulkanMemoryModelAvailabilityVisibilityChains = true,
++      .shaderOutputViewportIndex = true,
++      .shaderOutputLayer = true,
+       .subgroupBroadcastDynamicId = true,
+ 
+       /* VK_EXT_depth_clamp_zero_one / VK_KHR_depth_clamp_zero_one */
+@@ -534,7 +539,7 @@ static void pvr_physical_device_get_supported_features(
+ 
+       /* Vulkan 1.2 / VK_KHR_buffer_device_address */
+       .bufferDeviceAddress = true,
+-      .bufferDeviceAddressCaptureReplay = false,
++      .bufferDeviceAddressCaptureReplay = true,
+       .bufferDeviceAddressMultiDevice = false,
+ 
+       /* VK_KHR_shader_expect_assume */
+@@ -617,6 +622,11 @@ static void pvr_physical_device_get_supported_features(
+ 
+       /* VK_KHR_line_rasterization */
+       .bresenhamLines = true,
++      .rectangularLines = true,
++      .smoothLines = true,
++      .stippledRectangularLines = true,
++      .stippledBresenhamLines = true,
++      .stippledSmoothLines = true,
+ 
+       /* VK_EXT_zero_initialize_device_memory */
+       .zeroInitializeDeviceMemory = true,
+@@ -624,6 +634,9 @@ static void pvr_physical_device_get_supported_features(
+       /* Vulkan 1.2 / VK_KHR_dynamic_rendering */
+       .dynamicRendering = true,
+ 
++      /* Vulkan 1.4 / VK_EXT_host_image_copy */
++      .hostImageCopy = true,
++
+       /* VK_KHR_pipeline_executable_properties */
+       .pipelineExecutableInfo = true,
+ 
+@@ -804,7 +817,7 @@ static bool pvr_physical_device_get_properties(
+       /* Fragment Shader Limits */
+       .maxFragmentInputComponents = 64U,
+       .maxFragmentOutputAttachments = PVR_MAX_COLOR_ATTACHMENTS,
+-      .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
++      .maxFragmentDualSrcAttachments = 1U,
+       .maxFragmentCombinedOutputResources = 16U,
+ 
+       /* Compute Shader Limits */
+@@ -830,7 +843,7 @@ static bool pvr_physical_device_get_properties(
+       .maxDrawIndirectCount = 2U * 1024U * 1024U * 1024U,
+       .maxSamplerLodBias = 16.0f,
+       .maxSamplerAnisotropy = 16.0f, /* Requires samplerAnisotropy */
+-      .maxViewports = 1U, /* Requires multiViewport */
++      .maxViewports = PVR_MAX_VIEWPORTS,
+ 
+       .maxViewportDimensions[0] = max_render_size,
+       .maxViewportDimensions[1] = max_render_size,
+@@ -869,7 +882,7 @@ static bool pvr_physical_device_get_properties(
+       .sampledImageIntegerSampleCounts = max_sample_bits,
+       .sampledImageDepthSampleCounts = max_sample_bits,
+       .sampledImageStencilSampleCounts = max_sample_bits,
+-      .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT, /* Requires shaderStorageImageMultisample */
++      .storageImageSampleCounts = max_sample_bits,
+       .maxSampleMaskWords = 1U,
+       .timestampComputeAndGraphics = dev_runtime_info->fw_info.has_timestamps,
+       /* The firmware converts its timer to nanoseconds. */
+@@ -965,8 +978,8 @@ static bool pvr_physical_device_get_properties(
+          PVR_MAX_UPDATE_AFTER_BIND_DESCRIPTORS,
+       .maxDescriptorSetUpdateAfterBindInputAttachments =
+          PVR_MAX_PER_STAGE_INPUT_ATTACHMENTS,
+-      .filterMinmaxSingleComponentFormats = false,
+-      .filterMinmaxImageComponentMapping = false,
++      .filterMinmaxSingleComponentFormats = true,
++      .filterMinmaxImageComponentMapping = true,
+       .framebufferIntegerColorSampleCounts = max_sample_bits,
+ 
+       /* Vulkan 1.0 / VK_KHR_maintenance2 */
+-- 
+2.47.3
+

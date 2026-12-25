@@ -1,0 +1,745 @@
+From 2626e3d7429bc75fcda09f62376d06f039e3947a Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 08:11:13 -0300
+Subject: [PATCH] pvr: implement sparse binding
+
+Buffers can be partially resident, images need all of their memory before they
+are used.
+
+The powervr kernel driver replaces what is mapped in a range, so it doesn't need
+changes. All the address space of a sparse resource is always mapped: the parts
+without memory use a buffer of 2 MiB that all of them share, as many times as
+needed. An access to them is then safe, but it can read what another one wrote,
+so residencyNonResidentStrict is not supported.
+
+The CPU binds the memory, in vk_queue::driver_submit, after it waits for the
+semaphores. Use the common vkQueueBindSparse for that.
+
+The features are not enabled yet.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_queue.c       |  82 +++++++-
+ src/imagination/vulkan/pvr_buffer.h           |   5 +
+ src/imagination/vulkan/pvr_device.c           |  66 ++++++-
+ src/imagination/vulkan/pvr_device.h           |   5 +
+ src/imagination/vulkan/pvr_formats.c          |  15 +-
+ src/imagination/vulkan/pvr_image.c            |  21 ++
+ src/imagination/vulkan/pvr_physical_device.c  |  11 +-
+ .../vulkan/winsys/powervr/pvr_drm.c           |  10 +
+ .../vulkan/winsys/powervr/pvr_drm.h           |   7 +
+ .../vulkan/winsys/powervr/pvr_drm_bo.c        | 183 ++++++++++++++++++
+ .../vulkan/winsys/powervr/pvr_drm_bo.h        |  14 ++
+ src/imagination/vulkan/winsys/pvr_winsys.h    |  22 +++
+ 12 files changed, 424 insertions(+), 17 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 1671e7a8102..62d9ca16032 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -38,9 +38,11 @@
+ #include <unistd.h>
+ #include <vulkan/vulkan.h>
+ 
++#include "pvr_buffer.h"
+ #include "pvr_cmd_buffer.h"
+ #include "pvr_device.h"
+ #include "pvr_entrypoints.h"
++#include "pvr_image.h"
+ #include "pvr_job_compute.h"
+ #include "pvr_job_context.h"
+ #include "pvr_job_render.h"
+@@ -1080,6 +1082,73 @@ err_free_waits:
+    return result;
+ }
+ 
++static VkResult pvr_bind_sparse(struct pvr_device *device,
++                                struct pvr_winsys_vma *vma,
++                                uint32_t bind_count,
++                                const VkSparseMemoryBind *binds)
++{
++   for (uint32_t i = 0; i < bind_count; i++) {
++      VK_FROM_HANDLE(pvr_device_memory, mem, binds[i].memory);
++      VkResult result;
++
++      result = device->ws->ops->sparse_vma_bind(vma,
++                                                binds[i].resourceOffset,
++                                                mem ? mem->bo : NULL,
++                                                binds[i].memoryOffset,
++                                                binds[i].size);
++      if (result != VK_SUCCESS)
++         return vk_error(device, result);
++   }
++
++   return VK_SUCCESS;
++}
++
++/* The memory is bound by the CPU. Sparse binds are only ordered with other work
++ * by the semaphores and the fence, so nothing else has to be waited for.
++ */
++static VkResult pvr_process_sparse_binds(struct pvr_queue *queue,
++                                         struct vk_queue_submit *submit)
++{
++   struct pvr_device *device = queue->device;
++   VkResult result;
++
++   assert(submit->command_buffer_count == 0);
++   assert(submit->image_bind_count == 0);
++
++   result = vk_sync_wait_many(&device->vk,
++                              submit->wait_count,
++                              submit->waits,
++                              VK_SYNC_WAIT_COMPLETE,
++                              UINT64_MAX);
++   if (result != VK_SUCCESS)
++      return result;
++
++   for (uint32_t i = 0; i < submit->buffer_bind_count; i++) {
++      const VkSparseBufferMemoryBindInfo *info = &submit->buffer_binds[i];
++      VK_FROM_HANDLE(pvr_buffer, buffer, info->buffer);
++
++      result =
++         pvr_bind_sparse(device, buffer->vma, info->bindCount, info->pBinds);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   for (uint32_t i = 0; i < submit->image_opaque_bind_count; i++) {
++      const VkSparseImageOpaqueMemoryBindInfo *info =
++         &submit->image_opaque_binds[i];
++      VK_FROM_HANDLE(pvr_image, image, info->image);
++
++      result =
++         pvr_bind_sparse(device, image->vma, info->bindCount, info->pBinds);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   return vk_sync_signal_many(&device->vk,
++                              submit->signal_count,
++                              submit->signals);
++}
++
+ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+                                         struct vk_queue_submit *submit)
+ {
+@@ -1087,6 +1156,11 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+    struct pvr_device *device = driver_queue->device;
+    VkResult result;
+ 
++   if (submit->buffer_bind_count || submit->image_opaque_bind_count ||
++       submit->image_bind_count) {
++      return pvr_process_sparse_binds(driver_queue, submit);
++   }
++
+    result = pvr_clear_last_submits_syncs(driver_queue);
+    if (result != VK_SUCCESS)
+       return result;
+@@ -1121,11 +1195,3 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
+ 
+    return VK_SUCCESS;
+ }
+-
+-VkResult PVR_PER_ARCH(QueueBindSparse)(VkQueue _queue,
+-                                       uint32_t bindInfoCount,
+-                                       const VkBindSparseInfo *pBindInfo,
+-                                       VkFence fence)
+-{
+-   return VK_SUCCESS;
+-}
+diff --git a/src/imagination/vulkan/pvr_buffer.h b/src/imagination/vulkan/pvr_buffer.h
+index 90111248ae9..59ff1f15510 100644
+--- a/src/imagination/vulkan/pvr_buffer.h
++++ b/src/imagination/vulkan/pvr_buffer.h
+@@ -25,6 +25,11 @@
+  */
+ #define PVR_BUFFER_MEMORY_PADDING_SIZE 4
+ 
++/* Granularity of the memory that is bound to sparse resources. The size of the
++ * standard sparse image blocks.
++ */
++#define PVR_SPARSE_BLOCK_SIZE (64U * 1024U)
++
+ struct pvr_buffer {
+    struct vk_buffer vk;
+ 
+diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
+index d353bfa3d3c..4fd0d5e36b8 100644
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -576,10 +576,41 @@ err_out:
+ 
+ void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma)
+ {
++   if (vma->is_sparse) {
++      device->ws->ops->sparse_vma_free(vma);
++      return;
++   }
++
+    device->ws->ops->vma_unmap(vma);
+    device->ws->ops->heap_free(vma);
+ }
+ 
++/* Allocates the address space of a sparse resource, without memory. */
++VkResult pvr_alloc_sparse(struct pvr_device *device,
++                          VkDeviceSize size,
++                          struct pvr_winsys_vma **const vma_out,
++                          pvr_dev_addr_t *const dev_addr_out)
++{
++   VkResult result;
++
++   /* The hardware can read a bit more than the resource. Other resources have
++    * memory for that, see pvr_GetBufferMemoryRequirements2(), but here the
++    * memory is bound by the application, so add address space.
++    */
++   size = align64(size, PVR_SPARSE_BLOCK_SIZE) + PVR_SPARSE_BLOCK_SIZE;
++
++   result = device->ws->ops->sparse_vma_alloc(device->heaps.general_heap,
++                                              size,
++                                              PVR_SPARSE_BLOCK_SIZE,
++                                              vma_out);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *dev_addr_out = (*vma_out)->dev_addr;
++
++   return VK_SUCCESS;
++}
++
+ VkResult pvr_BindBufferMemory2(VkDevice _device,
+                                uint32_t bindInfoCount,
+                                const VkBindBufferMemoryInfo *pBindInfos)
+@@ -760,6 +791,27 @@ VkResult pvr_CreateBuffer(VkDevice _device,
+    assert(buffer->vk.usage != 0);
+    buffer->alignment = alignment;
+ 
++   if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
++      VkResult result;
++
++      buffer->alignment = PVR_SPARSE_BLOCK_SIZE;
++
++      result = pvr_alloc_sparse(device,
++                                buffer->vk.size,
++                                &buffer->vma,
++                                &buffer->dev_addr);
++      if (result != VK_SUCCESS) {
++         vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
++         return result;
++      }
++
++      pvr_address_binding_report(device,
++                                 &buffer->vk.base,
++                                 buffer->vma->dev_addr.addr,
++                                 buffer->vma->size,
++                                 VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
++   }
++
+    *pBuffer = pvr_buffer_to_handle(buffer);
+ 
+    return VK_SUCCESS;
+@@ -1025,9 +1077,10 @@ void pvr_GetBufferMemoryRequirements2(
+ 
+    size = buffer->vk.size;
+ 
+-   if (size % device->ws->page_size == 0 ||
+-       size % device->ws->page_size >
+-          device->ws->page_size - PVR_BUFFER_MEMORY_PADDING_SIZE) {
++   if (!(buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) &&
++       (size % device->ws->page_size == 0 ||
++        size % device->ws->page_size >
++           device->ws->page_size - PVR_BUFFER_MEMORY_PADDING_SIZE)) {
+       /* TODO: We can save memory by having one extra virtual page mapped
+        * in and having the first and last virtual page mapped to the first
+        * physical address.
+@@ -1066,7 +1119,10 @@ void pvr_GetDeviceBufferMemoryRequirements(
+ 
+    /* Initialize a minimal buffer structure */
+    vk_buffer_init(&device->vk, &buffer.vk, pInfo->pCreateInfo);
+-   buffer.alignment = device->pdevice->ws->page_size;
++   buffer.alignment =
++      (buffer.vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT)
++         ? PVR_SPARSE_BLOCK_SIZE
++         : device->pdevice->ws->page_size;
+ 
+    VkBufferMemoryRequirementsInfo2 buffer_info = {
+       .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+@@ -1107,7 +1163,7 @@ void pvr_GetDeviceImageSparseMemoryRequirements(
+    uint32_t *pSparseMemoryRequirementCount,
+    VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
+ {
+-   /* Sparse images are not yet supported */
++   /* Partially resident images are not supported. */
+    *pSparseMemoryRequirementCount = 0;
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index cf3dbbf4118..97fef398816 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -244,6 +244,11 @@ VkResult pvr_bind_memory(struct pvr_device *device,
+                          pvr_dev_addr_t *const dev_addr_out);
+ void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma);
+ 
++VkResult pvr_alloc_sparse(struct pvr_device *device,
++                          VkDeviceSize size,
++                          struct pvr_winsys_vma **const vma_out,
++                          pvr_dev_addr_t *const dev_addr_out);
++
+ VkResult pvr_gpu_upload(struct pvr_device *device,
+                         struct pvr_winsys_heap *heap,
+                         const void *data,
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index f45396a0bf8..125a136c812 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -631,6 +631,15 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+       }
+    }
+ 
++   /* Sparse images need memory for all of the image before they are used. */
++   if (info->flags & (VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
++                      VK_IMAGE_CREATE_SPARSE_ALIASED_BIT) ||
++       (info->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT &&
++        !pdevice->vk.supported_features.sparseBinding)) {
++      result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
++      goto err_unsupported_format;
++   }
++
+    tiling_features2 =
+       pvr_get_image_format_features2(pdevice, info->format, tiling);
+    if (tiling_features2 == 0) {
+@@ -895,7 +904,7 @@ void pvr_GetPhysicalDeviceSparseImageFormatProperties(
+    uint32_t *pNumProperties,
+    VkSparseImageFormatProperties *pProperties)
+ {
+-   /* Sparse images are not yet supported. */
++   /* Partially resident images are not supported. */
+    *pNumProperties = 0;
+ }
+ 
+@@ -905,7 +914,7 @@ void pvr_GetPhysicalDeviceSparseImageFormatProperties2(
+    uint32_t *pPropertyCount,
+    VkSparseImageFormatProperties2 *pProperties)
+ {
+-   /* Sparse images are not yet supported. */
++   /* Partially resident images are not supported. */
+    *pPropertyCount = 0;
+ }
+ 
+@@ -922,7 +931,7 @@ void pvr_GetPhysicalDeviceExternalBufferProperties(
+     */
+    assert(pExternalBufferInfo->handleType != 0);
+ 
+-   /* All of the current flags are for sparse which we don't support. */
++   /* All of the current flags are for sparse, which can't be external. */
+    if (pExternalBufferInfo->flags)
+       goto unsupported;
+ 
+diff --git a/src/imagination/vulkan/pvr_image.c b/src/imagination/vulkan/pvr_image.c
+index 521240b7de5..e75caf762a2 100644
+--- a/src/imagination/vulkan/pvr_image.c
++++ b/src/imagination/vulkan/pvr_image.c
+@@ -279,6 +279,23 @@ VkResult pvr_CreateImage(VkDevice _device,
+ 
+    pvr_image_init(device, pCreateInfo, image);
+ 
++   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) {
++      VkResult result = pvr_alloc_sparse(device,
++                                         image->total_size,
++                                         &image->vma,
++                                         &image->dev_addr);
++      if (result != VK_SUCCESS) {
++         vk_image_destroy(&device->vk, pAllocator, &image->vk);
++         return result;
++      }
++
++      pvr_address_binding_report(device,
++                                 &image->vk.base,
++                                 image->vma->dev_addr.addr,
++                                 image->vma->size,
++                                 VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
++   }
++
+    *pImage = pvr_image_to_handle(image);
+ 
+    return VK_SUCCESS;
+@@ -320,6 +337,10 @@ void pvr_image_init(struct pvr_device *device,
+    pvr_image_init_memlayout(image);
+    pvr_image_init_physical_extent(image, pCreateInfo, pbe_stride_align);
+    pvr_image_setup_mip_levels(image);
++
++   /* This is only the alignment of the memory, it doesn't change the layout. */
++   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)
++      image->alignment = PVR_SPARSE_BLOCK_SIZE;
+ }
+ 
+ void pvr_image_fini(struct pvr_device *device, struct pvr_image *image)
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index b0807854a41..3c7d4243308 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -706,7 +706,11 @@ static bool pvr_physical_device_get_properties(
+       .maxMemoryAllocationCount = 4096U,
+       .maxSamplerAllocationCount = 4000U,
+       .bufferImageGranularity = 1U,
+-      .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
++      /* Half of the general heap. All of a sparse resource is mapped, and so has
++       * page tables, even if it doesn't have memory.
++       */
++      .sparseAddressSpaceSize =
++         pdevice->ws->features.supports_sparse ? 64ULL << 30 : 0U,
+       .maxBoundDescriptorSets = PVR_MAX_DESCRIPTOR_SETS,
+       .maxPerStageDescriptorSamplers = 16,
+       .maxPerStageDescriptorUniformBuffers = PVR_MAX_PER_STAGE_UNIFORM_BUFFERS,
+@@ -1450,6 +1454,11 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+             p->queueFamilyProperties.timestampValidBits = 64;
+          }
+ 
++         if (i == PVR_QUEUE_FAMILY_UNIVERSAL &&
++             pdevice->vk.supported_features.sparseBinding) {
++            p->queueFamilyProperties.queueFlags |= VK_QUEUE_SPARSE_BINDING_BIT;
++         }
++
+          vk_foreach_struct (sType, ext, p->pNext) {
+             switch (sType) {
+             case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES: {
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index 8b94e0b4a97..9690e9219fd 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -121,6 +121,10 @@ static void pvr_drm_winsys_destroy(struct pvr_winsys *ws)
+                                         drm_ws->pds_vma,
+                                         drm_ws->usc_vma);
+ 
++   if (drm_ws->sparse_bo)
++      pvr_drm_winsys_buffer_destroy(drm_ws->sparse_bo);
++   simple_mtx_destroy(&drm_ws->sparse_lock);
++
+    pvr_drm_finish_heaps(drm_ws);
+ 
+    pvr_ioctl(ws->render_fd,
+@@ -546,6 +550,9 @@ static const struct pvr_winsys_ops drm_winsys_ops = {
+    .heap_free = pvr_drm_winsys_heap_free,
+    .vma_map = pvr_drm_winsys_vma_map,
+    .vma_unmap = pvr_drm_winsys_vma_unmap,
++   .sparse_vma_alloc = pvr_drm_winsys_sparse_vma_alloc,
++   .sparse_vma_free = pvr_drm_winsys_sparse_vma_free,
++   .sparse_vma_bind = pvr_drm_winsys_sparse_vma_bind,
+    .free_list_create = pvr_drm_winsys_free_list_create,
+    .free_list_destroy = pvr_drm_winsys_free_list_destroy,
+    .render_target_dataset_create = pvr_drm_render_target_dataset_create,
+@@ -910,6 +917,9 @@ VkResult pvr_drm_winsys_create(const int render_fd,
+    if (result != VK_SUCCESS)
+       goto err_pvr_free_static_memory;
+ 
++   simple_mtx_init(&drm_ws->sparse_lock, mtx_plain);
++   drm_ws->base.features.supports_sparse = true;
++
+    *ws_out = &drm_ws->base;
+ 
+    return VK_SUCCESS;
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.h b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+index f34df8eaaa7..3ea0610fe8c 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.h
+@@ -31,6 +31,7 @@
+ #include "pvr_winsys.h"
+ #include "util/macros.h"
+ #include "util/rwlock.h"
++#include "util/simple_mtx.h"
+ #include "util/sparse_array.h"
+ 
+ struct pvr_drm_winsys_heap {
+@@ -85,6 +86,12 @@ struct pvr_drm_winsys {
+    struct pvr_winsys_vma *usc_vma;
+    struct pvr_winsys_vma *general_vma;
+ 
++   /* What the parts of sparse resources without memory are mapped to. Created
++    * when it is first needed.
++    */
++   simple_mtx_t sparse_lock;
++   struct pvr_winsys_bo *sparse_bo;
++
+    uint32_t vm_context;
+ };
+ 
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+index 15d4299f825..9d0ac37ee02 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
+@@ -38,6 +38,7 @@
+ #include "pvr_macros.h"
+ #include "pvr_winsys_helper.h"
+ #include "util/bitscan.h"
++#include "util/log.h"
+ #include "util/macros.h"
+ #include "vk_alloc.h"
+ #include "vk_log.h"
+@@ -530,3 +531,185 @@ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma)
+ 
+    vma->bo = NULL;
+ }
++
++/* Size of the memory that the parts of sparse resources without memory share.
++ * It is mapped as many times as needed, so this is also the size of the largest
++ * mapping of it.
++ */
++#define PVR_DRM_SPARSE_BO_SIZE (2U * 1024U * 1024U)
++
++static VkResult pvr_drm_sparse_get_bo(struct pvr_drm_winsys *drm_ws,
++                                      struct pvr_drm_winsys_bo **drm_bo_out)
++{
++   VkResult result = VK_SUCCESS;
++
++   simple_mtx_lock(&drm_ws->sparse_lock);
++   if (!drm_ws->sparse_bo) {
++      result = pvr_drm_winsys_buffer_create(&drm_ws->base,
++                                            PVR_DRM_SPARSE_BO_SIZE,
++                                            drm_ws->base.page_size,
++                                            PVR_WINSYS_BO_TYPE_GPU,
++                                            0U,
++                                            &drm_ws->sparse_bo);
++   }
++   simple_mtx_unlock(&drm_ws->sparse_lock);
++
++   if (result == VK_SUCCESS)
++      *drm_bo_out = to_pvr_drm_winsys_bo(drm_ws->sparse_bo);
++
++   return result;
++}
++
++/* This replaces whatever is mapped in the range. */
++static VkResult pvr_drm_sparse_map(struct pvr_drm_winsys *drm_ws,
++                                   uint64_t dev_addr,
++                                   const struct pvr_drm_winsys_bo *drm_bo,
++                                   uint64_t bo_offset,
++                                   uint64_t size)
++{
++   struct drm_pvr_ioctl_vm_map_args args = {
++      .vm_context_handle = drm_ws->vm_context,
++      .device_addr = dev_addr,
++      .handle = drm_bo->handle,
++      .offset = bo_offset,
++      .size = size,
++   };
++
++   return pvr_ioctl(drm_ws->base.render_fd,
++                    DRM_IOCTL_PVR_VM_MAP,
++                    &args,
++                    VK_ERROR_OUT_OF_DEVICE_MEMORY);
++}
++
++static VkResult pvr_drm_sparse_map_shared(struct pvr_drm_winsys *drm_ws,
++                                          const struct pvr_winsys_vma *vma,
++                                          uint64_t offset,
++                                          uint64_t size)
++{
++   struct pvr_drm_winsys_bo *drm_bo;
++   VkResult result;
++
++   result = pvr_drm_sparse_get_bo(drm_ws, &drm_bo);
++   if (result != VK_SUCCESS)
++      return result;
++
++   while (size) {
++      const uint64_t bo_offset = offset % PVR_DRM_SPARSE_BO_SIZE;
++      const uint64_t map_size = MIN2(size, PVR_DRM_SPARSE_BO_SIZE - bo_offset);
++
++      result = pvr_drm_sparse_map(drm_ws,
++                                  vma->dev_addr.addr + offset,
++                                  drm_bo,
++                                  bo_offset,
++                                  map_size);
++      if (result != VK_SUCCESS)
++         return result;
++
++      offset += map_size;
++      size -= map_size;
++   }
++
++   return VK_SUCCESS;
++}
++
++/* The kernel only removes entire mappings, so the range must have been mapped
++ * from its start by one call to pvr_drm_sparse_map_shared().
++ */
++static void pvr_drm_sparse_unmap_shared(struct pvr_drm_winsys *drm_ws,
++                                        const struct pvr_winsys_vma *vma,
++                                        uint64_t size)
++{
++   for (uint64_t offset = 0; offset < size; offset += PVR_DRM_SPARSE_BO_SIZE) {
++      struct drm_pvr_ioctl_vm_unmap_args args = {
++         .vm_context_handle = drm_ws->vm_context,
++         .device_addr = vma->dev_addr.addr + offset,
++         .size = MIN2(size - offset, PVR_DRM_SPARSE_BO_SIZE),
++      };
++
++      pvr_ioctlf(drm_ws->base.render_fd,
++                 DRM_IOCTL_PVR_VM_UNMAP,
++                 &args,
++                 VK_ERROR_UNKNOWN,
++                 "Unmap failed");
++   }
++}
++
++VkResult pvr_drm_winsys_sparse_vma_alloc(struct pvr_winsys_heap *heap,
++                                         uint64_t size,
++                                         uint64_t alignment,
++                                         struct pvr_winsys_vma **const vma_out)
++{
++   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(heap->ws);
++   struct pvr_winsys_vma *vma;
++   VkResult result;
++
++   result = pvr_drm_winsys_heap_alloc(heap, size, alignment, &vma);
++   if (result != VK_SUCCESS)
++      return result;
++
++   vma->is_sparse = true;
++   to_pvr_drm_winsys_vma(vma)->sparse_was_bound = false;
++
++   result = pvr_drm_sparse_map_shared(drm_ws, vma, 0, vma->size);
++   if (result != VK_SUCCESS) {
++      /* The address space can't be used again because part of it is mapped.
++       * This only happens if there is no memory for the page tables.
++       */
++      vk_free(drm_ws->base.alloc, to_pvr_drm_winsys_vma(vma));
++      return vk_error(NULL, result);
++   }
++
++   *vma_out = vma;
++
++   return VK_SUCCESS;
++}
++
++void pvr_drm_winsys_sparse_vma_free(struct pvr_winsys_vma *vma)
++{
++   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(vma->heap->ws);
++
++   assert(vma->is_sparse);
++
++   /* Undo the splits, see pvr_drm_sparse_unmap_shared(). */
++   if (to_pvr_drm_winsys_vma(vma)->sparse_was_bound &&
++       pvr_drm_sparse_map_shared(drm_ws, vma, 0, vma->size) != VK_SUCCESS) {
++      mesa_loge("Failed to free the address space of a sparse resource");
++      vk_free(drm_ws->base.alloc, to_pvr_drm_winsys_vma(vma));
++      return;
++   }
++
++   pvr_drm_sparse_unmap_shared(drm_ws, vma, vma->size);
++   pvr_drm_winsys_heap_free(vma);
++}
++
++VkResult pvr_drm_winsys_sparse_vma_bind(struct pvr_winsys_vma *vma,
++                                        uint64_t vma_offset,
++                                        struct pvr_winsys_bo *bo,
++                                        uint64_t bo_offset,
++                                        uint64_t size)
++{
++   struct pvr_drm_winsys *const drm_ws = to_pvr_drm_winsys(vma->heap->ws);
++
++   assert(vma->is_sparse);
++
++   /* Only the end of a resource can be unaligned. */
++   size = ALIGN_POT(size, vma->heap->page_size);
++
++   assert(vma_offset % vma->heap->page_size == 0);
++   assert(vma_offset + size <= vma->size);
++
++   to_pvr_drm_winsys_vma(vma)->sparse_was_bound = true;
++
++   if (!bo)
++      return pvr_drm_sparse_map_shared(drm_ws, vma, vma_offset, size);
++
++   assert(bo_offset % vma->heap->page_size == 0);
++   assert(bo_offset + size <= bo->size);
++
++   /* The kernel keeps the memory while it is mapped. */
++   return pvr_drm_sparse_map(drm_ws,
++                             vma->dev_addr.addr + vma_offset,
++                             to_pvr_drm_winsys_bo(bo),
++                             bo_offset,
++                             size);
++}
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+index b7879b17354..a18d723a749 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
+@@ -46,6 +46,9 @@ struct pvr_drm_winsys_bo {
+ 
+ struct pvr_drm_winsys_vma {
+    struct pvr_winsys_vma base;
++
++   /* Memory was bound to a sparse vma, so its mappings can be split. */
++   bool sparse_was_bound;
+ };
+ 
+ /*******************************************
+@@ -88,6 +91,17 @@ VkResult pvr_drm_winsys_vma_map(struct pvr_winsys_vma *vma,
+                                 pvr_dev_addr_t *dev_addr_out);
+ void pvr_drm_winsys_vma_unmap(struct pvr_winsys_vma *vma);
+ 
++VkResult pvr_drm_winsys_sparse_vma_alloc(struct pvr_winsys_heap *heap,
++                                         uint64_t size,
++                                         uint64_t alignment,
++                                         struct pvr_winsys_vma **vma_out);
++void pvr_drm_winsys_sparse_vma_free(struct pvr_winsys_vma *vma);
++VkResult pvr_drm_winsys_sparse_vma_bind(struct pvr_winsys_vma *vma,
++                                        uint64_t vma_offset,
++                                        struct pvr_winsys_bo *bo,
++                                        uint64_t bo_offset,
++                                        uint64_t size);
++
+ /*******************************************
+    helper macros
+  *******************************************/
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 04f210a288f..51a5543442e 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -137,6 +137,9 @@ struct pvr_winsys_vma {
+    pvr_dev_addr_t dev_addr;
+    uint64_t size;
+    uint64_t mapped_size;
++
++   /* Allocated with pvr_winsys_ops::sparse_vma_alloc. */
++   bool is_sparse;
+ };
+ 
+ struct pvr_winsys_free_list {
+@@ -397,6 +400,24 @@ struct pvr_winsys_ops {
+                        pvr_dev_addr_t *dev_addr_out);
+    void (*vma_unmap)(struct pvr_winsys_vma *vma);
+ 
++   /* Sparse resources. Optional, see pvr_winsys::features.
++    *
++    * All of a sparse vma is always mapped: what has no memory bound to it uses
++    * memory that is shared between all of them, so that accesses to it are
++    * safe.
++    */
++   VkResult (*sparse_vma_alloc)(struct pvr_winsys_heap *heap,
++                                uint64_t size,
++                                uint64_t alignment,
++                                struct pvr_winsys_vma **vma_out);
++   void (*sparse_vma_free)(struct pvr_winsys_vma *vma);
++   /* If bo is NULL, the range doesn't have memory anymore. */
++   VkResult (*sparse_vma_bind)(struct pvr_winsys_vma *vma,
++                               uint64_t vma_offset,
++                               struct pvr_winsys_bo *bo,
++                               uint64_t bo_offset,
++                               uint64_t size);
++
+    VkResult (*free_list_create)(
+       struct pvr_winsys *ws,
+       struct pvr_winsys_vma *free_list_vma,
+@@ -481,6 +502,7 @@ struct pvr_winsys {
+ 
+    struct {
+       bool supports_threaded_submit : 1;
++      bool supports_sparse : 1;
+    } features;
+ 
+    const struct pvr_winsys_ops *ops;
+-- 
+2.47.3
+

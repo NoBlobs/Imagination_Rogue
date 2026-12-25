@@ -1,0 +1,29 @@
+From d1d1629d3cca75b4ea8c349d4cb1e4bd2ac4f63f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:35:05 -0300
+Subject: [PATCH] pvr: forget the dynamic render when a render pass begins
+
+The render pass used the hardware render of the last dynamic render of the
+command buffer instead of its own one, if there was any.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 94da6d6..b37d4a0 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -4493,6 +4493,8 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
+    /* FIXME: Create a separate function for everything using pass->subpasses,
+     * look at cmd_buffer_begin_subpass() for example. */
+    state->render_pass_info.pass = pass;
++   /* From a dynamic render before this one. */
++   state->render_pass_info.dr_info = NULL;
+    state->render_pass_info.framebuffer = framebuffer;
+    state->render_pass_info.rstate = framebuffer->rstate;
+    state->render_pass_info.subpass_idx = 0;
+-- 
+2.47.3
+

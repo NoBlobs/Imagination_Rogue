@@ -1,0 +1,126 @@
+; SPDX-License-Identifier: MIT
+; Copyright (C) 2026 Thalles Campagnani
+; storage buffer pointers chosen at run time
+OpCapability Shader
+OpCapability VariablePointers
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %gid %O %D %F %wg
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %gid BuiltIn GlobalInvocationId
+OpDecorate %arr ArrayStride 4
+OpDecorate %pu ArrayStride 4
+OpMemberDecorate %B 0 Offset 0
+OpDecorate %B Block
+OpDecorate %O DescriptorSet 0
+OpDecorate %O Binding 0
+OpDecorate %D DescriptorSet 0
+OpDecorate %D Binding 1
+OpDecorate %F DescriptorSet 0
+OpDecorate %F Binding 2
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%bool = OpTypeBool
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%v3 = OpTypeVector %uint 3
+%pin = OpTypePointer Input %v3
+%gid = OpVariable %pin Input
+%arr = OpTypeRuntimeArray %uint
+%B = OpTypeStruct %arr
+%pB = OpTypePointer StorageBuffer %B
+%pu = OpTypePointer StorageBuffer %uint
+%ppu = OpTypePointer Function %pu
+%O = OpVariable %pB StorageBuffer
+%D = OpVariable %pB StorageBuffer
+%F = OpVariable %pB StorageBuffer
+%0 = OpConstant %uint 0
+%1 = OpConstant %uint 1
+%2 = OpConstant %uint 2
+%8 = OpConstant %uint 8
+%64 = OpConstant %uint 64
+%c200 = OpConstant %uint 200
+%c300 = OpConstant %uint 300
+%c512 = OpConstant %uint 512
+%c1000 = OpConstant %uint 1000
+%4 = OpConstant %uint 4
+%warr = OpTypeArray %uint %4
+%pwarr = OpTypePointer Workgroup %warr
+%pwu = OpTypePointer Workgroup %uint
+%wg = OpVariable %pwarr Workgroup
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%fv = OpVariable %ppu Function
+%g = OpLoad %v3 %gid
+%i = OpCompositeExtract %uint %g 0
+%b = OpBitwiseAnd %uint %i %1
+%odd = OpINotEqual %bool %b %0
+%pd = OpAccessChain %pu %D %0 %i
+%pf = OpAccessChain %pu %F %0 %i
+%sel = OpSelect %pu %odd %pd %pf
+%v = OpLoad %uint %sel
+%o0 = OpAccessChain %pu %O %0 %i
+OpStore %o0 %v
+%p2 = OpPtrAccessChain %pu %sel %c512
+%v2 = OpLoad %uint %p2
+%i1 = OpIAdd %uint %i %64
+%o1 = OpAccessChain %pu %O %0 %i1
+OpStore %o1 %v2
+%nv = OpIAdd %uint %v %c1000
+OpStore %sel %nv
+%bs = OpSelect %pB %odd %D %F
+%pb = OpAccessChain %pu %bs %0 %i
+%v3b = OpLoad %uint %pb
+%i2 = OpIAdd %uint %i1 %64
+%o2 = OpAccessChain %pu %O %0 %i2
+OpStore %o2 %v3b
+%ad = OpAccessChain %pu %D %0 %c200
+%af = OpAccessChain %pu %F %0 %c200
+%as = OpSelect %pu %odd %ad %af
+%old = OpAtomicIAdd %uint %as %1 %0 %1
+%st = OpAccessChain %pu %D %0 %c300
+%en = OpPtrAccessChain %pu %st %8
+OpBranch %head
+%head = OpLabel
+%p = OpPhi %pu %st %entry %pn %cont
+%s = OpPhi %uint %0 %entry %sn %cont
+%same = OpPtrNotEqual %bool %p %en
+OpLoopMerge %done %cont None
+OpBranchConditional %same %body %done
+%body = OpLabel
+%vv = OpLoad %uint %p
+%sn = OpIAdd %uint %s %vv
+OpBranch %cont
+%cont = OpLabel
+%pn = OpPtrAccessChain %pu %p %1
+OpBranch %head
+%done = OpLabel
+%i3 = OpIAdd %uint %i2 %64
+%o3 = OpAccessChain %pu %O %0 %i3
+OpStore %o3 %s
+%eq = OpPtrEqual %bool %sel %pd
+%eqi = OpSelect %uint %eq %1 %0
+%i4 = OpIAdd %uint %i3 %64
+%o4 = OpAccessChain %pu %O %0 %i4
+OpStore %o4 %eqi
+%df = OpPtrDiff %int %p2 %sel
+%dfu = OpBitcast %uint %df
+%i5 = OpIAdd %uint %i4 %64
+%o5 = OpAccessChain %pu %O %0 %i5
+OpStore %o5 %dfu
+%w1 = OpAccessChain %pwu %wg %1
+%w2 = OpAccessChain %pwu %wg %2
+OpStore %w1 %c200
+OpStore %w2 %c300
+%ws = OpSelect %pwu %odd %w1 %w2
+%wv = OpLoad %uint %ws
+%i6 = OpIAdd %uint %i5 %64
+%o6 = OpAccessChain %pu %O %0 %i6
+OpStore %o6 %wv
+OpStore %fv %sel
+%lp = OpLoad %pu %fv
+%lv = OpLoad %uint %lp
+%i7 = OpIAdd %uint %i6 %64
+%o7 = OpAccessChain %pu %O %0 %i7
+OpStore %o7 %lv
+OpReturn
+OpFunctionEnd

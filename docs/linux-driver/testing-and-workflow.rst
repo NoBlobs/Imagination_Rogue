@@ -21,7 +21,7 @@ Scripts in ``tools/``
      - Purpose
    * - ``deploy.sh fw``
      - Host
-     - Build ``free_rogue_36.29.52.182_v1.1.fw``, install it as
+     - Build ``free_rogue_36.29.52.182_v1.2.fw``, install it as
        ``/lib/firmware/updates/powervr/rogue_36.29.52.182_v1.fw`` (the name
        the driver loads), ``sync``, print SHA-256
    * - ``deploy.sh kernel``
@@ -104,5 +104,5 @@ Expected kernel log on a healthy load:
 
 .. code-block:: text
 
-   powervr cac00000.gpu: [drm] FW version v1.0 (build 1 OS)
-   [drm] Initialized powervr 1.0.0 for cac00000.gpu on minor 0
+   powervr cac00000.gpu: [drm] FW version v1.2 (build 1 OS)
+   [drm] Initialized powervr 1.2.0 for cac00000.gpu on minor 0

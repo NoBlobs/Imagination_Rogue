@@ -1,0 +1,263 @@
+From 3c56ac228332ddf0bf30ccf043c9c07a056f1a7e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:37:11 -0300
+Subject: [PATCH] pvr: support pipelines with different sample counts without
+ attachments
+
+Each render has a single number of samples. When there are no attachments,
+split it if a pipeline has another number, and use the render target data
+of that number.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 115 +++++++++++++++----
+ src/imagination/vulkan/pvr_cmd_buffer.h      |   3 +
+ 2 files changed, 95 insertions(+), 23 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 0205888779c..3f23a75ea44 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1235,17 +1235,16 @@ static void pvr_setup_pbe_state(
+ }
+ 
+ static struct pvr_render_target *
+-pvr_get_render_target(const struct pvr_renderpass_hwsetup_render *hw_render,
+-                      const struct pvr_render_state *rstate)
++pvr_get_render_target(uint32_t samples, const struct pvr_render_state *rstate)
+ {
+    uint32_t rt_idx = 0;
+ 
+-   switch (hw_render->sample_count) {
++   switch (samples) {
+    case 1:
+    case 2:
+    case 4:
+    case 8:
+-      rt_idx = util_logbase2(hw_render->sample_count);
++      rt_idx = util_logbase2(samples);
+       break;
+ 
+    default:
+@@ -1614,7 +1613,22 @@ pvr_is_render_area_tile_aligned(const struct pvr_cmd_buffer *cmd_buffer,
+ static VkResult pvr_render_targets_dataset_init(
+    struct pvr_device *device,
+    struct pvr_render_state *rstate,
+-   const struct pvr_renderpass_hwsetup_render *hw_render);
++   const struct pvr_renderpass_hwsetup_render *hw_render,
++   uint32_t samples);
++
++static bool
++pvr_render_has_attachments(const struct pvr_render_pass_info *pass_info,
++                           uint32_t hw_render_idx)
++{
++   if (!pass_info->pass)
++      return pass_info->dr_info->attachment_count > 0;
++
++   const struct pvr_renderpass_hwsetup_render *hw_render =
++      pvr_arch_pass_info_get_hw_render(pass_info, hw_render_idx);
++
++   return hw_render->ds_attach_idx != VK_ATTACHMENT_UNUSED ||
++          hw_render->output_regs_count;
++}
+ 
+ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+                                          struct pvr_cmd_buffer *cmd_buffer,
+@@ -1768,13 +1782,20 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+          spm_eot_state->pixel_event_program_data_offset;
+    }
+ 
+-   render_target = pvr_get_render_target(hw_render, rstate);
++   /* Without attachments, the pipelines select the number of samples. */
++   const uint32_t samples = sub_cmd->samples ? sub_cmd->samples
++                                             : hw_render->sample_count;
++
++   render_target = pvr_get_render_target(samples, rstate);
+    job->view_state.rt_datasets = &render_target->rt_dataset[0];
+ 
+-   if (cmd_buffer->state.current_sub_cmd->is_dynamic_render &&
+-       !cmd_buffer->state.current_sub_cmd->is_resume) {
+-      result =
+-         pvr_render_targets_dataset_init(cmd_buffer->device, rstate, hw_render);
++   if ((cmd_buffer->state.current_sub_cmd->is_dynamic_render &&
++        !cmd_buffer->state.current_sub_cmd->is_resume) ||
++       samples != hw_render->sample_count) {
++      result = pvr_render_targets_dataset_init(cmd_buffer->device,
++                                               rstate,
++                                               hw_render,
++                                               samples);
+       if (result != VK_SUCCESS) {
+          vk_command_buffer_set_error(&cmd_buffer->vk, result);
+          return result;
+@@ -1958,7 +1979,13 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+       job->ds_clear_value = default_ds_clear_value;
+    }
+ 
+-   if (hw_render->ds_attach_idx != VK_ATTACHMENT_UNUSED) {
++   if (sub_cmd->samples) {
++      /* If the HW render pass has no color or depth/stencil attachments, we
++       * determine the sample count from the count given during pipeline
++       * creation.
++       */
++      job->samples = sub_cmd->samples;
++   } else if (hw_render->ds_attach_idx != VK_ATTACHMENT_UNUSED) {
+       struct pvr_image_view *iview =
+          render_pass_info->attachments[hw_render->ds_attach_idx];
+       const struct pvr_image *image = pvr_image_view_get_image(iview);
+@@ -1973,12 +2000,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+        * every color attachment in this render.
+        */
+       job->samples = hw_render->sample_count;
+-   } else if (!dynamic_state->rs.rasterizer_discard_enable) {
+-      /* If the HW render pass has no color or depth/stencil attachments, we
+-       * determine the sample count from the count given during pipeline
+-       * creation.
+-       */
+-      job->samples = dynamic_state->ms.rasterization_samples;
+    } else if (render_pass_info->pass->attachment_count > 0) {
+       /* If we get here, we have a render pass with subpasses containing no
+        * attachments. The next best thing is largest of the sample counts
+@@ -2750,7 +2771,12 @@ static VkResult pvr_cmd_buffer_split_render(struct pvr_cmd_buffer *cmd_buffer)
+ 
+    assert(state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
+-   state->current_sub_cmd->gfx.barrier_store = true;
++   /* Without attachments there is nothing to store and load. */
++   const bool has_attachments =
++      pvr_render_has_attachments(&state->render_pass_info,
++                                 prev_sub_cmd->gfx.hw_render_idx);
++
++   state->current_sub_cmd->gfx.barrier_store = has_attachments;
+    state->current_sub_cmd->gfx.empty_cmd = false;
+ 
+    result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
+@@ -2768,12 +2794,39 @@ static VkResult pvr_cmd_buffer_split_render(struct pvr_cmd_buffer *cmd_buffer)
+    /* Use existing render setup, but load color attachments from HW Background
+     * object.
+     */
+-   state->current_sub_cmd->gfx.barrier_load = true;
++   state->current_sub_cmd->gfx.barrier_load = has_attachments;
+    state->current_sub_cmd->gfx.barrier_store = false;
+ 
+    return VK_SUCCESS;
+ }
+ 
++/* Sets the number of samples of a render without attachments, which can change
++ * between the pipelines. Each render has a single one, so it is split.
++ */
++static VkResult pvr_cmd_buffer_set_samples(struct pvr_cmd_buffer *cmd_buffer,
++                                           uint32_t samples)
++{
++   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
++   struct pvr_sub_cmd_gfx *gfx = &state->current_sub_cmd->gfx;
++
++   if (!samples || pvr_render_has_attachments(&state->render_pass_info,
++                                              gfx->hw_render_idx)) {
++      return VK_SUCCESS;
++   }
++
++   if (gfx->samples && gfx->samples != samples) {
++      VkResult result = pvr_cmd_buffer_split_render(cmd_buffer);
++      if (result != VK_SUCCESS)
++         return result;
++
++      gfx = &state->current_sub_cmd->gfx;
++   }
++
++   gfx->samples = samples;
++
++   return VK_SUCCESS;
++}
++
+ /**
+  * \brief Chooses the occlusion counters of the current render.
+  *
+@@ -3625,6 +3678,7 @@ static inline VkResult pvr_render_targets_datasets_create(
+    struct pvr_device *device,
+    struct pvr_render_state *rstate,
+    const struct pvr_renderpass_hwsetup_render *hw_render,
++   uint32_t samples,
+    struct pvr_render_target *render_target)
+ {
+    const struct pvr_device_info *const dev_info = &device->pdevice->dev_info;
+@@ -3643,7 +3697,7 @@ static inline VkResult pvr_render_targets_datasets_create(
+       result = pvr_arch_render_target_dataset_create(device,
+                                                      rstate->width,
+                                                      rstate->height,
+-                                                     hw_render->sample_count,
++                                                     samples,
+                                                      layers,
+                                                      &rt_dataset);
+       if (result != VK_SUCCESS) {
+@@ -3664,14 +3718,16 @@ static inline VkResult pvr_render_targets_datasets_create(
+ static VkResult pvr_render_targets_dataset_init(
+    struct pvr_device *device,
+    struct pvr_render_state *rstate,
+-   const struct pvr_renderpass_hwsetup_render *hw_render)
++   const struct pvr_renderpass_hwsetup_render *hw_render,
++   uint32_t samples)
+ {
+    struct pvr_render_target *render_target =
+-      pvr_get_render_target(hw_render, rstate);
++      pvr_get_render_target(samples, rstate);
+ 
+    return pvr_render_targets_datasets_create(device,
+                                              rstate,
+                                              hw_render,
++                                             samples,
+                                              render_target);
+ }
+ 
+@@ -3687,7 +3743,8 @@ pvr_render_targets_init_for_render(struct pvr_device *device,
+ 
+       result = pvr_render_targets_dataset_init(device,
+                                                framebuffer->rstate,
+-                                               hw_render);
++                                               hw_render,
++                                               hw_render->sample_count);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+@@ -9095,6 +9152,14 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+ 
+    pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_GRAPHICS);
+ 
++   if (!dynamic_state->rs.rasterizer_discard_enable) {
++      result =
++         pvr_cmd_buffer_set_samples(cmd_buffer,
++                                    dynamic_state->ms.rasterization_samples);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
+    if (state->vis_test_enabled) {
+       uint32_t vis_reg = 0;
+ 
+@@ -10363,6 +10428,10 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+          result = VK_SUCCESS;
+       }
+ 
++      if (result != VK_SUCCESS)
++         return result;
++
++      result = pvr_cmd_buffer_set_samples(cmd_buffer, sec_sub_cmd->gfx.samples);
+       if (result != VK_SUCCESS)
+          return result;
+ 
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index f08737b5338..3762edd9a9a 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -204,6 +204,9 @@ struct pvr_sub_cmd_gfx {
+ 
+    uint32_t max_tiles_in_flight;
+ 
++   /* Number of samples if there are no attachments, zero before a draw. */
++   uint32_t samples;
++
+    bool empty_cmd;
+ 
+    /* True if any fragment shader used in this sub command uses atomic
+-- 
+2.47.3
+

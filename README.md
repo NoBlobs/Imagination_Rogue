@@ -16,8 +16,11 @@ are in [patchs/](#patches).
 | **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan: 49 pass, 0 fail, 2 skip |
 
 The results are those of `all` in
-[testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan) on 2026-12-23, with no
-GPU reset, on Linux 7.4 and Mesa `f725b21` with the patches of this repository.
+[testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan) 0.3 on 2026-12-23, with no
+GPU reset, on Linux 7.4 and Mesa `f725b21` with the patches of this repository. The two skipped
+tests need features of Mesa that are off by default; with them on (`--exp all`) both GPUs pass all 51.
+On 2026-12-24 the BXM-4-64 also passed the 61 tests of `all` in version 0.4; the BXE-2-32 has
+not run the new ones yet.
 
 ## Status
 
@@ -28,7 +31,7 @@ Both GPUs, unless noted:
 | Boot, `firmware_started` handshake, firmware trace | works |
 | Kernel CCB commands (MMUCACHE, CLEANUP, POW, …) | works |
 | Client CCB scheduling, fences and updates | works |
-| Runtime PM: idle → power off → warm boot | works, also between a geometry and its fragment |
+| Runtime PM: idle → power off → warm boot | works, but see the power-off between a geometry and its fragment below |
 | Compute | works |
 | Transfer | works |
 | Geometry and fragment, render-target arrays | works |
@@ -39,18 +42,28 @@ Both GPUs, unless noted:
 
 Known problems:
 
-- **Partial renders** give a black image: when a frame has so much geometry that the
+- **Partial renders** need a patch for Mesa: when a frame has so much geometry that the
   parameter memory runs out (`bigpb` from 5 million triangles on the BXE-2-32, 12
-  million on the BXM-4-64). The cause is not known
-  ([E069](docs/logRefs/36.29.52.182/E069-partial-render-driver.md),
-  [E003](docs/logRefs/36.56.104.183/E003-parity-with-the-bxe.md)).
+  million on the BXM-4-64), Mesa without
+  `patchs/patchs-mesa/patchs-vk1.4/28-partial-render` loses the image
+  ([E073](docs/logRefs/36.29.52.182/E073-partial-render-mesa.md)).
 - **A power-off between a geometry and its fragment** loses the render. Mesa submits both
   together, so its applications do not take this path
-  ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)).
+  ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)). The kernel patch
+  `patchs/patchs-linux/patchs-bug-fix/06-power-between-geometry-and-fragment` keeps the GPU on in
+  between, but is not tested on the boards yet.
+- **Page faults at address 0 on the BXM-4-64**, rarely, if the kernel changes the page tables
+  while a job runs ([E004](docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md)).
+  The firmware now lets the running jobs finish first, for at most 100 ms; not tested on the board
+  yet.
+- **Hangs with many clients on the BXM-4-64:** with more than 7 contexts at the same time, a transfer
+  sometimes hangs, the GPU is reset and another application can lose the result of a transfer
+  ([E006](docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md)).
+  The firmware now chooses the address-space slots differently; not tested on the board yet.
 - **A hang without a page fault** is only detected after 30 s
   ([E070](docs/logRefs/36.29.52.182/E070-faults-and-hangs.md)).
-- **Lost contexts:** the kernel patches can report them, but Mesa does not ask yet, so
-  applications do not get `VK_ERROR_DEVICE_LOST`.
+- **Lost contexts:** applications only get `VK_ERROR_DEVICE_LOST` with the kernel patches and
+  with the patches for Mesa.
 
 The experiments behind these results are in [docs/logRefs/](docs/logRefs/README.md), and
 the open questions in [docs/questions.md](docs/questions.md).
@@ -123,7 +136,7 @@ the results above:
 make -C src CROSS=/usr/bin/mipsel-linux-gnu- GCC=/usr/bin/mipsel-linux-gnu-gcc-14
 ```
 
-The output is `build/free_rogue_<b.v.n.c>_v<FWIF>.fw` (`FWIF ?= 1.1`, the FWIF ABI
+The output is `build/free_rogue_<b.v.n.c>_v<FWIF>.fw` (`FWIF ?= 1.2`, the FWIF ABI
 version it implements), the container that the mainline driver loads. The driver
 asks for `powervr/rogue_<b.v.n.c>_v<FWIF major>.fw`, so install it under that name.
 Build flags, the toolchain and the experiment knobs are described in
@@ -136,10 +149,10 @@ Build flags, the toolchain and the experiment knobs are described in
 | [patchs-enable-k1-bxe_2_32](patchs/patchs-linux/patchs-enable-k1-bxe_2_32/README.md) | GPU of the K1: power domain, BVNC, device tree, defconfig |
 | [patchs-enable-k3-bxm_4_64](patchs/patchs-linux/patchs-enable-k3-bxm_4_64/README.md) | the same for the K3, and its UFS |
 | [patchs-bug-fix](patchs/patchs-linux/patchs-bug-fix/README.md) | bugs of the `powervr` driver that affect every GPU; three can be triggered without privileges |
-| [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts |
+| [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, and memory that is cached on the CPU |
 | [patchs-experimental](patchs/patchs-linux/patchs-experimental/README.md) | `ctx_switch` and `hcs_deadline_ms` parameters |
 | `patchs-community-k1`, `-k3`, `-pvr` | series by other authors that are not in mainline yet |
-| [patchs-mesa](patchs/patchs-mesa/README.md) | fixes to the Mesa `pvr` driver |
+| [patchs-mesa](patchs/patchs-mesa/README.md) | fixes to the Mesa `pvr` driver, Vulkan 1.4, and [optional paths that are faster](patchs/patchs-mesa/patchs-performance/README.md) |
 
 ## Running on a board
 
@@ -156,7 +169,7 @@ Build flags, the toolchain and the experiment knobs are described in
    K3, change both names to `36.56.104.183`):
 
    ```bash
-   sudo install -D -m 0644 build/free_rogue_36.29.52.182_v1.1.fw \
+   sudo install -D -m 0644 build/free_rogue_36.29.52.182_v1.2.fw \
        /lib/firmware/updates/powervr/rogue_36.29.52.182_v1.fw
    ```
 
@@ -166,7 +179,7 @@ Build flags, the toolchain and the experiment knobs are described in
    sudo modprobe powervr exp_hw_support=1
    ```
 
-   The kernel log should show `FW version v1.1 (build 1 OS)` and
+   The kernel log should show `FW version v1.2 (build 1 OS)` and
    `Initialized powervr 1.2.0 for cac00000.gpu`.
 4. For Vulkan, build Mesa with its patches: see
    [patchs/patchs-mesa/README.md](patchs/patchs-mesa/README.md).

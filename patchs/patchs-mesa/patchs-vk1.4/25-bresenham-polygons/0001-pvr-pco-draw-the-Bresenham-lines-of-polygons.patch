@@ -1,0 +1,424 @@
+From aca16c3c4888fb63104505c96498869491ef33de Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:12:41 -0300
+Subject: [PATCH] pvr, pco: draw the Bresenham lines of polygons
+
+They were parallelograms. Select the same pixels as the lines of the hardware in
+the fragment shader, which also makes the stipple count them.
+
+Only for VK_LINE_RASTERIZATION_MODE_BRESENHAM, the default mode doesn't need it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h             |   1 +
+ src/imagination/pco/pco_nir_prim.c         | 247 +++++++++++++++++++--
+ src/imagination/vulkan/pvr_arch_pipeline.c |   6 +-
+ 3 files changed, 232 insertions(+), 22 deletions(-)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 6ce51470096..615785b7f63 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -116,6 +116,7 @@ typedef struct _pco_prim_data {
+    bool hw_lines; /** Draw lines of the hardware, not triangles. */
+    bool rect; /** The lines are rectangles, not parallelograms. */
+    bool smooth;
++   bool bresenham; /** The lines have the fragments of the hardware ones. */
+    bool stipple;
+    uint8_t sub_pixel_bits; /** Precision of the lines of the hardware. */
+ 
+diff --git a/src/imagination/pco/pco_nir_prim.c b/src/imagination/pco/pco_nir_prim.c
+index 72682068aef..b0e46e3a36a 100644
+--- a/src/imagination/pco/pco_nir_prim.c
++++ b/src/imagination/pco/pco_nir_prim.c
+@@ -538,6 +538,17 @@ static nir_def *in_front(nir_builder *b, nir_def *pos)
+    return nir_flt_imm(b, nir_fneg(b, nir_channel(b, pos, 3)), 0.0f);
+ }
+ 
++/* The hardware rounds the ends of its lines to this precision. */
++static nir_def *
++round_point(nir_builder *b, const pco_prim_data *prim, nir_def *point)
++{
++   const float sub_pixels = BITFIELD_BIT(prim->sub_pixel_bits);
++
++   point = nir_fround_even(b, nir_fmul_imm(b, point, sub_pixels));
++
++   return nir_fmul_imm(b, point, 1.0f / sub_pixels);
++}
++
+ /* The first pixel that has a fragment in the major axis for a line of the
+  * hardware. A line has a fragment for the pixels where it leaves the diamond
+  * around the center, so it doesn't have the one where it ends if it's inside of
+@@ -550,10 +561,7 @@ static nir_def *first_pixel(nir_builder *b,
+                             nir_def *x_major,
+                             nir_def *major_direction)
+ {
+-   const float sub_pixels = BITFIELD_BIT(prim->sub_pixel_bits);
+-
+-   point = nir_fround_even(b, nir_fmul_imm(b, point, sub_pixels));
+-   point = nir_fmul_imm(b, point, 1.0f / sub_pixels);
++   point = round_point(b, prim, point);
+ 
+    nir_def *pixel = nir_ffloor(b, point);
+    nir_def *delta = nir_fadd_imm(b, nir_fsub(b, point, pixel), -0.5f);
+@@ -592,7 +600,7 @@ static nir_def *line_length(nir_builder *b,
+    nir_def *p1 = project(b, end);
+    nir_def *length;
+ 
+-   if (state->prim->hw_lines) {
++   if (state->prim->bresenham) {
+       nir_def *delta = nir_fsub(b, p1, p0);
+       nir_def *x_major = nir_fge(b,
+                                  nir_fabs(b, nir_channel(b, delta, 0)),
+@@ -691,6 +699,115 @@ static nir_def *slope_bias(nir_builder *b, nir_def *pos[static 3])
+    return nir_if_phi(b, bias, no_bias);
+ }
+ 
++/* Place around the pixels of the line, for the fragment shader to select them
++ * without the rounding of the triangles.
++ */
++#define BRESENHAM_MARGIN 0.25f
++
++/* Finds how much one of the ends of a line moves towards the other one, for the
++ * triangles to cover the pixels of the line of the hardware in the major axis.
++ */
++static nir_def *bresenham_end(nir_builder *b,
++                              const pco_prim_data *prim,
++                              nir_def *pos,
++                              nir_def *other,
++                              nir_def *is_end,
++                              nir_def **window_out)
++{
++   nir_def *point = round_point(b, prim, project(b, pos));
++   nir_def *delta = nir_fsub(b, round_point(b, prim, project(b, other)), point);
++   nir_def *x_major = nir_fge(b,
++                              nir_fabs(b, nir_channel(b, delta, 0)),
++                              nir_fabs(b, nir_channel(b, delta, 1)));
++
++   nir_def *major =
++      nir_bcsel(b, x_major, nir_channel(b, delta, 0), nir_channel(b, delta, 1));
++   nir_def *direction = nir_bcsel(b, is_end, nir_fneg(b, major), major);
++
++   /* The first pixel of the line, or the one after the last. */
++   nir_def *edge = first_pixel(b, prim, point, x_major, direction);
++   edge = nir_fadd(b, edge, nir_b2f32(b, nir_flt_imm(b, direction, 0.0f)));
++   edge =
++      nir_fsub(b, edge, nir_fmul_imm(b, nir_fsign(b, major), BRESENHAM_MARGIN));
++
++   nir_def *start =
++      nir_bcsel(b, x_major, nir_channel(b, point, 0), nir_channel(b, point, 1));
++   nir_def *move = nir_fdiv(b, nir_fsub(b, edge, start), major);
++   move =
++      nir_bcsel(b, nir_feq_imm(b, major, 0.0f), nir_imm_float(b, 0.0f), move);
++
++   *window_out = nir_fadd(b, point, nir_fmul(b, delta, move));
++
++   /* From the window to homogeneous coordinates. A very short line could go
++    * behind the viewer.
++    */
++   nir_def *w = nir_channel(b, pos, 3);
++   nir_def *other_w = nir_channel(b, other, 3);
++   nir_def *divisor =
++      nir_fsub(b, other_w, nir_fmul(b, move, nir_fsub(b, other_w, w)));
++
++   return nir_bcsel(b,
++                    nir_flt(b, nir_fmul_imm(b, other_w, 0.25f), divisor),
++                    nir_fdiv(b, nir_fmul(b, move, w), divisor),
++                    nir_imm_float(b, 0.0f));
++}
++
++/* The pixels of the line of the hardware: the first one in the major axis, the
++ * position of the line there in the minor axis, its slope, and whether the
++ * major axis is x. Then the number of pixels, which is negative if they go to
++ * the left or up. If one of the ends is behind the viewer, they start at the
++ * other one.
++ */
++static nir_def *bresenham_pixels(nir_builder *b,
++                                 const pco_prim_data *prim,
++                                 nir_def *line_start,
++                                 nir_def *line_end,
++                                 nir_def *start_front,
++                                 nir_def *end_front,
++                                 nir_def *direction,
++                                 nir_def **count_out)
++{
++   nir_def *both = nir_iand(b, start_front, end_front);
++   nir_def *p0 = round_point(b, prim, project(b, line_start));
++   nir_def *p1 = round_point(b, prim, project(b, line_end));
++
++   nir_def *delta = nir_bcsel(b, both, nir_fsub(b, p1, p0), direction);
++   nir_def *x_major = nir_fge(b,
++                              nir_fabs(b, nir_channel(b, delta, 0)),
++                              nir_fabs(b, nir_channel(b, delta, 1)));
++   nir_def *major =
++      nir_bcsel(b, x_major, nir_channel(b, delta, 0), nir_channel(b, delta, 1));
++   nir_def *minor =
++      nir_bcsel(b, x_major, nir_channel(b, delta, 1), nir_channel(b, delta, 0));
++   nir_def *slope = nir_fdiv(b, minor, major);
++   nir_def *step = nir_fsign(b, major);
++
++   nir_def *first = first_pixel(b, prim, p0, x_major, major);
++   nir_def *last = first_pixel(b, prim, p1, x_major, major);
++   nir_def *clipped = nir_fmul_imm(b, step, CLIPPED_LENGTH);
++
++   *count_out =
++      nir_bcsel(b,
++                both,
++                nir_fsub(b, last, first),
++                nir_bcsel(b, start_front, clipped, nir_fneg(b, clipped)));
++
++   first = nir_bcsel(b, start_front, first, nir_fsub(b, last, step));
++   first = nir_fadd_imm(b, first, 0.5f);
++
++   nir_def *point = nir_bcsel(b, start_front, p0, p1);
++   nir_def *point_major =
++      nir_bcsel(b, x_major, nir_channel(b, point, 0), nir_channel(b, point, 1));
++   nir_def *point_minor =
++      nir_bcsel(b, x_major, nir_channel(b, point, 1), nir_channel(b, point, 0));
++   nir_def *position =
++      nir_fadd(b,
++               point_minor,
++               nir_fmul(b, nir_fsub(b, first, point_major), slope));
++
++   return nir_vec4(b, first, position, slope, nir_b2f32(b, x_major));
++}
++
+ /* The value of an output at one of the ends of the line, or where it's clipped.
+  */
+ static nir_def *select_end(nir_builder *b,
+@@ -743,12 +860,20 @@ static void store_line(nir_builder *b,
+                     });
+ }
+ 
++/* Whether the fragment shader selects the pixels of the line. */
++static bool selects_pixels(const pco_prim_data *prim)
++{
++   return prim->bresenham && !prim->hw_lines;
++}
++
+ /* The start and the direction, half of the width and the length for smooth
+- * lines, and the counter, the pattern and the factor of the stipple.
++ * lines, and the counter, the pattern and the factor of the stipple. If the
++ * fragment shader selects the pixels, the first ones are the result of
++ * bresenham_pixels().
+  */
+ static unsigned line_slots(const pco_prim_data *prim)
+ {
+-   return 1 + prim->smooth + prim->stipple;
++   return 1 + (prim->smooth || selects_pixels(prim)) + prim->stipple;
+ }
+ 
+ static const struct glsl_type *line_slot_type(const pco_prim_data *prim,
+@@ -757,7 +882,9 @@ static const struct glsl_type *line_slot_type(const pco_prim_data *prim,
+    if (!slot)
+       return glsl_vec4_type();
+ 
+-   return slot == 1 && prim->smooth ? glsl_vec2_type() : glsl_vec_type(3);
++   return slot == 1 && (prim->smooth || selects_pixels(prim))
++             ? glsl_vec2_type()
++             : glsl_vec_type(3);
+ }
+ 
+ /* Writes the table for all of the vertices of a draw, in a single invocation
+@@ -1338,6 +1465,7 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+     */
+    nir_def *clip = nir_imm_false(&b);
+    nir_def *clip_at = nir_imm_float(&b, 0.0f);
++   nir_def *window = NULL;
+ 
+    if (prim->points) {
+       end = nir_imm_false(&b);
+@@ -1348,12 +1476,41 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+ 
+       clip = nir_flt(&b, w, min_w);
+       clip_at = nir_fdiv(&b, nir_fsub(&b, min_w, w), nir_fsub(&b, other_w, w));
++
++      if (prim->bresenham) {
++         nir_def *both = nir_iand(&b, start_front, end_front);
++         nir_def *move = bresenham_end(&b,
++                                       prim,
++                                       nir_bcsel(&b, end, line_end, line_start),
++                                       nir_bcsel(&b, end, line_start, line_end),
++                                       end,
++                                       &window);
++
++         clip_at = nir_bcsel(&b, both, move, clip_at);
++         clip = nir_ior(&b, clip, both);
++      }
+    }
+ 
+    nir_def *out_pos[4];
+    for (unsigned c = 0; c < ARRAY_SIZE(out_pos); ++c)
+       out_pos[c] = select_end(&b, end_pos[0][c], end_pos[1][c], end, clip, clip_at);
+ 
++   if (window) {
++      nir_def *both = nir_iand(&b, start_front, end_front);
++      nir_def *ndc = nir_fdiv(
++         &b,
++         nir_fsub(&b, window, load_state(&b, PCO_PRIM_VIEWPORT_TRANSLATE, 2)),
++         load_state(&b, PCO_PRIM_VIEWPORT_SCALE, 2));
++
++      for (unsigned c = 0; c < 2; ++c) {
++         out_pos[c] =
++            nir_bcsel(&b,
++                      both,
++                      nir_fmul(&b, nir_channel(&b, ndc, c), out_pos[3]),
++                      out_pos[c]);
++      }
++   }
++
+    if (!prim->hw_lines) {
+       nir_def *side;
+ 
+@@ -1372,6 +1529,10 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+             nir_bcsel(&b, x_major, nir_fsign(&b, dir_x), zero));
+       }
+ 
++      /* All of the samples of the pixels that the fragment shader selects. */
++      if (selects_pixels(prim))
++         half_width = nir_fadd_imm(&b, half_width, 1.0f + BRESENHAM_MARGIN);
++
+       if (prim->smooth) {
+          /* Place for the fragments that are partially covered. */
+          half_width = nir_fadd_imm(&b, half_width, 1.0f);
+@@ -1428,20 +1589,37 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+          p0 = nir_replicate(&b, nir_fadd_imm(&b, first, 0.5f), 2);
+       }
+ 
+-      store_line(&b,
+-                 state,
+-                 0,
+-                 nir_vec4(&b,
+-                          nir_channel(&b, p0, 0),
+-                          nir_channel(&b, p0, 1),
+-                          dir_x,
+-                          dir_y));
++      nir_def *count = NULL;
++      nir_def *line_state = nir_vec4(&b,
++                                     nir_channel(&b, p0, 0),
++                                     nir_channel(&b, p0, 1),
++                                     dir_x,
++                                     dir_y);
++
++      if (selects_pixels(prim)) {
++         line_state = bresenham_pixels(&b,
++                                       prim,
++                                       line_start,
++                                       line_end,
++                                       start_front,
++                                       end_front,
++                                       direction,
++                                       &count);
++      }
++
++      store_line(&b, state, 0, line_state);
++
+       unsigned slot = 1;
+       if (prim->smooth) {
+          store_line(&b,
+                     state,
+                     slot++,
+                     nir_vec2(&b, line, nir_fmul_imm(&b, line_width, 0.5f)));
++      } else if (count) {
++         store_line(&b,
++                    state,
++                    slot++,
++                    nir_vec2(&b, count, nir_fmul_imm(&b, line_width, 0.5f)));
+       }
+ 
+       if (prim->stipple) {
+@@ -1531,7 +1709,8 @@ bool pco_nir_link_prim(nir_shader *producer,
+ 
+    if (producer->info.stage != MESA_SHADER_VERTEX ||
+        consumer->info.stage != MESA_SHADER_FRAGMENT || !prim->enabled ||
+-       prim->table || (!prim->stipple && !prim->smooth)) {
++       prim->table ||
++       (!prim->stipple && !prim->smooth && !selects_pixels(prim))) {
+       return false;
+    }
+ 
+@@ -1599,6 +1778,34 @@ nir_def *pco_nir_line_coverage(nir_builder *b, const pco_prim_data *prim)
+    nir_def *dir_x = load_line(b, prim, 0, 2);
+    nir_def *dir_y = load_line(b, prim, 0, 3);
+    nir_def *coverage = nir_imm_float(b, 1.0f);
++   nir_def *steps = NULL;
++
++   if (selects_pixels(prim)) {
++      nir_def *x_major = nir_fgt_imm(b, load_line(b, prim, 0, 3), 0.5f);
++      nir_def *half_width = load_line(b, prim, 1, 1);
++      nir_def *count = load_line(b, prim, 1, 0);
++
++      nir_def *major =
++         nir_fsub(b, nir_bcsel(b, x_major, x, y), load_line(b, prim, 0, 0));
++      nir_def *line = nir_fadd(b,
++                               load_line(b, prim, 0, 1),
++                               nir_fmul(b, major, load_line(b, prim, 0, 2)));
++      nir_def *minor = nir_fsub(b, nir_bcsel(b, x_major, y, x), line);
++
++      steps = nir_fmul(b, major, nir_fsign(b, count));
++
++      nir_def *inside = nir_iand(
++         b,
++         nir_fgt_imm(b, steps, -0.5f),
++         nir_flt(b, steps, nir_fadd_imm(b, nir_fabs(b, count), -0.5f)));
++
++      /* The hardware draws the pixel on this side if there are two. */
++      minor = nir_bcsel(b, x_major, nir_fneg(b, minor), minor);
++      inside = nir_iand(b, inside, nir_fge(b, minor, nir_fneg(b, half_width)));
++      inside = nir_iand(b, inside, nir_flt(b, minor, half_width));
++
++      coverage = nir_b2f32(b, inside);
++   }
+ 
+    x = nir_fsub(b, x, load_line(b, prim, 0, 0));
+    y = nir_fsub(b, y, load_line(b, prim, 0, 1));
+@@ -1619,11 +1826,13 @@ nir_def *pco_nir_line_coverage(nir_builder *b, const pco_prim_data *prim)
+    }
+ 
+    if (prim->stipple) {
+-      const unsigned stipple_slot = prim->smooth ? 2 : 1;
++      const unsigned stipple_slot = line_slots(prim) - 1;
+       nir_def *distance = nir_fmax_imm(b, along, 0.0f);
+ 
+       /* These lines have a fragment for each step in the major axis. */
+-      if (prim->hw_lines) {
++      if (steps) {
++         distance = nir_fadd_imm(b, steps, 0.5f);
++      } else if (prim->hw_lines) {
+          distance = nir_fadd_imm(b,
+                                  nir_bcsel(b,
+                                            nir_fge(b,
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 07873423154..0831acd8bbe 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2761,6 +2761,7 @@ pvr_get_prim_data(const struct pvr_device *device,
+    pco_prim_data prim = {
+       .rect = smooth || mode == VK_LINE_RASTERIZATION_MODE_RECTANGULAR_KHR,
+       .smooth = smooth,
++      .bresenham = mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR,
+       .stipple = stipple,
+       .sub_pixel_bits =
+          device->pdevice->vk.properties.lineSubPixelPrecisionBits,
+@@ -2773,8 +2774,7 @@ pvr_get_prim_data(const struct pvr_device *device,
+    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
+    case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
+       prim.enabled = prim.rect || stipple;
+-      prim.hw_lines = stipple &&
+-                      mode == VK_LINE_RASTERIZATION_MODE_BRESENHAM_KHR;
++      prim.hw_lines = stipple && prim.bresenham;
+       break;
+ 
+    case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+@@ -2784,7 +2784,7 @@ pvr_get_prim_data(const struct pvr_device *device,
+       prim.triangles = true;
+       if (rs->polygon_mode == VK_POLYGON_MODE_POINT) {
+          prim.points = true;
+-         prim.rect = prim.smooth = prim.stipple = false;
++         prim.rect = prim.smooth = prim.bresenham = prim.stipple = false;
+       }
+       break;
+ 
+-- 
+2.47.3
+

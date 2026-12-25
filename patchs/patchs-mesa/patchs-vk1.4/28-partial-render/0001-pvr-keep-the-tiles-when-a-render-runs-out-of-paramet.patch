@@ -1,0 +1,157 @@
+From 0f5dfbe6dd38832e223f61f16280f851e0d8545c Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:20:01 -0300
+Subject: [PATCH] pvr: keep the tiles when a render runs out of parameter
+ memory
+
+The firmware then renders what there is, and continues with the program for the
+tiles of a partial render. This was a copy of the one that does the load
+operations, so the tiles were cleared or loaded from the image again, and what had
+been drawn was lost: the image of a draw with 5 million triangles was all wrong on
+BXE-2-32, and with 12 million on BXM-4-64.
+
+Always store the tiles to the scratch buffer in a partial render, and load them
+from there after it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 54 ++++++++------------
+ src/imagination/vulkan/pvr_arch_job_render.c | 10 +---
+ src/imagination/vulkan/pvr_job_render.h      |  4 --
+ 3 files changed, 23 insertions(+), 45 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 9476b3425cf..138accdb76f 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1070,15 +1070,6 @@ static VkResult pvr_load_op_state_data_create_and_upload(
+                                                            pds_reg_values);
+       if (result != VK_SUCCESS)
+          return result;
+-
+-      pds_reg_values = view_state->view[view_index].pr_pds_bgnd_reg_values;
+-      result =
+-         pvr_load_op_state_data_create_and_upload_for_view(cmd_buffer,
+-                                                           load_op,
+-                                                           view_index,
+-                                                           pds_reg_values);
+-      if (result != VK_SUCCESS)
+-         return result;
+    }
+ 
+    return VK_SUCCESS;
+@@ -1661,14 +1652,14 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+     */
+    job->view_state.view_index = 0;
+ 
++   /* The scratch buffer is always needed and allocated to avoid data loss in
++    * case SPM is hit so set the flag unconditionally.
++    */
++   job->requires_spm_scratch_buffer = true;
++
+    if (sub_cmd->barrier_store) {
+       /* Store to the SPM scratch buffer. */
+ 
+-      /* The scratch buffer is always needed and allocated to avoid data loss in
+-       * case SPM is hit so set the flag unconditionally.
+-       */
+-      job->requires_spm_scratch_buffer = true;
+-
+       /* There can only ever be one frag job running on the hardware at any one
+        * time, and a context switch is not allowed mid-tile, so instead of
+        * allocating a new scratch buffer we can reuse the SPM scratch buffer to
+@@ -1741,13 +1732,6 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+                    spm_bgobj_state->pds_reg_values,
+                    ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+ 
+-      STATIC_ASSERT(
+-         ARRAY_SIZE(job->view_state.view[0].pr_pds_bgnd_reg_values) ==
+-         ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+-      typed_memcpy(job->view_state.view[0].pr_pds_bgnd_reg_values,
+-                   spm_bgobj_state->pds_reg_values,
+-                   ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+-
+       /* Configure the job view state for a barrier load */
+       assert(!job->view_state.view_index);
+       job->view_state.force_pds_bgnd_reg_values_zero = true;
+@@ -1769,17 +1753,23 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+       job->process_empty_tiles = render_pass_info->process_empty_tiles;
+    }
+ 
+-   if (!hw_render->requires_frag_pr) {
+-      memcpy(job->pr_pbe_reg_words,
+-             job->pbe_reg_words,
+-             sizeof(job->pbe_reg_words));
+-      job->view_state.use_pds_pixel_event_data_offset = true;
+-   } else {
+-      memcpy(job->pr_pbe_reg_words,
+-             &spm_eot_state->pbe_reg_words,
+-             sizeof(job->pbe_reg_words));
+-      job->pr_pds_pixel_event_data_offset =
+-         spm_eot_state->pixel_event_program_data_offset;
++   /* If the geometry runs out of memory, the firmware renders what there is up
++    * to then, and continues later. What is in the tiles has to be the same
++    * after that: store them to the scratch buffer, and load them from there
++    * instead of running the load operations again.
++    */
++   memcpy(job->pr_pbe_reg_words,
++          &spm_eot_state->pbe_reg_words,
++          sizeof(job->pbe_reg_words));
++   job->pr_pds_pixel_event_data_offset =
++      spm_eot_state->pixel_event_program_data_offset;
++
++   STATIC_ASSERT(ARRAY_SIZE(job->view_state.view[0].pr_pds_bgnd_reg_values) ==
++                 ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
++   for (uint32_t i = 0; i < ARRAY_SIZE(job->view_state.view); i++) {
++      typed_memcpy(job->view_state.view[i].pr_pds_bgnd_reg_values,
++                   spm_bgobj_state->pds_reg_values,
++                   ARRAY_SIZE(spm_bgobj_state->pds_reg_values));
+    }
+ 
+    /* Without attachments, the pipelines select the number of samples. */
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index f10556a2a45..a29e46c55a9 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -1380,14 +1380,6 @@ static void pvr_render_job_ws_fragment_pr_init_based_on_fragment_state(
+       pvr_frag_km_stream_pbe_reg_words_offset(dev_info);
+    const uint32_t eot_data_addr_byte_offset =
+       pvr_frag_km_stream_pds_eot_data_addr_offset(dev_info);
+-   const uint32_t view_index =
+-      job->view_state.force_pds_pixel_event_data_offset_zero
+-         ? 0
+-         : job->view_state.view_index;
+-   const uint32_t pr_pds_pixel_event_data_offset =
+-      job->view_state.use_pds_pixel_event_data_offset
+-         ? job->view_state.view[view_index].pds_pixel_event_data_offset
+-         : job->pr_pds_pixel_event_data_offset;
+ 
+    /* Massive copy :( */
+    *state = *frag;
+@@ -1406,7 +1398,7 @@ static void pvr_render_job_ws_fragment_pr_init_based_on_fragment_state(
+    pvr_csb_pack ((uint32_t *)&state->fw_stream[eot_data_addr_byte_offset],
+                  CR_EVENT_PIXEL_PDS_DATA,
+                  eot_pds_data) {
+-      eot_pds_data.addr = PVR_DEV_ADDR(pr_pds_pixel_event_data_offset);
++      eot_pds_data.addr = PVR_DEV_ADDR(job->pr_pds_pixel_event_data_offset);
+    }
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_job_render.h b/src/imagination/vulkan/pvr_job_render.h
+index 83203281923..1ce6219bdf8 100644
+--- a/src/imagination/vulkan/pvr_job_render.h
++++ b/src/imagination/vulkan/pvr_job_render.h
+@@ -150,10 +150,6 @@ struct pvr_render_job {
+        */
+       bool force_pds_pixel_event_data_offset_zero : 1;
+ 
+-      /* True if a partial render job uses the same EOT program data for a
+-       * pixel event as the fragment job and not from the scratch buffer.
+-       */
+-      bool use_pds_pixel_event_data_offset : 1;
+ 
+       /* True if first_pds_bgnd_reg_values should be taken from the first
+        * element of the view array. Otherwise view_index should be used.
+-- 
+2.47.3
+

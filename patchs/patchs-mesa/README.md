@@ -4,7 +4,7 @@
 # Mesa patches for the PowerVR `pvr` Vulkan driver
 
 Fixes to Mesa's `pvr` driver found while running the testGpuFwVulkan battery with this firmware
-(E048 in [`docs/logRefs/36.29.52.182/`](../docs/logRefs/36.29.52.182/E048-mesa-kernel-fixes.md)).
+(E048 in [`docs/logRefs/36.29.52.182/`](../../docs/logRefs/36.29.52.182/E048-mesa-kernel-fixes.md)).
 They are kept here as patches, not as local changes in a Mesa tree. Like Mesa, they are under the
 MIT license.
 
@@ -26,12 +26,28 @@ The patches are in groups `patchs-*`, one `NN-*` folder per patch series:
 | `patchs-bug-fix/01-subpass-external-deps` | `pvr: Apply render pass dependencies on VK_SUBPASS_EXTERNAL` | A copy after a render pass raced the render: the driver dropped the pass's dependencies on outside work. Fixes the testGpuFwVulkan `second-*` tests. |
 | `patchs-bug-fix/02-layered-load-clears` | `pvr: Defer layered clears when a render loads a layered attachment` | A render-target-array render that loads a layered colour attachment loaded layer 0 into every layer (the background object does not get the layer index). Fixes testGpuFwVulkan `rta` step 3. |
 | `patchs-bug-fix/03-rta-clear-vertex-program` | `pvr: Fix layered clears after the pdsc vertex program conversion` | Regression of main `cb57b7ac78f` ("pvr: convert vertex programs to pdsc"): layered `vkCmdClearAttachments` used the vertex shader without a render-target index and lost `baseArrayLayer`, so every layered clear landed on layer 0. Fixes testGpuFwVulkan `rta` step 1 and the layer-0 wipe in `bigpb-layers`. |
+| `patchs-vk1.4/01-buffer-device-address` | 3 patches | Pointers, coherent accesses and a register allocator bug in the compiler. |
+| `patchs-vk1.4/02-vulkan-1.3-features` | 3 patches | Image robustness, pipeline creation control and feedback, robustness buffer. |
+| `patchs-vk1.4/03-*` to `11-*` | 1 patch each | Variable pointers, pipeline robustness, maintenance6, lost contexts, transfer queue, limits, 8 and 16-bit integers, 8 colour attachments, local read. |
+| `patchs-vk1.4/12-timestamps` | 2 patches | Timestamp queries. Need the firmware and the kernel patches of this repository. |
+| `patchs-vk1.4/13-sparse` | 1 patch | Sparse binding, and buffers without all of their memory. Optional in Vulkan 1.4. |
+| `patchs-vk1.4/14-*` to `22-*` | 1 to 3 patches each | Optional features: 64-bit integers and small types, ASTC, host image copies, descriptor indexing, draw count, viewports, dual source blending, multisample storage images, samplers, sparse images, lines and polygon modes. `22-*` also fixes `flat` inputs of clipped triangles, and the first instance of indirect draws. |
+| `patchs-vk1.4/23-*` to `27-*` | 1 patch each | Transform feedback with the lines and polygons of `22-*`, long strips in linear time, Bresenham lines of polygons, indirect draws without an index buffer, 16-bit outputs with transform feedback. |
+| `patchs-vk1.4/28-partial-render` | `pvr: keep the tiles when a render runs out of parameter memory` | A frame with too much geometry lost what was in the tiles, because the driver gave the load operations as the program that restores them. Fixes testGpuFwVulkan `bigpb` from 5M triangles on the BXE-2-32 and 12M on the BXM-4-64. |
+| `patchs-vk1.4/29-nir-validation` | 1 patch | What the validation of debug builds rejected, and the blending of colors with an undefined component. |
+| `patchs-performance/01-*` to `10-*` | 1 to 4 patches each | Optional paths that are faster: pipeline cache, cached memory, multi draw, dynamic states, pipeline libraries, multisampling in the tiles, pipelines that are linked without compiling. Also seven bug fixes. Only tested on the BXM-4-64, and `10-*` on no board: see [its guide](patchs-performance/README.md). |
+| `EXP-enable-buffer-device-address`, `EXP-enable-optional-features`, `EXP-enable-sparse`, `EXP-enable-vulkan-1.3-features`, `EXP-enable-vulkan-1.4-features` | 1 patch each | Turn those features on. Only with `--exp all`. |
+| `EXP-enable-cached-memory`, `EXP-enable-dynamic-states`, `EXP-enable-graphics-pipeline-library`, `EXP-enable-graphics-pipeline-library-fast-linking`, `EXP-enable-multi-draw`, `EXP-enable-pixel-merging`, `EXP-enable-render-to-single-sampled`, `EXP-group-vertex-attributes` | 1 patch each | Turn the ones of `patchs-performance` on. Only with `--exp all`. |
+| `EXP-report-vulkan-1.4` | 1 patch | Reports Vulkan 1.4 on the BXE-2-32 and the BXM-4-64. Only with `--exp`, and only with the other ones (the ones for sparse and for the optional features are not needed). |
+
+Vulkan 1.4 has its own document, with what each patch does and how it was tested:
+[`patchs-vk1.4/README.md`](patchs-vk1.4/README.md). The results below are from before it.
 
 ## Apply
 
 With `apply-patchs.py`, the same model as `../patchs-linux/apply-patchs.py`: the Mesa tree is
 `./mesa` (git-ignored), and every run recreates the branch `pvr-bxe-2-32` from the base and
-applies the `patchs-*/NN-*` folders in order with `git am -3`. `./mesa-upstream` (also
+applies the `patchs-*/NN-*` folders in order (bug fixes, Vulkan 1.4, performance) with `git am -3`. `./mesa-upstream` (also
 git-ignored) is a clone of main used to check the patches against newer upstream.
 
 ```bash

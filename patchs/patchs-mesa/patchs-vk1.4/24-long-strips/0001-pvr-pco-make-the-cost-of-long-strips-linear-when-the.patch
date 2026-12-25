@@ -1,0 +1,1038 @@
+From 98c63efcbd41c3a5524b09773b8628b1ad8bf3ac Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 12:08:32 -0300
+Subject: [PATCH] pvr, pco: make the cost of long strips linear when they are
+ assembled
+
+With primitive restart, or a stippled line strip, the vertex shader looks at all
+of the vertices before each primitive. The time grows with the square of the
+length: a stippled strip with 4096 vertices took 8.6 seconds on BXE-2-32, and the
+kernel reset the GPU with 16384 vertices of a strip with restart.
+
+For more than 128 vertices, and for indirect draws, write the start of the strip
+and the length of its lines for each vertex in a render before the draw. The two
+examples take 53 and 258 milliseconds now.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h               |  26 +-
+ src/imagination/pco/pco_nir_prim.c           | 383 ++++++++++++++++---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 145 ++++++-
+ src/imagination/vulkan/pvr_arch_pipeline.c   | 111 ++++--
+ src/imagination/vulkan/pvr_cmd_buffer.h      |  12 +
+ src/imagination/vulkan/pvr_pipeline.h        |   3 +
+ 6 files changed, 600 insertions(+), 80 deletions(-)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index d4ef3730665..6ce51470096 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -68,7 +68,25 @@ enum pco_prim_state {
+    PCO_PRIM_LINE_WIDTH = 18,
+    PCO_PRIM_STIPPLE = 19, /** The pattern, and the factor in the high half. */
+ 
+-   PCO_PRIM_ATTRIBS = 20,
++   /** Address of the table of pco_prim_data::table, two dwords, and the number
++    * of entries that each draw has in it.
++    */
++   PCO_PRIM_TABLE_ADDR = 20,
++   PCO_PRIM_TABLE_SIZE = 22,
++
++   /** Address of the number of indirect draws, two dwords, zero if it's known.
++    */
++   PCO_PRIM_DRAW_COUNT_ADDR = 23,
++
++   PCO_PRIM_ATTRIBS = 25,
++};
++
++/** What the table has for each vertex of a draw, in dwords. */
++enum pco_prim_table_entry {
++   PCO_PRIM_TABLE_START = 0, /** The first vertex after the last restart. */
++   PCO_PRIM_TABLE_LENGTH = 1, /** Of the lines from there, for the stipple. */
++
++   PCO_PRIM_TABLE_DWORDS = 2,
+ };
+ 
+ /** State of each attribute after PCO_PRIM_ATTRIBS, in dwords. */
+@@ -101,6 +119,12 @@ typedef struct _pco_prim_data {
+    bool stipple;
+    uint8_t sub_pixel_bits; /** Precision of the lines of the hardware. */
+ 
++   /** This shader doesn't draw. It runs before the draw, once for each instance
++    * or indirect draw, and writes what comes before each of the vertices, which
++    * would take too long to find again for each primitive of a long strip.
++    */
++   bool table;
++
+    /** First varying for the fragment shader, if it needs them. */
+    gl_varying_slot slot;
+ } pco_prim_data;
+diff --git a/src/imagination/pco/pco_nir_prim.c b/src/imagination/pco/pco_nir_prim.c
+index 70b24ada63d..72682068aef 100644
+--- a/src/imagination/pco/pco_nir_prim.c
++++ b/src/imagination/pco/pco_nir_prim.c
+@@ -17,6 +17,10 @@
+  * from memory, and runs the code of the application in a loop, for all of the
+  * vertices of the primitive. Then it selects one of the ends of the line, and
+  * moves it to a corner.
++ *
++ * What comes before the primitive has to be known for the primitive restart,
++ * and for the stipple of line strips. For long draws another variant of the
++ * vertex shader writes it to a table first.
+  */
+ 
+ #include "nir/nir.h"
+@@ -63,6 +67,11 @@ struct prim_state {
+    nir_def *first_instance;
+    nir_def *raw_vertex; /* Counts from zero, as the next one. */
+    nir_def *raw_instance;
++   nir_def *draw_id;
++
++   /* The entries of the table for this instance. */
++   nir_def *table_first;
++   nir_def *table_count;
+ };
+ 
+ static nir_def *load_state(nir_builder *b, unsigned dword, unsigned dwords)
+@@ -352,6 +361,15 @@ lower_body_intr(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+ /* The parameters of the draw, which are in memory if it's indirect. */
+ static void load_draw(nir_builder *b, struct prim_state *state)
+ {
++   nir_def *is_indirect = test_flag(b, state, PCO_PRIM_FLAG_INDIRECT);
++
++   /* The table is written by a draw with a vertex for each indirect draw. */
++   state->draw_id =
++      nir_bcsel(b,
++                is_indirect,
++                state->prim->table ? state->hw_vertex : nir_load_draw_id(b),
++                nir_imm_int(b, 0));
++
+    nir_def *direct_vec = load_state(b, PCO_PRIM_DRAW, 4);
+    nir_def *direct[4];
+    nir_def *indirect[4];
+@@ -359,11 +377,11 @@ static void load_draw(nir_builder *b, struct prim_state *state)
+    for (unsigned u = 0; u < ARRAY_SIZE(direct); ++u)
+       direct[u] = nir_channel(b, direct_vec, u);
+ 
+-   nir_push_if(b, test_flag(b, state, PCO_PRIM_FLAG_INDIRECT));
++   nir_push_if(b, is_indirect);
+    {
+       nir_def *addr = load_state(b, PCO_PRIM_INDIRECT_ADDR, 2);
+       nir_def *offset = nir_imul(b,
+-                                 nir_load_draw_id(b),
++                                 state->draw_id,
+                                  load_state(b, PCO_PRIM_INDIRECT_STRIDE, 1));
+ 
+       /* VkDrawIndirectCommand or VkDrawIndexedIndirectCommand. */
+@@ -393,7 +411,6 @@ static void load_draw(nir_builder *b, struct prim_state *state)
+    /* The hardware adds the third and fourth values of the indirect commands,
+     * and the first instance of the other draws.
+     */
+-   nir_def *is_indirect = test_flag(b, state, PCO_PRIM_FLAG_INDIRECT);
+    nir_def *first_vertex =
+       nir_bcsel(b, is_indirect, state->first, nir_imm_int(b, 0));
+    nir_def *first_instance =
+@@ -403,27 +420,92 @@ static void load_draw(nir_builder *b, struct prim_state *state)
+    state->raw_instance = nir_isub(b, state->hw_instance, first_instance);
+ }
+ 
++/* Whether the lines before each one have to be measured. */
++static bool needs_lengths(const pco_prim_data *prim)
++{
++   return prim->stipple && !prim->triangles;
++}
++
++/* Finds the entries of the table for an instance. The indices are the same for
++ * all of them, but not the lengths of the lines.
++ */
++static void
++load_table(nir_builder *b, struct prim_state *state, nir_def *instance)
++{
++   nir_def *size = load_state(b, PCO_PRIM_TABLE_SIZE, 1);
++   nir_def *offset = nir_imm_int(b, 0);
++
++   state->table_count = size;
++
++   if (needs_lengths(state->prim)) {
++      offset = nir_imul(b, instance, state->count);
++
++      nir_def *overflow =
++         nir_ine_imm(b, nir_umul_high(b, instance, state->count), 0);
++      nir_def *count = nir_usub_sat(b, size, offset);
++
++      state->table_count = nir_bcsel(b, overflow, nir_imm_int(b, 0), count);
++   }
++
++   state->table_first = nir_iadd(b, nir_imul(b, state->draw_id, size), offset);
++}
++
++static nir_def *
++table_offset(nir_builder *b, struct prim_state *state, nir_def *position)
++{
++   return nir_imul_imm(b,
++                       nir_iadd(b, state->table_first, position),
++                       PCO_PRIM_TABLE_DWORDS * sizeof(uint32_t));
++}
++
++static nir_def *load_table_entry(nir_builder *b,
++                                 struct prim_state *state,
++                                 nir_def *position,
++                                 enum pco_prim_table_entry entry)
++{
++   nir_def *offset = table_offset(b, state, position);
++
++   return load_mem(b,
++                   load_state(b, PCO_PRIM_TABLE_ADDR, 2),
++                   nir_iadd_imm(b, offset, entry * sizeof(uint32_t)),
++                   1);
++}
++
+ /* Position after the last index before "last" that restarts the primitives. */
+ static nir_def *
+ find_restart(nir_builder *b, struct prim_state *state, nir_def *last)
+ {
+    nir_variable *start = local_var(b, glsl_uint_type(), "start");
+    nir_def *mask = index_mask(b, state);
++   nir_def *end = nir_iadd_imm(b, last, 1);
+ 
+-   nir_store_var(b, start, nir_iadd_imm(b, last, 1), 1);
++   /* The table has what comes before this. It's zero without one. */
++   nir_def *known = nir_umin(b, end, state->table_count);
++
++   nir_store_var(b, start, end, 1);
+ 
+    nir_push_loop(b);
+    {
+       nir_def *pos = nir_load_var(b, start);
+ 
+-      nir_break_if(b, nir_ieq_imm(b, pos, 0));
++      nir_break_if(b, nir_ieq(b, pos, known));
+       pos = nir_iadd_imm(b, pos, -1);
+       nir_break_if(b, nir_ieq(b, load_index(b, state, pos), mask));
+       nir_store_var(b, start, pos, 1);
+    }
+    nir_pop_loop(b, NULL);
+ 
+-   return nir_load_var(b, start);
++   nir_def *pos = nir_load_var(b, start);
++
++   nir_push_if(b,
++               nir_iand(b, nir_ieq(b, pos, known), nir_ine_imm(b, known, 0)));
++   nir_def *entry = load_table_entry(b,
++                                     state,
++                                     nir_iadd_imm(b, known, -1),
++                                     PCO_PRIM_TABLE_START);
++   nir_pop_if(b, NULL);
++
++   return nir_if_phi(b, entry, pos);
+ }
+ 
+ /* Homogeneous position, with x and y in pixels from the center. */
+@@ -678,6 +760,196 @@ static const struct glsl_type *line_slot_type(const pco_prim_data *prim,
+    return slot == 1 && prim->smooth ? glsl_vec2_type() : glsl_vec_type(3);
+ }
+ 
++/* Writes the table for all of the vertices of a draw, in a single invocation
++ * because each entry depends on the one before it.
++ */
++static void
++build_table(nir_builder *b, struct prim_state *state, nir_cf_list *body)
++{
++   const bool lengths = needs_lengths(state->prim);
++   nir_def *is_indirect = test_flag(b, state, PCO_PRIM_FLAG_INDIRECT);
++   nir_def *restart = nir_iand(b,
++                               nir_ine_imm(b, state->index_size, 0),
++                               test_flag(b, state, PCO_PRIM_FLAG_RESTART));
++
++   nir_variable *instance = local_var(b, glsl_uint_type(), "instance");
++   nir_variable *position = local_var(b, glsl_uint_type(), "position");
++   nir_variable *start = local_var(b, glsl_uint_type(), "start");
++   nir_variable *length = local_var(b, glsl_float_type(), "length");
++   nir_variable *previous = local_var(b, glsl_vec4_type(), "previous");
++
++   /* This many indirect draws may not exist. */
++   nir_def *count_addr = load_state(b, PCO_PRIM_DRAW_COUNT_ADDR, 2);
++   nir_def *no_count = nir_imm_true(b);
++   nir_push_if(b, nir_bany(b, nir_ine_imm(b, count_addr, 0)));
++   nir_def *draw_count = load_mem(b, count_addr, nir_imm_int(b, 0), 1);
++   nir_def *exists = nir_ult(b, state->draw_id, draw_count);
++   nir_pop_if(b, NULL);
++   exists = nir_if_phi(b, exists, no_count);
++   exists = nir_iand(b, exists, nir_ine_imm(b, state->count, 0));
++
++   nir_def *first_instance = nir_imm_int(b, 0);
++   nir_def *instances = nir_imm_int(b, 1);
++
++   if (lengths) {
++      nir_push_if(b, is_indirect);
++      nir_def *offset = nir_imul(b,
++                                 state->draw_id,
++                                 load_state(b, PCO_PRIM_INDIRECT_STRIDE, 1));
++      nir_def *indirect = load_mem(b,
++                                   load_state(b, PCO_PRIM_INDIRECT_ADDR, 2),
++                                   nir_iadd_imm(b, offset, sizeof(uint32_t)),
++                                   1);
++      nir_pop_if(b, NULL);
++      indirect = nir_if_phi(b, indirect, instances);
++
++      /* The other draws have an invocation for each instance. */
++      first_instance =
++         nir_bcsel(b, is_indirect, first_instance, state->hw_vertex);
++      instances = nir_iadd(b, first_instance, indirect);
++   }
++
++   nir_store_var(b, instance, first_instance, 1);
++   nir_store_var(b, position, nir_imm_int(b, 0), 1);
++   nir_store_var(b, start, nir_imm_int(b, 0), 1);
++   nir_store_var(b, length, nir_imm_float(b, 0.0f), 1);
++   nir_store_var(b, previous, nir_imm_zero(b, 4, 32), 0xf);
++
++   nir_push_if(b, exists);
++   nir_push_loop(b);
++   {
++      nir_def *pos = nir_load_var(b, position);
++
++      state->raw_instance = nir_load_var(b, instance);
++      nir_break_if(b, nir_uge(b, state->raw_instance, instances));
++
++      load_table(b, state, state->raw_instance);
++      nir_break_if(b, nir_uge(b, pos, state->table_count));
++
++      nir_def *next = nir_iadd_imm(b, pos, 1);
++      nir_def *restarts = nir_imm_false(b);
++
++      nir_push_if(b, restart);
++      nir_def *is_mask =
++         nir_ieq(b, load_index(b, state, pos), index_mask(b, state));
++      nir_pop_if(b, NULL);
++      restarts = nir_if_phi(b, is_mask, restarts);
++
++      nir_push_if(b, restarts);
++      {
++         nir_store_var(b, start, next, 1);
++         nir_store_var(b, length, nir_imm_float(b, 0.0f), 1);
++      }
++      nir_push_else(b, NULL);
++      if (lengths) {
++         nir_store_var(b,
++                       state->vertex_index,
++                       load_vertex_index(b, state, pos),
++                       1);
++
++         /* The code of the application. */
++         b->cursor = nir_cf_reinsert(body, b->cursor);
++
++         nir_def *out_pos[4];
++         for (unsigned c = 0; c < ARRAY_SIZE(out_pos); ++c) {
++            struct prim_output *output = &state->outputs[VARYING_SLOT_POS][c];
++
++            output->value = local_var(b, glsl_uint_type(), "output");
++            out_pos[c] = nir_load_var(b, output->value);
++         }
++
++         nir_def *scaled = scale_position(b, nir_vec(b, out_pos, 4));
++
++         nir_push_if(b, nir_ult(b, nir_load_var(b, start), pos));
++         {
++            nir_def *line =
++               line_length(b, state, nir_load_var(b, previous), scaled);
++            nir_store_var(b,
++                          length,
++                          nir_fadd(b, nir_load_var(b, length), line),
++                          1);
++         }
++         nir_pop_if(b, NULL);
++
++         nir_store_var(b, previous, scaled, 0xf);
++      }
++      nir_pop_if(b, NULL);
++
++      nir_def *entry[PCO_PRIM_TABLE_DWORDS] = {
++         [PCO_PRIM_TABLE_START] = nir_load_var(b, start),
++         [PCO_PRIM_TABLE_LENGTH] = nir_load_var(b, length),
++      };
++      nir_def *addr = load_state(b, PCO_PRIM_TABLE_ADDR, 2);
++
++      addr = nir_uadd64_32(b,
++                           nir_channel(b, addr, 0),
++                           nir_channel(b, addr, 1),
++                           table_offset(b, state, pos));
++      nir_store_global_2x32(b,
++                            nir_vec(b, entry, ARRAY_SIZE(entry)),
++                            addr,
++                            .write_mask = BITFIELD_MASK(ARRAY_SIZE(entry)),
++                            .align_mul = sizeof(uint32_t));
++
++      nir_store_var(b, position, next, 1);
++
++      nir_push_if(b, nir_uge(b, next, state->count));
++      {
++         nir_store_var(b, instance, nir_iadd_imm(b, state->raw_instance, 1), 1);
++         nir_store_var(b, position, nir_imm_int(b, 0), 1);
++         nir_store_var(b, start, nir_imm_int(b, 0), 1);
++         nir_store_var(b, length, nir_imm_float(b, 0.0f), 1);
++      }
++      nir_pop_if(b, NULL);
++   }
++   nir_pop_loop(b, NULL);
++   nir_pop_if(b, NULL);
++}
++
++/* What isn't drawn goes outside of the view volume. */
++static const float outside_position[] = { 4.0f, 4.0f, 0.0f, 1.0f };
++
++static void store_position(nir_builder *b, unsigned c, nir_def *value)
++{
++   const struct prim_output output = {
++      .type = nir_type_float32,
++      .io_semantics =
++         (nir_io_semantics){
++            .location = VARYING_SLOT_POS,
++            .num_slots = 1,
++         },
++   };
++
++   store_output(b, &output, c, value);
++}
++
++static void finish_vs_prim(nir_shader *shader, nir_function_impl *impl)
++{
++   nir_foreach_shader_in_variable_safe(var, shader)
++   {
++      exec_node_remove(&var->node);
++   }
++
++   nir_progress(true, impl, nir_metadata_none);
++
++   NIR_PASS(_, shader, nir_lower_vars_to_ssa);
++   NIR_PASS(_, shader, nir_lower_alu_to_scalar, NULL, NULL);
++   NIR_PASS(_, shader, nir_opt_copy_prop);
++   NIR_PASS(_, shader, nir_opt_dce);
++   NIR_PASS(_, shader, nir_opt_constant_folding);
++   NIR_PASS(_, shader, nir_opt_idiv_const, 32);
++   NIR_PASS(_,
++            shader,
++            nir_lower_idiv,
++            &(nir_lower_idiv_options){
++               .allow_fp16 = false,
++            });
++   NIR_PASS(_, shader, nir_opt_cse);
++   NIR_PASS(_, shader, nir_opt_dce);
++
++   nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
++}
++
+ /**
+  * \brief Makes the vertex shader assemble the primitives.
+  *
+@@ -714,6 +986,28 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+    state->index_size = load_state(&b, PCO_PRIM_INDEX_SIZE, 1);
+    load_draw(&b, state);
+ 
++   if (prim->table) {
++      build_table(&b, state, &body);
++      nir_shader_intrinsics_pass(shader,
++                                 lower_body_intr,
++                                 nir_metadata_none,
++                                 state);
++
++      b.cursor = nir_after_impl(impl);
++      for (unsigned c = 0; c < ARRAY_SIZE(outside_position); ++c)
++         store_position(&b, c, nir_imm_float(&b, outside_position[c]));
++
++      if (!needs_lengths(prim))
++         nir_cf_delete(&body);
++
++      ralloc_free(state);
++      finish_vs_prim(shader, impl);
++
++      return true;
++   }
++
++   load_table(&b, state, state->raw_instance);
++
+    nir_def *indexed = nir_ine_imm(&b, state->index_size, 0);
+    nir_def *restart = nir_iand(&b,
+                                indexed,
+@@ -762,6 +1056,7 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+    nir_def *order[3];
+    nir_def *run_first;
+    nir_def *run_count;
++   nir_def *first_length = nir_imm_float(&b, 0.0f);
+    nir_def *end = nir_uge_imm(&b, corner, 2);
+    end = nir_iand(&b, end, nir_ine_imm(&b, corner, 4));
+    if (prim->hw_lines)
+@@ -802,12 +1097,27 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+       end_vertices[0] = before;
+       end_vertices[1] = last;
+ 
+-      /* The stipple goes on in the next line of a strip, so all of the lines
+-       * before this one have to be measured.
++      /* The stipple goes on in the next line of a strip, so the lines before
++       * this one that aren't in the table have to be measured.
+        */
+       run_first = before;
+-      if (prim->stipple)
+-         run_first = nir_bcsel(&b, is_list, before, start);
++      if (prim->stipple) {
++         nir_def *known = nir_umin(&b, last, state->table_count);
++         nir_def *zero = nir_imm_float(&b, 0.0f);
++
++         nir_push_if(&b,
++                     nir_iand(&b,
++                              nir_iand(&b, valid, nir_inot(&b, is_list)),
++                              nir_ult(&b, start, known)));
++         nir_def *known_last = nir_iadd_imm(&b, known, -1);
++         nir_def *known_length =
++            load_table_entry(&b, state, known_last, PCO_PRIM_TABLE_LENGTH);
++         nir_pop_if(&b, NULL);
++
++         run_first = nir_if_phi(&b, known_last, start);
++         first_length = nir_if_phi(&b, known_length, zero);
++         run_first = nir_bcsel(&b, is_list, before, run_first);
++      }
+ 
+       run_count = nir_iadd_imm(&b, nir_isub(&b, last, run_first), 1);
+    }
+@@ -822,8 +1132,8 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+    }
+ 
+    nir_store_var(&b, iter, nir_imm_int(&b, 0), 1);
+-   nir_store_var(&b, length, nir_imm_float(&b, 0.0f), 1);
+-   nir_store_var(&b, prev_length, nir_imm_float(&b, 0.0f), 1);
++   nir_store_var(&b, length, first_length, 1);
++   nir_store_var(&b, prev_length, first_length, 1);
+ 
+    nir_if *save_provoking;
+    nir_if *save_ends[2];
+@@ -1148,23 +1458,13 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+       }
+    }
+ 
+-   /* What isn't drawn goes outside of the view volume. */
+-   static const float outside[] = { 4.0f, 4.0f, 0.0f, 1.0f };
+    for (unsigned c = 0; c < ARRAY_SIZE(out_pos); ++c) {
+-      struct prim_output *output = &state->outputs[VARYING_SLOT_POS][c];
+-
+-      if (!output->written) {
+-         output->written = true;
+-         output->type = nir_type_float32;
+-         output->io_semantics = (nir_io_semantics){
+-            .location = VARYING_SLOT_POS,
+-            .num_slots = 1,
+-         };
+-      }
+-
+-      out_pos[c] =
+-         nir_bcsel(&b, valid, out_pos[c], nir_imm_float(&b, outside[c]));
+-      store_output(&b, output, c, out_pos[c]);
++      store_position(&b,
++                     c,
++                     nir_bcsel(&b,
++                               valid,
++                               out_pos[c],
++                               nir_imm_float(&b, outside_position[c])));
+    }
+ 
+    for (unsigned l = 0; l < VARYING_SLOT_MAX; ++l) {
+@@ -1193,30 +1493,7 @@ bool pco_nir_lower_vs_prim(nir_shader *shader, pco_data *data)
+    }
+ 
+    ralloc_free(state);
+-
+-   nir_foreach_shader_in_variable_safe(var, shader)
+-   {
+-      exec_node_remove(&var->node);
+-   }
+-
+-   nir_progress(true, impl, nir_metadata_none);
+-
+-   NIR_PASS(_, shader, nir_lower_vars_to_ssa);
+-   NIR_PASS(_, shader, nir_lower_alu_to_scalar, NULL, NULL);
+-   NIR_PASS(_, shader, nir_opt_copy_prop);
+-   NIR_PASS(_, shader, nir_opt_dce);
+-   NIR_PASS(_, shader, nir_opt_constant_folding);
+-   NIR_PASS(_, shader, nir_opt_idiv_const, 32);
+-   NIR_PASS(_,
+-            shader,
+-            nir_lower_idiv,
+-            &(nir_lower_idiv_options){
+-               .allow_fp16 = false,
+-            });
+-   NIR_PASS(_, shader, nir_opt_cse);
+-   NIR_PASS(_, shader, nir_opt_dce);
+-
+-   nir_shader_gather_info(shader, nir_shader_get_entrypoint(shader));
++   finish_vs_prim(shader, impl);
+ 
+    return true;
+ }
+@@ -1254,7 +1531,7 @@ bool pco_nir_link_prim(nir_shader *producer,
+ 
+    if (producer->info.stage != MESA_SHADER_VERTEX ||
+        consumer->info.stage != MESA_SHADER_FRAGMENT || !prim->enabled ||
+-       (!prim->stipple && !prim->smooth)) {
++       prim->table || (!prim->stipple && !prim->smooth)) {
+       return false;
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index b471369d73b..66ccd4409c0 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -6223,6 +6223,9 @@ pvr_get_hw_topology(const struct pvr_cmd_buffer *const cmd_buffer)
+    if (!prim->enabled)
+       return cmd_buffer->vk.dynamic_graphics_state.ia.primitive_topology;
+ 
++   if (prim->table)
++      return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
++
+    return prim->hw_lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                          : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+ }
+@@ -6245,7 +6248,7 @@ pvr_get_prim_vertex_multiplier(const struct pvr_cmd_buffer *const cmd_buffer)
+    const uint32_t prim_vertices =
+       (prim->hw_lines ? 2 : 6) * (prim->triangles ? 3 : 1);
+ 
+-   if (!prim->enabled)
++   if (!prim->enabled || prim->table)
+       return 1;
+ 
+    if (!pvr_topology_is_list(ia->primitive_topology) ||
+@@ -6265,7 +6268,9 @@ static VkResult pvr_upload_prim_state(struct pvr_cmd_buffer *const cmd_buffer,
+       &cmd_buffer->vk.dynamic_graphics_state;
+    const struct vk_rasterization_state *const rs = &dynamic_state->rs;
+    const struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
+-   const struct pvr_cmd_buffer_draw_state *const draw = &state->draw_state;
++   const struct pvr_prim_table *const table = &state->prim_table;
++   const struct pvr_cmd_buffer_draw_state *const draw =
++      table->draw ? table->draw : &state->draw_state;
+    const pco_data *const vs_data = &state->gfx_pipeline->vs_data;
+    const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
+    const struct pvr_viewport_transform transform =
+@@ -6356,6 +6361,12 @@ static VkResult pvr_upload_prim_state(struct pvr_cmd_buffer *const cmd_buffer,
+          fui(rs->depth_bias.clamp / transform.scale[2]);
+    }
+ 
++   data[PCO_PRIM_TABLE_ADDR + 0] = table->addr.addr;
++   data[PCO_PRIM_TABLE_ADDR + 1] = table->addr.addr >> 32;
++   data[PCO_PRIM_TABLE_SIZE] = table->size;
++   data[PCO_PRIM_DRAW_COUNT_ADDR + 0] = draw->count_addr.addr;
++   data[PCO_PRIM_DRAW_COUNT_ADDR + 1] = draw->count_addr.addr >> 32;
++
+    data[PCO_PRIM_LINE_WIDTH] = fui(rs->line.width);
+    data[PCO_PRIM_STIPPLE] = rs->line.stipple.pattern | rs->line.stipple.factor
+                                                           << 16;
+@@ -10026,6 +10037,130 @@ static void pvr_switch_pipeline(struct pvr_cmd_buffer *const cmd_buffer,
+    vk_dynamic_graphics_state_dirty_all(dynamic_state);
+ }
+ 
++/* The vertex shader finds what comes before each vertex by itself up to this.
++ */
++#define PVR_PRIM_TABLE_MIN_VERTICES 128U
++
++#define PVR_PRIM_TABLE_MAX_ENTRIES (1024U * 1024U)
++#define PVR_PRIM_TABLE_MAX_INDIRECT_ENTRIES (64U * 1024U)
++
++/* Writes the table for a long draw, see pco_prim_data::table, in a render of
++ * its own because the draws of the same one can run at the same time. Without
++ * it the draw is only slower.
++ */
++static VkResult pvr_write_prim_table(struct pvr_cmd_buffer *const cmd_buffer,
++                                     const struct pvr_draw_params *const params)
++{
++   struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   const struct vk_dynamic_graphics_state *const dynamic_state =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   const struct pvr_cmd_buffer_draw_state draw = state->draw_state;
++   const struct pvr_graphics_pipeline *const pipeline = state->gfx_pipeline;
++   const pco_prim_data *const prim = pvr_get_prim(cmd_buffer);
++   const bool lengths = prim->stipple && !prim->triangles;
++   const uint32_t draws = draw.draw_indirect ? params->count : 1;
++   uint32_t vertices = draw.count;
++   uint32_t invocations = draws;
++   struct pvr_suballoc_bo *bo;
++   uint64_t size;
++   VkResult result;
++
++   if (!pipeline->table_pipeline || !draws)
++      return VK_SUCCESS;
++
++   if (!(draw.draw_indexed && dynamic_state->ia.primitive_restart_enable) &&
++       !(lengths && dynamic_state->ia.primitive_topology ==
++                       VK_PRIMITIVE_TOPOLOGY_LINE_STRIP)) {
++      return VK_SUCCESS;
++   }
++
++   if (draw.draw_indirect) {
++      vertices = PVR_PRIM_TABLE_MAX_INDIRECT_ENTRIES;
++
++      if (draw.draw_indexed && !lengths) {
++         const struct pvr_buffer *const buffer =
++            state->index_buffer_binding.buffer;
++
++         if (!buffer)
++            return VK_SUCCESS;
++
++         vertices =
++            MIN2((buffer->vk.size - state->index_buffer_binding.offset) /
++                    vk_index_type_to_bytes(state->index_buffer_binding.type),
++                 vertices);
++      }
++   }
++
++   if (vertices <= PVR_PRIM_TABLE_MIN_VERTICES)
++      return VK_SUCCESS;
++
++   size = vertices;
++   if (lengths && !draw.draw_indirect) {
++      if (!params->instance_count)
++         return VK_SUCCESS;
++
++      invocations = params->instance_count;
++      size *= params->instance_count;
++   }
++
++   size = MIN2(size, PVR_PRIM_TABLE_MAX_ENTRIES / draws);
++   if (size <= PVR_PRIM_TABLE_MIN_VERTICES)
++      return VK_SUCCESS;
++
++   /* The render of a secondary command buffer is only split to load and store
++    * its attachments.
++    */
++   if (cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
++      result = pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer,
++                                                 PVR_SUB_CMD_TYPE_GRAPHICS);
++      if (result != VK_SUCCESS)
++         return result;
++
++      if (!pvr_render_has_attachments(
++             &state->render_pass_info,
++             state->current_sub_cmd->gfx.hw_render_idx)) {
++         return VK_SUCCESS;
++      }
++   }
++
++   result = pvr_arch_cmd_buffer_alloc_mem(
++      cmd_buffer,
++      cmd_buffer->device->heaps.general_heap,
++      size * draws * PCO_PRIM_TABLE_DWORDS * sizeof(uint32_t),
++      &bo);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const bool rasterizer_discard = dynamic_state->rs.rasterizer_discard_enable;
++
++   state->prim_table = (struct pvr_prim_table){
++      .addr = bo->dev_addr,
++      .size = size,
++      .draw = &draw,
++   };
++
++   pvr_switch_pipeline(cmd_buffer, pipeline->table_pipeline, true);
++   pvr_update_draw_state(state,
++                         &(struct pvr_cmd_buffer_draw_state){
++                            .count = invocations,
++                         });
++
++   result = pvr_emit_draw(cmd_buffer,
++                          &(struct pvr_draw_params){
++                             .index_count = invocations,
++                             .instance_count = 1,
++                          });
++
++   pvr_switch_pipeline(cmd_buffer, pipeline, rasterizer_discard);
++   pvr_update_draw_state(state, &draw);
++   state->prim_table.draw = NULL;
++
++   if (result != VK_SUCCESS)
++      return result;
++
++   return pvr_cmd_buffer_split_render(cmd_buffer);
++}
++
+ static void pvr_draw(struct pvr_cmd_buffer *const cmd_buffer,
+                      const struct pvr_draw_params *const params)
+ {
+@@ -10034,7 +10169,12 @@ static void pvr_draw(struct pvr_cmd_buffer *const cmd_buffer,
+    VkResult result;
+ 
+    if (!state->xfb_state.is_active || !pipeline->capture_pipeline) {
++      result = pvr_write_prim_table(cmd_buffer, params);
++      if (result != VK_SUCCESS)
++         return;
++
+       pvr_emit_draw(cmd_buffer, params);
++      state->prim_table.size = 0;
+       return;
+    }
+ 
+@@ -10134,6 +10274,7 @@ static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
+       .draw_indexed = indexed,
+       .indirect_addr = PVR_DEV_ADDR_OFFSET(buffer->dev_addr, offset),
+       .indirect_stride = stride,
++      .count_addr = count_addr,
+    };
+ 
+    pvr_update_draw_state(&cmd_buffer->state, &draw_state);
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index bf7e50b9408..07873423154 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -812,6 +812,12 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
+                                     gfx_pipeline->capture_pipeline);
+    }
+ 
++   if (gfx_pipeline->table_pipeline) {
++      pvr_graphics_pipeline_destroy(device,
++                                    allocator,
++                                    gfx_pipeline->table_pipeline);
++   }
++
+    const uint32_t num_vertex_attrib_programs =
+       ARRAY_SIZE(gfx_pipeline->shader_state.vertex.pds_attrib_programs);
+ 
+@@ -2789,6 +2795,29 @@ pvr_get_prim_data(const struct pvr_device *device,
+    return prim.enabled ? prim : (pco_prim_data){ 0 };
+ }
+ 
++/* Whether something other than the primitive itself has to be known. */
++static bool pvr_prim_needs_table(const pco_prim_data *prim,
++                                 const struct vk_graphics_pipeline_state *state)
++{
++   const bool restart =
++      state->ia->primitive_restart_enable ||
++      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE);
++   const bool strip =
++      state->ia->primitive_topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
++      BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY);
++
++   if (!prim->enabled || (state->mv && state->mv->view_mask))
++      return false;
++
++   return restart || (strip && prim->stipple && !prim->triangles);
++}
++
++/* The other pipelines that one with assembled primitives needs. */
++struct pvr_prim_pipelines {
++   bool capture;
++   bool table;
++};
++
+ static void pvr_remove_xfb(nir_shader *vs)
+ {
+    nir_foreach_shader_out_variable (var, vs) {
+@@ -2809,7 +2838,8 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+                               const VkAllocationCallbacks *const allocator,
+                               struct pvr_graphics_pipeline *const gfx_pipeline,
+                               const struct vk_graphics_pipeline_state *state,
+-                              bool *const needs_capture_out)
++                              const pco_prim_data *const table_prim,
++                              struct pvr_prim_pipelines *const needed_out)
+ {
+    struct vk_pipeline_layout *layout = gfx_pipeline->base.layout;
+    const uint32_t cache_line_size =
+@@ -2911,13 +2941,22 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       pco_preprocess_nir(pco_ctx, nir_shaders[stage], &shader_data[stage]);
+    }
+ 
+-   shader_data[MESA_SHADER_VERTEX].common.prim =
+-      pvr_get_prim_data(device, state);
++   pco_prim_data *const prim = &shader_data[MESA_SHADER_VERTEX].common.prim;
+ 
+-   /* The transform feedback needs the original primitives. */
+-   *needs_capture_out = shader_data[MESA_SHADER_VERTEX].common.prim.enabled &&
+-                        nir_shaders[MESA_SHADER_VERTEX]->xfb_info;
+-   if (*needs_capture_out)
++   if (table_prim) {
++      *prim = *table_prim;
++      prim->table = true;
++      prim->slot = 0;
++   } else {
++      *prim = pvr_get_prim_data(device, state);
++
++      /* The transform feedback needs the original primitives. */
++      needed_out->capture = prim->enabled &&
++                            nir_shaders[MESA_SHADER_VERTEX]->xfb_info;
++      needed_out->table = pvr_prim_needs_table(prim, state);
++   }
++
++   if (prim->enabled)
+       pvr_remove_xfb(nir_shaders[MESA_SHADER_VERTEX]);
+ 
+    for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+@@ -3264,7 +3303,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+                            const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                            const VkAllocationCallbacks *allocator,
+                            struct pvr_graphics_pipeline *gfx_pipeline,
+-                           bool *const needs_capture_out)
++                           const pco_prim_data *const table_prim,
++                           struct pvr_prim_pipelines *const needed_out)
+ {
+    struct vk_dynamic_graphics_state *const dynamic_state =
+       &gfx_pipeline->dynamic_state;
+@@ -3343,7 +3383,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+                                           allocator,
+                                           gfx_pipeline,
+                                           &state,
+-                                          needs_capture_out);
++                                          table_prim,
++                                          needed_out);
+    if (result != VK_SUCCESS)
+       goto err_pipeline_finish;
+ 
+@@ -3361,16 +3402,19 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+                              struct vk_pipeline_cache *cache,
+                              const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                              const VkAllocationCallbacks *allocator,
++                             const pco_prim_data *table_prim,
+                              struct pvr_graphics_pipeline **const pipeline_out);
+ 
+-/* Creates the pipeline that captures the vertices for the transform feedback of
+- * another one, without rasterizing them.
++/* Creates a pipeline with the vertex shader of another one, and without
++ * rasterization. It's for the transform feedback, or for the table of the
++ * primitives if they're given.
+  */
+-static VkResult pvr_graphics_pipeline_create_capture(
++static VkResult pvr_graphics_pipeline_create_vs(
+    struct pvr_device *device,
+    struct vk_pipeline_cache *cache,
+    const VkGraphicsPipelineCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *allocator,
++   const pco_prim_data *table_prim,
+    struct pvr_graphics_pipeline **const pipeline_out)
+ {
+    VkPipelineRasterizationStateCreateInfo rs_info =
+@@ -3426,6 +3470,7 @@ static VkResult pvr_graphics_pipeline_create_capture(
+                                          cache,
+                                          &info,
+                                          allocator,
++                                         table_prim,
+                                          pipeline_out);
+ 
+    vk_free2(&device->vk.alloc, allocator, dynamic_states);
+@@ -3438,10 +3483,11 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+                              struct vk_pipeline_cache *cache,
+                              const VkGraphicsPipelineCreateInfo *pCreateInfo,
+                              const VkAllocationCallbacks *allocator,
++                             const pco_prim_data *table_prim,
+                              struct pvr_graphics_pipeline **const pipeline_out)
+ {
+    struct pvr_graphics_pipeline *gfx_pipeline;
+-   bool needs_capture = false;
++   struct pvr_prim_pipelines needed = { 0 };
+    VkResult result;
+ 
+    gfx_pipeline = vk_zalloc2(&device->vk.alloc,
+@@ -3458,28 +3504,44 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+                                        pCreateInfo,
+                                        allocator,
+                                        gfx_pipeline,
+-                                       &needs_capture);
++                                       table_prim,
++                                       &needed);
+    if (result != VK_SUCCESS) {
+       vk_free2(&device->vk.alloc, allocator, gfx_pipeline);
+       return result;
+    }
+ 
+-   if (needs_capture) {
++   if (needed.capture) {
++      result = pvr_graphics_pipeline_create_vs(device,
++                                               cache,
++                                               pCreateInfo,
++                                               allocator,
++                                               NULL,
++                                               &gfx_pipeline->capture_pipeline);
++      if (result != VK_SUCCESS)
++         goto err_destroy_pipeline;
++   }
++
++   if (needed.table) {
+       result =
+-         pvr_graphics_pipeline_create_capture(device,
+-                                              cache,
+-                                              pCreateInfo,
+-                                              allocator,
+-                                              &gfx_pipeline->capture_pipeline);
+-      if (result != VK_SUCCESS) {
+-         pvr_graphics_pipeline_destroy(device, allocator, gfx_pipeline);
+-         return result;
+-      }
++         pvr_graphics_pipeline_create_vs(device,
++                                         cache,
++                                         pCreateInfo,
++                                         allocator,
++                                         &gfx_pipeline->vs_data.common.prim,
++                                         &gfx_pipeline->table_pipeline);
++      if (result != VK_SUCCESS)
++         goto err_destroy_pipeline;
+    }
+ 
+    *pipeline_out = gfx_pipeline;
+ 
+    return VK_SUCCESS;
++
++err_destroy_pipeline:
++   pvr_graphics_pipeline_destroy(device, allocator, gfx_pipeline);
++
++   return result;
+ }
+ 
+ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
+@@ -3509,6 +3571,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
+                                                      cache,
+                                                      &pCreateInfos[i],
+                                                      pAllocator,
++                                                     NULL,
+                                                      &gfx_pipeline);
+          if (local_result == VK_SUCCESS)
+             pPipelines[i] = pvr_pipeline_to_handle(&gfx_pipeline->base);
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 181d0a5c79f..2e1a91f32b6 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -457,6 +457,16 @@ struct pvr_cmd_buffer_draw_state {
+    uint32_t first_index;
+    pvr_dev_addr_t indirect_addr;
+    uint32_t indirect_stride;
++   pvr_dev_addr_t count_addr; /* Zero if the number of draws is known. */
++};
++
++/* See pco_prim_data::table. */
++struct pvr_prim_table {
++   pvr_dev_addr_t addr;
++   uint32_t size; /* Entries of each draw, zero if there isn't one. */
++
++   /* The draw that the table is for, while it's written. */
++   const struct pvr_cmd_buffer_draw_state *draw;
+ };
+ 
+ struct pvr_push_constants {
+@@ -571,6 +581,8 @@ struct pvr_cmd_buffer_state {
+    const struct pvr_query_pool *query_pool;
+    struct pvr_cmd_buffer_xfb_state xfb_state;
+ 
++   struct pvr_prim_table prim_table;
++
+    /* Query pool pointers indexed by query type */
+    const struct pvr_query_pool *query_pools[PVR_QUERY_POOL_INDEX_COUNT];
+    uint32_t query_pool_indices[PVR_QUERY_POOL_INDEX_COUNT];
+diff --git a/src/imagination/vulkan/pvr_pipeline.h b/src/imagination/vulkan/pvr_pipeline.h
+index 665ce1fc367..511e2e7eac6 100644
+--- a/src/imagination/vulkan/pvr_pipeline.h
++++ b/src/imagination/vulkan/pvr_pipeline.h
+@@ -167,6 +167,9 @@ struct pvr_graphics_pipeline {
+     */
+    struct pvr_graphics_pipeline *capture_pipeline;
+ 
++   /* This one writes pco_prim_data::table, if it can be useful. */
++   struct pvr_graphics_pipeline *table_pipeline;
++
+    /* Debug Info */
+    struct pvr_stats *vs_stats;
+    struct pvr_stats *fs_stats;
+-- 
+2.47.3
+

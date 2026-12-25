@@ -1,0 +1,216 @@
+From a7a17e660c4a92f11033c60843f5cfc8b850c870 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 17:30:57 -0300
+Subject: [PATCH] util: add cache operations for RISC-V
+
+With the Zicbom extension, userspace can clean and flush the caches of the
+CPU, if the kernel lets it. hwprobe says whether it does, and the size of the
+blocks.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/util/cache_ops.h         |  2 +
+ src/util/cache_ops_riscv64.c | 98 ++++++++++++++++++++++++++++++++++++
+ src/util/meson.build         |  2 +
+ src/util/u_cpu_detect.c      | 17 +++++++
+ src/util/u_cpu_detect.h      |  3 ++
+ 5 files changed, 122 insertions(+)
+ create mode 100644 src/util/cache_ops_riscv64.c
+
+diff --git a/src/util/cache_ops.h b/src/util/cache_ops.h
+index 3ea796f..9cf90fa 100644
+--- a/src/util/cache_ops.h
++++ b/src/util/cache_ops.h
+@@ -49,6 +49,8 @@ util_has_cache_ops(void)
+    return util_get_cpu_caps()->has_sse2;
+ #elif DETECT_ARCH_X86_64 || DETECT_ARCH_AARCH64
+    return true;
++#elif DETECT_ARCH_RISCV64
++   return util_get_cpu_caps()->rv_cbom_block_size > 0;
+ #else
+    return false;
+ #endif
+diff --git a/src/util/cache_ops_riscv64.c b/src/util/cache_ops_riscv64.c
+new file mode 100644
+index 0000000..882e4f7
+--- /dev/null
++++ b/src/util/cache_ops_riscv64.c
+@@ -0,0 +1,98 @@
++/*
++ * Copyright (C) 2026 Thalles Campagnani
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "cache_ops.h"
++
++#include <assert.h>
++#include <stdint.h>
++
++/* The instructions of the Zicbom extension. They're written with .insn, since
++ * the compiler may not be building for CPUs that have it: util_has_cache_ops()
++ * has to be checked first. Linux doesn't let userspace use cbo.inval.
++ */
++#define CBO_CLEAN 1
++#define CBO_FLUSH 2
++#define CBO(op, p) \
++   __asm volatile(".insn i 0x0f, 2, x0, %0, %1" : : "r"(p), "i"(op) : "memory")
++
++static size_t
++get_block_size(void)
++{
++   const size_t size = util_get_cpu_caps()->rv_cbom_block_size;
++
++   assert(size > 0);
++
++   return size;
++}
++
++size_t
++util_cache_granularity(void)
++{
++   return get_block_size();
++}
++
++void
++util_flush_range_no_fence(void *start, size_t size)
++{
++   const size_t block_size = get_block_size();
++   char *p = (char *)((uintptr_t)start & ~(uintptr_t)(block_size - 1));
++   char *end = (char *)start + size;
++
++   for (; p < end; p += block_size)
++      CBO(CBO_CLEAN, p);
++}
++
++void
++util_flush_inval_range_no_fence(void *start, size_t size)
++{
++   const size_t block_size = get_block_size();
++   char *p = (char *)((uintptr_t)start & ~(uintptr_t)(block_size - 1));
++   char *end = (char *)start + size;
++
++   for (; p < end; p += block_size)
++      CBO(CBO_FLUSH, p);
++}
++
++void
++util_flush_range(void *start, size_t size)
++{
++   if (size == 0)
++      return;
++
++   util_pre_flush_fence();
++   util_flush_range_no_fence(start, size);
++   util_post_flush_fence();
++}
++
++void
++util_flush_inval_range(void *start, size_t size)
++{
++   if (size == 0)
++      return;
++
++   util_pre_flush_fence();
++   util_flush_inval_range_no_fence(start, size);
++   util_post_flush_inval_fence();
++}
++
++/* The fences order these instructions as if they were stores. */
++void
++util_pre_flush_fence(void)
++{
++   __asm volatile("fence rw, rw" : : : "memory");
++}
++
++void
++util_post_flush_fence(void)
++{
++   __asm volatile("fence iorw, iorw" : : : "memory");
++}
++
++void
++util_post_flush_inval_fence(void)
++{
++   __asm volatile("fence iorw, iorw" : : : "memory");
++}
+diff --git a/src/util/meson.build b/src/util/meson.build
+index de8be7a..003890a 100644
+--- a/src/util/meson.build
++++ b/src/util/meson.build
+@@ -190,6 +190,8 @@ libmesa_util_links = []
+ 
+ if host_machine.cpu_family() == 'aarch64' and cc.get_id() != 'msvc'
+   files_mesa_util += files('cache_ops_aarch64.c')
++elif host_machine.cpu_family() == 'riscv64'
++  files_mesa_util += files('cache_ops_riscv64.c')
+ elif host_machine.cpu_family() in ['x86', 'x86_64'] and cc.get_id() != 'msvc'
+   libmesa_util_clflush = static_library(
+     'mesa_util_clflush',
+diff --git a/src/util/u_cpu_detect.c b/src/util/u_cpu_detect.c
+index 7c16a79..b87b185 100644
+--- a/src/util/u_cpu_detect.c
++++ b/src/util/u_cpu_detect.c
+@@ -99,6 +99,13 @@
+ #define __NR_riscv_hwprobe 258
+ #endif
+ #define HAVE_RISCV_HWPROBE
++/* Older headers don't have the definitions of Zicbom. */
++#if !defined(RISCV_HWPROBE_EXT_ZICBOM)
++#define RISCV_HWPROBE_EXT_ZICBOM (1ULL << 55)
++#endif
++#if !defined(RISCV_HWPROBE_KEY_ZICBOM_BLOCK_SIZE)
++#define RISCV_HWPROBE_KEY_ZICBOM_BLOCK_SIZE 12
++#endif
+ #endif
+ 
+ // prevent inadvert infinite recursion
+@@ -478,7 +485,10 @@ check_os_riscv_support(void)
+        * interface (v6.4).
+        */
+       {RISCV_HWPROBE_KEY_IMA_EXT_0, 0},
++      /* The kernel sets the key to -1 if it doesn't know it. */
++      {RISCV_HWPROBE_KEY_ZICBOM_BLOCK_SIZE, 0},
+    };
++   bool has_zicbom = false;
+    int ret;
+ 
+    ret = syscall(__NR_riscv_hwprobe, probes, ARRAY_SIZE(probes), 0, NULL, 0);
+@@ -514,6 +524,11 @@ check_os_riscv_support(void)
+          if (probes[i].value & RISCV_HWPROBE_EXT_ZBS)
+             util_cpu_caps.has_rv_zbs = 1;
+ #endif
++         has_zicbom = probes[i].value & RISCV_HWPROBE_EXT_ZICBOM;
++         break;
++      case RISCV_HWPROBE_KEY_ZICBOM_BLOCK_SIZE:
++         if (has_zicbom)
++            util_cpu_caps.rv_cbom_block_size = probes[i].value;
+          break;
+       }
+    }
+@@ -1021,6 +1036,8 @@ _util_cpu_detect_once(void)
+       printf("util_cpu_caps.has_rv_zba = %u\n", util_cpu_caps.has_rv_zba);
+       printf("util_cpu_caps.has_rv_zbb = %u\n", util_cpu_caps.has_rv_zbb);
+       printf("util_cpu_caps.has_rv_zbs = %u\n", util_cpu_caps.has_rv_zbs);
++      printf("util_cpu_caps.rv_cbom_block_size = %u\n",
++             util_cpu_caps.rv_cbom_block_size);
+       printf("util_cpu_caps.has_avx512f = %u\n", util_cpu_caps.has_avx512f);
+       printf("util_cpu_caps.has_avx512dq = %u\n", util_cpu_caps.has_avx512dq);
+       printf("util_cpu_caps.has_avx512ifma = %u\n", util_cpu_caps.has_avx512ifma);
+diff --git a/src/util/u_cpu_detect.h b/src/util/u_cpu_detect.h
+index bca9a29..da9329f 100644
+--- a/src/util/u_cpu_detect.h
++++ b/src/util/u_cpu_detect.h
+@@ -112,6 +112,9 @@ struct util_cpu_caps_t {
+    unsigned has_rv_zbb:1;
+    unsigned has_rv_zbs:1;
+ 
++   /* Size of the cache blocks of the Zicbom extension, or 0 without it. */
++   unsigned rv_cbom_block_size;
++
+    unsigned num_L3_caches;
+    unsigned num_cpu_mask_bits;
+    unsigned max_vector_bits;
+-- 
+2.47.3
+

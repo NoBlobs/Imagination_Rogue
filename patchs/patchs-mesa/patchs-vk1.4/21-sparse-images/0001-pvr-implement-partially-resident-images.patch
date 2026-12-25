@@ -1,0 +1,903 @@
+From 974bece25af8e910d4c269bab5662109e5f1a371 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:43:52 -0300
+Subject: [PATCH] pvr: implement partially resident images
+
+The elements of a twiddled image that are in the same 64 KiB are always a
+rectangle or a box, so that is the sparse block. The levels that are
+smaller than a block are the mip tail.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/meson.build           |   1 +
+ src/imagination/vulkan/pvr_arch_queue.c      |  13 +-
+ src/imagination/vulkan/pvr_device.c          |  21 +-
+ src/imagination/vulkan/pvr_formats.c         |  76 ++--
+ src/imagination/vulkan/pvr_host_image_copy.c | 107 +----
+ src/imagination/vulkan/pvr_image.c           |  57 +++
+ src/imagination/vulkan/pvr_image.h           |  35 ++
+ src/imagination/vulkan/pvr_sparse.c          | 393 +++++++++++++++++++
+ 8 files changed, 559 insertions(+), 144 deletions(-)
+ create mode 100644 src/imagination/vulkan/pvr_sparse.c
+
+diff --git a/src/imagination/vulkan/meson.build b/src/imagination/vulkan/meson.build
+index ca33bf0aed4..f8455c094fb 100644
+--- a/src/imagination/vulkan/meson.build
++++ b/src/imagination/vulkan/meson.build
+@@ -54,6 +54,7 @@ pvr_files = files(
+   'pvr_query.c',
+   'pvr_robustness.c',
+   'pvr_rt_dataset.c',
++  'pvr_sparse.c',
+   'pvr_spm.c',
+   'pvr_usc.c',
+   'pvr_wsi.c',
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 62d9ca16032..21a8fa6a4ed 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -1113,7 +1113,6 @@ static VkResult pvr_process_sparse_binds(struct pvr_queue *queue,
+    VkResult result;
+ 
+    assert(submit->command_buffer_count == 0);
+-   assert(submit->image_bind_count == 0);
+ 
+    result = vk_sync_wait_many(&device->vk,
+                               submit->wait_count,
+@@ -1134,12 +1133,14 @@ static VkResult pvr_process_sparse_binds(struct pvr_queue *queue,
+    }
+ 
+    for (uint32_t i = 0; i < submit->image_opaque_bind_count; i++) {
+-      const VkSparseImageOpaqueMemoryBindInfo *info =
+-         &submit->image_opaque_binds[i];
+-      VK_FROM_HANDLE(pvr_image, image, info->image);
+-
+       result =
+-         pvr_bind_sparse(device, image->vma, info->bindCount, info->pBinds);
++         pvr_image_bind_sparse_opaque(device, &submit->image_opaque_binds[i]);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   for (uint32_t i = 0; i < submit->image_bind_count; i++) {
++      result = pvr_image_bind_sparse(device, &submit->image_binds[i]);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+diff --git a/src/imagination/vulkan/pvr_device.c b/src/imagination/vulkan/pvr_device.c
+index 23d41550eac..150a422e146 100644
+--- a/src/imagination/vulkan/pvr_device.c
++++ b/src/imagination/vulkan/pvr_device.c
+@@ -534,15 +534,6 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
+    return VK_SUCCESS;
+ }
+ 
+-void pvr_GetImageSparseMemoryRequirements2(
+-   VkDevice device,
+-   const VkImageSparseMemoryRequirementsInfo2 *pInfo,
+-   uint32_t *pSparseMemoryRequirementCount,
+-   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
+-{
+-   *pSparseMemoryRequirementCount = 0;
+-}
+-
+ void pvr_GetDeviceMemoryCommitment(VkDevice device,
+                                    VkDeviceMemory memory,
+                                    VkDeviceSize *pCommittedMemoryInBytes)
+@@ -1232,16 +1223,6 @@ void pvr_GetDeviceImageMemoryRequirements(
+    vk_image_finish(&image.vk);
+ }
+ 
+-void pvr_GetDeviceImageSparseMemoryRequirements(
+-   VkDevice device,
+-   const VkDeviceImageMemoryRequirements *pInfo,
+-   uint32_t *pSparseMemoryRequirementCount,
+-   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
+-{
+-   /* Partially resident images are not supported. */
+-   *pSparseMemoryRequirementCount = 0;
+-}
+-
+ void pvr_GetImageMemoryRequirements2(VkDevice _device,
+                                      const VkImageMemoryRequirementsInfo2 *pInfo,
+                                      VkMemoryRequirements2 *pMemoryRequirements)
+@@ -1274,7 +1255,7 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
+     */
+    pMemoryRequirements->memoryRequirements.alignment = image->alignment;
+    pMemoryRequirements->memoryRequirements.size =
+-      align64(image->total_size, image->alignment);
++      align64(pvr_image_get_sparse_size(image), image->alignment);
+    pMemoryRequirements->memoryRequirements.memoryTypeBits = memory_types;
+ 
+    vk_foreach_struct (sType, ext, pMemoryRequirements->pNext) {
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index 9d46c9c60b3..bbe4918e0a6 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -601,6 +601,42 @@ vk_image_usage_to_format_features(VkImageUsageFlagBits usage_flag)
+    }
+ }
+ 
++static bool
++pvr_sparse_image_is_supported(const struct pvr_physical_device *pdevice,
++                              const VkPhysicalDeviceImageFormatInfo2 *info)
++{
++   const struct vk_features *features = &pdevice->vk.supported_features;
++
++   if (info->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT &&
++       !features->sparseBinding) {
++      return false;
++   }
++
++   if (info->flags & VK_IMAGE_CREATE_SPARSE_ALIASED_BIT &&
++       !features->sparseResidencyAliased) {
++      return false;
++   }
++
++   if (info->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
++      /* The blocks are a power of two of twiddled elements. */
++      if (info->tiling != VK_IMAGE_TILING_OPTIMAL ||
++          vk_format_get_ycbcr_info(info->format) ||
++          !util_is_power_of_two_nonzero(vk_format_get_blocksize(info->format)))
++         return false;
++
++      switch (info->type) {
++      case VK_IMAGE_TYPE_2D:
++         return features->sparseResidencyImage2D;
++      case VK_IMAGE_TYPE_3D:
++         return features->sparseResidencyImage3D;
++      default:
++         return false;
++      }
++   }
++
++   return true;
++}
++
+ static VkResult
+ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+                                 const VkPhysicalDeviceImageFormatInfo2 *info,
+@@ -654,11 +690,7 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+       goto err_unsupported_format;
+    }
+ 
+-   /* Sparse images need memory for all of the image before they are used. */
+-   if (info->flags & (VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
+-                      VK_IMAGE_CREATE_SPARSE_ALIASED_BIT) ||
+-       (info->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT &&
+-        !pdevice->vk.supported_features.sparseBinding)) {
++   if (!pvr_sparse_image_is_supported(pdevice, info)) {
+       result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
+       goto err_unsupported_format;
+    }
+@@ -788,6 +820,16 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+       goto err_unsupported_format;
+    }
+ 
++   if (info->flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
++      const struct vk_features *features = &pdevice->vk.supported_features;
++
++      pImageFormatProperties->sampleCounts &=
++         VK_SAMPLE_COUNT_1_BIT |
++         (features->sparseResidency2Samples ? VK_SAMPLE_COUNT_2_BIT : 0) |
++         (features->sparseResidency4Samples ? VK_SAMPLE_COUNT_4_BIT : 0) |
++         (features->sparseResidency8Samples ? VK_SAMPLE_COUNT_8_BIT : 0);
++   }
++
+    /* The spec says maxMipLevels may be 1 when tiling is VK_IMAGE_TILING_LINEAR
+     * or VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, so for simplicity don't
+     * support miplevels for these tilings.
+@@ -923,30 +965,6 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
+    return VK_SUCCESS;
+ }
+ 
+-void pvr_GetPhysicalDeviceSparseImageFormatProperties(
+-   VkPhysicalDevice physicalDevice,
+-   VkFormat format,
+-   VkImageType type,
+-   VkSampleCountFlagBits samples,
+-   VkImageUsageFlags usage,
+-   VkImageTiling tiling,
+-   uint32_t *pNumProperties,
+-   VkSparseImageFormatProperties *pProperties)
+-{
+-   /* Partially resident images are not supported. */
+-   *pNumProperties = 0;
+-}
+-
+-void pvr_GetPhysicalDeviceSparseImageFormatProperties2(
+-   VkPhysicalDevice physicalDevice,
+-   const VkPhysicalDeviceSparseImageFormatInfo2 *pFormatInfo,
+-   uint32_t *pPropertyCount,
+-   VkSparseImageFormatProperties2 *pProperties)
+-{
+-   /* Partially resident images are not supported. */
+-   *pPropertyCount = 0;
+-}
+-
+ void pvr_GetPhysicalDeviceExternalBufferProperties(
+    VkPhysicalDevice physicalDevice,
+    const VkPhysicalDeviceExternalBufferInfo *pExternalBufferInfo,
+diff --git a/src/imagination/vulkan/pvr_host_image_copy.c b/src/imagination/vulkan/pvr_host_image_copy.c
+index fe10b2d5619..394b0074a57 100644
+--- a/src/imagination/vulkan/pvr_host_image_copy.c
++++ b/src/imagination/vulkan/pvr_host_image_copy.c
+@@ -21,7 +21,6 @@
+ #include "pvr_device.h"
+ #include "pvr_entrypoints.h"
+ #include "pvr_image.h"
+-#include "util/bitscan.h"
+ #include "util/u_math.h"
+ #include "vk_format.h"
+ #include "vk_log.h"
+@@ -36,10 +35,7 @@ struct pvr_host_surface {
+ 
+    bool is_twiddled;
+ 
+-   /* Bits of the index of an element that come from each coordinate. */
+-   uint32_t x_mask;
+-   uint32_t y_mask;
+-   uint32_t z_mask;
++   struct pvr_twiddle twiddle;
+ 
+    /* In elements, if it's not twiddled. */
+    uint64_t row_pitch;
+@@ -53,57 +49,6 @@ struct pvr_host_aspect {
+    uint32_t packed_size; /* Of an element in the memory of the application. */
+ };
+ 
+-static uint32_t deposit_bits(uint32_t value, uint32_t mask)
+-{
+-   uint32_t result = 0;
+-
+-   u_foreach_bit (bit, mask) {
+-      result |= (value & 1) << bit;
+-      value >>= 1;
+-   }
+-
+-   return result;
+-}
+-
+-/* The same as usclib_twiddle2d(). */
+-static void pvr_host_surface_twiddle_2d(struct pvr_host_surface *surface,
+-                                        uint32_t width,
+-                                        uint32_t height)
+-{
+-   uint32_t bit = 0;
+-
+-   for (; width > 1 || height > 1; width >>= 1, height >>= 1) {
+-      if (height > 1)
+-         surface->y_mask |= BITFIELD_BIT(bit++);
+-      if (width > 1)
+-         surface->x_mask |= BITFIELD_BIT(bit++);
+-   }
+-}
+-
+-/* The same as usclib_twiddle3d(): cubes of 4x4x4 texels. */
+-static void pvr_host_surface_twiddle_3d(struct pvr_host_surface *surface,
+-                                        uint32_t width,
+-                                        uint32_t height,
+-                                        uint32_t depth)
+-{
+-   uint32_t bit = 6;
+-
+-   surface->y_mask = BITFIELD_BIT(0) | BITFIELD_BIT(2);
+-   surface->x_mask = BITFIELD_BIT(1) | BITFIELD_BIT(3);
+-   surface->z_mask = BITFIELD_BIT(4) | BITFIELD_BIT(5);
+-
+-   for (width /= 4, height /= 4, depth /= 4;
+-        width > 1 || height > 1 || depth > 1;
+-        width >>= 1, height >>= 1, depth >>= 1) {
+-      if (height > 1)
+-         surface->y_mask |= BITFIELD_BIT(bit++);
+-      if (width > 1)
+-         surface->x_mask |= BITFIELD_BIT(bit++);
+-      if (depth > 1)
+-         surface->z_mask |= BITFIELD_BIT(bit++);
+-   }
+-}
+-
+ static struct pvr_host_aspect pvr_host_aspect_get(const struct pvr_image *image,
+                                                   VkImageAspectFlags aspect)
+ {
+@@ -151,26 +96,8 @@ pvr_host_surface_from_image(const struct pvr_image *image,
+ 
+    assert(image->vk.samples == VK_SAMPLE_COUNT_1_BIT);
+ 
+-   /* The coordinates are twiddled with the actual size of the level. The place
+-    * that is reserved for it can be bigger: the level 3 of an image of 100x37
+-    * has 12x4 texels, and place for 16x8.
+-    */
+-   if (surface.is_twiddled) {
+-      const VkExtent3D extent = vk_image_extent_to_elements(
+-         &image->vk,
+-         vk_image_mip_level_extent(&image->vk, level));
+-      const uint32_t level_width = util_next_power_of_two(extent.width);
+-      const uint32_t level_height = util_next_power_of_two(extent.height);
+-
+-      if (image->memlayout == PVR_MEMLAYOUT_3DTWIDDLED) {
+-         pvr_host_surface_twiddle_3d(&surface,
+-                                     level_width,
+-                                     level_height,
+-                                     util_next_power_of_two(extent.depth));
+-      } else {
+-         pvr_host_surface_twiddle_2d(&surface, level_width, level_height);
+-      }
+-   }
++   if (surface.is_twiddled)
++      surface.twiddle = pvr_image_get_twiddle(image, level);
+ 
+    return surface;
+ }
+@@ -219,9 +146,9 @@ static void pvr_host_copy(const struct pvr_host_surface *dst,
+             uint64_t index;
+ 
+             if (s->is_twiddled) {
+-               index = deposit_bits(offsets[i].y + y, s->y_mask) |
+-                       deposit_bits(offsets[i].z + z, s->z_mask);
+-               x_index[i] = deposit_bits(offsets[i].x, s->x_mask);
++               index = pvr_twiddle_coord(offsets[i].y + y, s->twiddle.y_mask) |
++                       pvr_twiddle_coord(offsets[i].z + z, s->twiddle.z_mask);
++               x_index[i] = pvr_twiddle_coord(offsets[i].x, s->twiddle.x_mask);
+             } else {
+                index = (offsets[i].y + y) * s->row_pitch +
+                        (offsets[i].z + z) * s->slice_pitch;
+@@ -239,16 +166,18 @@ static void pvr_host_copy(const struct pvr_host_surface *dst,
+             continue;
+          }
+ 
+-#define COPY_ROW(bytes)                                                        \
+-   for (uint32_t x = 0; x < extent.width; x++) {                               \
+-      memcpy(rows[0] + (uint64_t)x_index[0] * dst->elem_size,                  \
+-             rows[1] + (uint64_t)x_index[1] * src->elem_size,                  \
+-             bytes);                                                           \
+-      /* The carry goes over the bits of the other coordinates. */             \
+-      x_index[0] = dst->is_twiddled ? (x_index[0] - dst->x_mask) & dst->x_mask \
+-                                    : x_index[0] + 1;                          \
+-      x_index[1] = src->is_twiddled ? (x_index[1] - src->x_mask) & src->x_mask \
+-                                    : x_index[1] + 1;                          \
++#define COPY_ROW(bytes)                                                    \
++   for (uint32_t x = 0; x < extent.width; x++) {                           \
++      memcpy(rows[0] + (uint64_t)x_index[0] * dst->elem_size,              \
++             rows[1] + (uint64_t)x_index[1] * src->elem_size,              \
++             bytes);                                                       \
++      /* The carry goes over the bits of the other coordinates. */         \
++      x_index[0] = dst->is_twiddled ? (x_index[0] - dst->twiddle.x_mask) & \
++                                         dst->twiddle.x_mask               \
++                                    : x_index[0] + 1;                      \
++      x_index[1] = src->is_twiddled ? (x_index[1] - src->twiddle.x_mask) & \
++                                         src->twiddle.x_mask               \
++                                    : x_index[1] + 1;                      \
+    }
+ 
+          switch (size) {
+diff --git a/src/imagination/vulkan/pvr_image.c b/src/imagination/vulkan/pvr_image.c
+index d533aec9508..a168d2813b2 100644
+--- a/src/imagination/vulkan/pvr_image.c
++++ b/src/imagination/vulkan/pvr_image.c
+@@ -71,6 +71,63 @@ static void pvr_image_init_memlayout(struct pvr_image *image)
+    }
+ }
+ 
++/* The size of a level in elements that is used for twiddling. The place that is
++ * reserved for the level can be bigger: the level 3 of an image of 100x37 has
++ * 12x4 texels, and place for 16x8.
++ */
++VkExtent3D pvr_image_get_twiddled_extent(const struct pvr_image *image,
++                                         uint32_t level)
++{
++   VkExtent3D extent =
++      vk_image_extent_to_elements(&image->vk,
++                                  vk_image_mip_level_extent(&image->vk, level));
++
++   extent.width = util_next_power_of_two(extent.width);
++   extent.height = util_next_power_of_two(extent.height);
++   extent.depth = util_next_power_of_two(extent.depth);
++
++   return extent;
++}
++
++struct pvr_twiddle pvr_image_get_twiddle(const struct pvr_image *image,
++                                         uint32_t level)
++{
++   VkExtent3D extent = pvr_image_get_twiddled_extent(image, level);
++   struct pvr_twiddle twiddle = { 0 };
++   uint32_t bit = 0;
++
++   if (image->memlayout == PVR_MEMLAYOUT_3DTWIDDLED) {
++      /* The same as usclib_twiddle3d(): cubes of 4x4x4 texels. */
++      twiddle.y_mask = BITFIELD_BIT(0) | BITFIELD_BIT(2);
++      twiddle.x_mask = BITFIELD_BIT(1) | BITFIELD_BIT(3);
++      twiddle.z_mask = BITFIELD_BIT(4) | BITFIELD_BIT(5);
++      bit = 6;
++
++      extent.width /= 4;
++      extent.height /= 4;
++      extent.depth /= 4;
++   } else {
++      /* The same as usclib_twiddle2d(). */
++      assert(image->memlayout == PVR_MEMLAYOUT_TWIDDLED);
++      extent.depth = 1;
++   }
++
++   while (extent.width > 1 || extent.height > 1 || extent.depth > 1) {
++      if (extent.height > 1)
++         twiddle.y_mask |= BITFIELD_BIT(bit++);
++      if (extent.width > 1)
++         twiddle.x_mask |= BITFIELD_BIT(bit++);
++      if (extent.depth > 1)
++         twiddle.z_mask |= BITFIELD_BIT(bit++);
++
++      extent.width >>= 1;
++      extent.height >>= 1;
++      extent.depth >>= 1;
++   }
++
++   return twiddle;
++}
++
+ static void pvr_image_plane_init_physical_extent(
+    struct pvr_image *image,
+    const VkImageCreateInfo *pCreateInfo,
+diff --git a/src/imagination/vulkan/pvr_image.h b/src/imagination/vulkan/pvr_image.h
+index 5c7db2648f7..ecbb3cc4f95 100644
+--- a/src/imagination/vulkan/pvr_image.h
++++ b/src/imagination/vulkan/pvr_image.h
+@@ -16,6 +16,7 @@
+ 
+ #include <stdint.h>
+ 
++#include "util/bitscan.h"
+ #include "vk_image.h"
+ 
+ #include "pvr_common.h"
+@@ -50,6 +51,15 @@ struct pvr_image_plane {
+    struct pvr_mip_level mip_levels[14];
+ };
+ 
++/* Bits of the index of an element (a texel, or a block of a compressed format)
++ * of a twiddled image that come from each coordinate.
++ */
++struct pvr_twiddle {
++   uint32_t x_mask;
++   uint32_t y_mask;
++   uint32_t z_mask;
++};
++
+ struct pvr_image {
+    struct vk_image vk;
+ 
+@@ -177,6 +187,31 @@ void pvr_get_image_subresource_layout(const struct pvr_image *image,
+                                       const VkImageSubresource *subresource,
+                                       VkSubresourceLayout *layout);
+ 
++static inline uint32_t pvr_twiddle_coord(uint32_t coord, uint32_t mask)
++{
++   uint32_t result = 0;
++
++   u_foreach_bit (bit, mask) {
++      result |= (coord & 1) << bit;
++      coord >>= 1;
++   }
++
++   return result;
++}
++
++VkExtent3D pvr_image_get_twiddled_extent(const struct pvr_image *image,
++                                         uint32_t level);
++struct pvr_twiddle pvr_image_get_twiddle(const struct pvr_image *image,
++                                         uint32_t level);
++
++/* Partially resident images, see pvr_sparse.c. */
++VkDeviceSize pvr_image_get_sparse_size(const struct pvr_image *image);
++VkResult pvr_image_bind_sparse(struct pvr_device *device,
++                               const VkSparseImageMemoryBindInfo *info);
++VkResult
++pvr_image_bind_sparse_opaque(struct pvr_device *device,
++                             const VkSparseImageOpaqueMemoryBindInfo *info);
++
+ void pvr_image_init(struct pvr_device *device,
+                     const VkImageCreateInfo *pCreateInfo,
+                     struct pvr_image *image);
+diff --git a/src/imagination/vulkan/pvr_sparse.c b/src/imagination/vulkan/pvr_sparse.c
+new file mode 100644
+index 00000000000..b14b829c96e
+--- /dev/null
++++ b/src/imagination/vulkan/pvr_sparse.c
+@@ -0,0 +1,393 @@
++/*
++ * Copyright © 2026 Thalles Campagnani
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/* Partially resident images.
++ *
++ * The elements of a twiddled image that are in the same 64 KiB of memory are a
++ * rectangle or a box, if the level isn't smaller than it. The levels that are
++ * smaller are the mip tail.
++ *
++ * The hardware only aligns the layers to 4 KiB, which is also the smallest
++ * mapping, but the application can only bind entire blocks. So the offsets that
++ * it uses for opaque binds are different from the offsets of the memory: there
++ * each layer is aligned to a block.
++ */
++
++#include <assert.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <vulkan/vulkan.h>
++
++#include "pvr_buffer.h"
++#include "pvr_device.h"
++#include "pvr_entrypoints.h"
++#include "pvr_image.h"
++#include "pvr_macros.h"
++#include "pvr_physical_device.h"
++#include "util/macros.h"
++#include "util/u_math.h"
++#include "vk_format.h"
++#include "vk_log.h"
++#include "vk_util.h"
++#include "winsys/pvr_winsys.h"
++
++static uint32_t pvr_sparse_get_index_bits(VkFormat format, uint32_t samples)
++{
++   const uint32_t elem_size = vk_format_get_blocksize(format) * samples;
++
++   assert(util_is_power_of_two_nonzero(elem_size));
++
++   return util_logbase2(PVR_SPARSE_BLOCK_SIZE / elem_size);
++}
++
++/* In elements. The bits of the coordinates are interleaved as in
++ * pvr_image_get_twiddle().
++ */
++static VkExtent3D pvr_sparse_get_block_elements(VkFormat format,
++                                                VkImageType type,
++                                                uint32_t samples)
++{
++   const uint32_t bits = pvr_sparse_get_index_bits(format, samples);
++
++   if (type == VK_IMAGE_TYPE_3D) {
++      const uint32_t cube_bits = bits - 6;
++
++      return (VkExtent3D){
++         .width = 4U << ((cube_bits + 1) / 3),
++         .height = 4U << ((cube_bits + 2) / 3),
++         .depth = 4U << (cube_bits / 3),
++      };
++   }
++
++   return (VkExtent3D){
++      .width = 1U << (bits / 2),
++      .height = 1U << ((bits + 1) / 2),
++      .depth = 1U,
++   };
++}
++
++static VkSparseImageFormatProperties
++pvr_sparse_get_format_properties(VkFormat format,
++                                 VkImageType type,
++                                 uint32_t samples)
++{
++   const uint32_t bits = pvr_sparse_get_index_bits(format, samples);
++   const VkExtent3D elements =
++      pvr_sparse_get_block_elements(format, type, samples);
++   bool is_standard;
++
++   /* The standard blocks are never higher than wide, but for 2 samples. */
++   if (type == VK_IMAGE_TYPE_3D)
++      is_standard = (bits - 6) % 3 != 1;
++   else
++      is_standard = samples == 2 || bits % 2 == 0;
++
++   return (VkSparseImageFormatProperties){
++      .aspectMask = vk_format_aspects(format),
++      .imageGranularity = {
++         .width = elements.width * vk_format_get_blockwidth(format),
++         .height = elements.height * vk_format_get_blockheight(format),
++         .depth = elements.depth,
++      },
++      .flags = is_standard ? 0
++                           : VK_SPARSE_IMAGE_FORMAT_NONSTANDARD_BLOCK_SIZE_BIT,
++   };
++}
++
++static bool pvr_image_is_sparse_residency(const struct pvr_image *image)
++{
++   return image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
++}
++
++static uint32_t pvr_image_get_mip_tail_level(const struct pvr_image *image)
++{
++   const VkExtent3D block = pvr_sparse_get_block_elements(image->vk.format,
++                                                          image->vk.image_type,
++                                                          image->vk.samples);
++   uint32_t level;
++
++   for (level = 0; level < image->vk.mip_levels; level++) {
++      const VkExtent3D extent = pvr_image_get_twiddled_extent(image, level);
++
++      if (extent.width < block.width || extent.height < block.height ||
++          extent.depth < block.depth) {
++         break;
++      }
++   }
++
++   return level;
++}
++
++/* Of a layer, in the offsets for opaque binds. */
++static VkDeviceSize pvr_image_get_sparse_layer_size(const struct pvr_image *image)
++{
++   return align64(pvr_single_plane_const(image)->layer_size,
++                  PVR_SPARSE_BLOCK_SIZE);
++}
++
++VkDeviceSize pvr_image_get_sparse_size(const struct pvr_image *image)
++{
++   if (!pvr_image_is_sparse_residency(image))
++      return image->total_size;
++
++   return pvr_image_get_sparse_layer_size(image) * image->vk.array_layers;
++}
++
++static void pvr_image_get_sparse_memory_requirements(
++   const struct pvr_image *image,
++   uint32_t *count,
++   VkSparseImageMemoryRequirements2 *requirements)
++{
++   VK_OUTARRAY_MAKE_TYPED(VkSparseImageMemoryRequirements2,
++                          out,
++                          requirements,
++                          count);
++
++   if (!pvr_image_is_sparse_residency(image))
++      return;
++
++   vk_outarray_append_typed (VkSparseImageMemoryRequirements2, &out, req) {
++      const VkDeviceSize layer_size = pvr_image_get_sparse_layer_size(image);
++      const uint32_t tail_level = pvr_image_get_mip_tail_level(image);
++      VkSparseImageMemoryRequirements *reqs = &req->memoryRequirements;
++
++      *reqs = (VkSparseImageMemoryRequirements){
++         .formatProperties =
++            pvr_sparse_get_format_properties(image->vk.format,
++                                             image->vk.image_type,
++                                             image->vk.samples),
++         .imageMipTailFirstLod = tail_level,
++         .imageMipTailStride = layer_size,
++      };
++
++      if (tail_level < image->vk.mip_levels) {
++         reqs->imageMipTailOffset =
++            pvr_single_plane_const(image)->mip_levels[tail_level].offset;
++         reqs->imageMipTailSize = layer_size - reqs->imageMipTailOffset;
++
++         /* The levels before it have entire blocks. */
++         assert(reqs->imageMipTailOffset % PVR_SPARSE_BLOCK_SIZE == 0);
++      }
++   }
++}
++
++void pvr_GetImageSparseMemoryRequirements2(
++   VkDevice device,
++   const VkImageSparseMemoryRequirementsInfo2 *pInfo,
++   uint32_t *pSparseMemoryRequirementCount,
++   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
++{
++   VK_FROM_HANDLE(pvr_image, image, pInfo->image);
++
++   pvr_image_get_sparse_memory_requirements(image,
++                                            pSparseMemoryRequirementCount,
++                                            pSparseMemoryRequirements);
++}
++
++void pvr_GetDeviceImageSparseMemoryRequirements(
++   VkDevice _device,
++   const VkDeviceImageMemoryRequirements *pInfo,
++   uint32_t *pSparseMemoryRequirementCount,
++   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
++{
++   VK_FROM_HANDLE(pvr_device, device, _device);
++   struct pvr_image image = { 0 };
++
++   vk_image_init(&device->vk, &image.vk, pInfo->pCreateInfo);
++   pvr_image_init(device, pInfo->pCreateInfo, &image);
++
++   pvr_image_get_sparse_memory_requirements(&image,
++                                            pSparseMemoryRequirementCount,
++                                            pSparseMemoryRequirements);
++
++   pvr_image_fini(device, &image);
++   vk_image_finish(&image.vk);
++}
++
++void pvr_GetPhysicalDeviceSparseImageFormatProperties2(
++   VkPhysicalDevice physicalDevice,
++   const VkPhysicalDeviceSparseImageFormatInfo2 *pFormatInfo,
++   uint32_t *pPropertyCount,
++   VkSparseImageFormatProperties2 *pProperties)
++{
++   const VkPhysicalDeviceImageFormatInfo2 info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .format = pFormatInfo->format,
++      .type = pFormatInfo->type,
++      .tiling = pFormatInfo->tiling,
++      .usage = pFormatInfo->usage,
++      .flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT |
++               VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
++   };
++   VkImageFormatProperties2 props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++   };
++   VK_OUTARRAY_MAKE_TYPED(VkSparseImageFormatProperties2,
++                          out,
++                          pProperties,
++                          pPropertyCount);
++
++   if (pvr_GetPhysicalDeviceImageFormatProperties2(physicalDevice,
++                                                   &info,
++                                                   &props) != VK_SUCCESS ||
++       !(props.imageFormatProperties.sampleCounts & pFormatInfo->samples)) {
++      return;
++   }
++
++   vk_outarray_append_typed (VkSparseImageFormatProperties2, &out, prop) {
++      prop->properties = pvr_sparse_get_format_properties(pFormatInfo->format,
++                                                          pFormatInfo->type,
++                                                          pFormatInfo->samples);
++   }
++}
++
++void pvr_GetPhysicalDeviceSparseImageFormatProperties(
++   VkPhysicalDevice physicalDevice,
++   VkFormat format,
++   VkImageType type,
++   VkSampleCountFlagBits samples,
++   VkImageUsageFlags usage,
++   VkImageTiling tiling,
++   uint32_t *pNumProperties,
++   VkSparseImageFormatProperties *pProperties)
++{
++   const VkPhysicalDeviceSparseImageFormatInfo2 info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SPARSE_IMAGE_FORMAT_INFO_2,
++      .format = format,
++      .type = type,
++      .samples = samples,
++      .usage = usage,
++      .tiling = tiling,
++   };
++   VkSparseImageFormatProperties2 props = {
++      .sType = VK_STRUCTURE_TYPE_SPARSE_IMAGE_FORMAT_PROPERTIES_2,
++   };
++   uint32_t count = 1;
++   VK_OUTARRAY_MAKE_TYPED(VkSparseImageFormatProperties,
++                          out,
++                          pProperties,
++                          pNumProperties);
++
++   /* There is never more than one. */
++   pvr_GetPhysicalDeviceSparseImageFormatProperties2(physicalDevice,
++                                                     &info,
++                                                     &count,
++                                                     &props);
++   if (!count)
++      return;
++
++   vk_outarray_append_typed (VkSparseImageFormatProperties, &out, prop) {
++      *prop = props.properties;
++   }
++}
++
++VkResult pvr_image_bind_sparse(struct pvr_device *device,
++                               const VkSparseImageMemoryBindInfo *info)
++{
++   VK_FROM_HANDLE(pvr_image, image, info->image);
++   const struct pvr_image_plane *plane = pvr_single_plane_const(image);
++   const VkFormat format = image->vk.format;
++   const uint32_t elem_size =
++      vk_format_get_blocksize(format) * image->vk.samples;
++   const VkExtent3D block = pvr_sparse_get_block_elements(format,
++                                                          image->vk.image_type,
++                                                          image->vk.samples);
++   const uint32_t block_width = block.width * vk_format_get_blockwidth(format);
++   const uint32_t block_height =
++      block.height * vk_format_get_blockheight(format);
++
++   for (uint32_t i = 0; i < info->bindCount; i++) {
++      const VkSparseImageMemoryBind *bind = &info->pBinds[i];
++      const uint32_t level = bind->subresource.mipLevel;
++      const struct pvr_twiddle twiddle = pvr_image_get_twiddle(image, level);
++      const uint64_t level_offset =
++         bind->subresource.arrayLayer * plane->layer_size +
++         plane->mip_levels[level].offset;
++      const uint32_t x0 = bind->offset.x / block_width;
++      const uint32_t y0 = bind->offset.y / block_height;
++      const uint32_t z0 = bind->offset.z / block.depth;
++      const uint32_t width = DIV_ROUND_UP(bind->extent.width, block_width);
++      const uint32_t height = DIV_ROUND_UP(bind->extent.height, block_height);
++      const uint32_t depth = DIV_ROUND_UP(bind->extent.depth, block.depth);
++      VK_FROM_HANDLE(pvr_device_memory, mem, bind->memory);
++      uint64_t mem_offset = bind->memoryOffset;
++
++      assert(level < pvr_image_get_mip_tail_level(image));
++
++      for (uint32_t j = 0; j < width * height * depth; j++) {
++         const uint32_t x = x0 + j % width;
++         const uint32_t y = y0 + j / width % height;
++         const uint32_t z = z0 + j / width / height;
++         const uint64_t index =
++            pvr_twiddle_coord(x * block.width, twiddle.x_mask) |
++            pvr_twiddle_coord(y * block.height, twiddle.y_mask) |
++            pvr_twiddle_coord(z * block.depth, twiddle.z_mask);
++         VkResult result;
++
++         result =
++            device->ws->ops->sparse_vma_bind(image->vma,
++                                             level_offset + index * elem_size,
++                                             mem ? mem->bo : NULL,
++                                             mem_offset,
++                                             PVR_SPARSE_BLOCK_SIZE);
++         if (result != VK_SUCCESS)
++            return vk_error(device, result);
++
++         mem_offset += PVR_SPARSE_BLOCK_SIZE;
++      }
++   }
++
++   return VK_SUCCESS;
++}
++
++VkResult
++pvr_image_bind_sparse_opaque(struct pvr_device *device,
++                             const VkSparseImageOpaqueMemoryBindInfo *info)
++{
++   VK_FROM_HANDLE(pvr_image, image, info->image);
++   const bool is_residency = pvr_image_is_sparse_residency(image);
++
++   /* The size of a layer in the offsets of the application and in memory. */
++   const uint64_t layer_stride = is_residency
++                                    ? pvr_image_get_sparse_layer_size(image)
++                                    : image->total_size;
++   const uint64_t layer_size = is_residency
++                                  ? pvr_single_plane_const(image)->layer_size
++                                  : image->total_size;
++
++   for (uint32_t i = 0; i < info->bindCount; i++) {
++      const VkSparseMemoryBind *bind = &info->pBinds[i];
++      VK_FROM_HANDLE(pvr_device_memory, mem, bind->memory);
++      uint64_t mem_offset = bind->memoryOffset;
++      uint64_t offset = bind->resourceOffset;
++      const uint64_t end =
++         MIN2(offset + bind->size, pvr_image_get_sparse_size(image));
++
++      while (offset < end) {
++         const uint64_t layer = offset / layer_stride;
++         const uint64_t layer_offset = offset % layer_stride;
++         const uint64_t size = MIN2(end - offset, layer_stride - layer_offset);
++
++         if (layer_offset < layer_size) {
++            VkResult result;
++
++            result = device->ws->ops->sparse_vma_bind(
++               image->vma,
++               layer * layer_size + layer_offset,
++               mem ? mem->bo : NULL,
++               mem_offset,
++               MIN2(size, layer_size - layer_offset));
++            if (result != VK_SUCCESS)
++               return vk_error(device, result);
++         }
++
++         mem_offset += size;
++         offset += size;
++      }
++   }
++
++   return VK_SUCCESS;
++}
+-- 
+2.47.3
+

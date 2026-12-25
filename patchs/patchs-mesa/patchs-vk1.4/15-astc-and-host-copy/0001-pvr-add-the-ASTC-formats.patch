@@ -1,0 +1,85 @@
+From e5a23053f6448b2e2c4bd461c167a0384f5704f6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 08:50:48 -0300
+Subject: [PATCH] pvr: add the ASTC formats
+
+The GPUs decode the LDR formats. The first level of an image is rounded up to a
+power of two in blocks, not in texels, which only makes a difference for blocks
+that aren't 4x4. This was measured on the BXE-2-32 and the BXM-4-64, with images
+where each block has its own color.
+
+The feature is not enabled yet.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_border.c  | 14 ++++++++++++
+ src/imagination/vulkan/pvr_arch_formats.c | 28 +++++++++++++++++++++++
+ 2 files changed, 42 insertions(+)
+
+diff --git a/src/imagination/vulkan/pvr_arch_border.c b/src/imagination/vulkan/pvr_arch_border.c
+index 1990433e30b..caf950989ff 100644
+--- a/src/imagination/vulkan/pvr_arch_border.c
++++ b/src/imagination/vulkan/pvr_arch_border.c
+@@ -145,6 +145,20 @@ static const struct pvr_tex_format_compressed_table_entry {
+    struct pvr_tex_format_compressed_description desc;
+    bool present;
+ } pvr_tex_format_compressed_table[PVR_TEX_FORMAT_COUNT] = {
++   /*   0 */ FORMAT(ASTC_4X4, ASTC_4x4, U8U8U8U8),
++   /*   1 */ FORMAT(ASTC_5X4, ASTC_5x4, U8U8U8U8),
++   /*   2 */ FORMAT(ASTC_5X5, ASTC_5x5, U8U8U8U8),
++   /*   3 */ FORMAT(ASTC_6X5, ASTC_6x5, U8U8U8U8),
++   /*   4 */ FORMAT(ASTC_6X6, ASTC_6x6, U8U8U8U8),
++   /*   5 */ FORMAT(ASTC_8X5, ASTC_8x5, U8U8U8U8),
++   /*   6 */ FORMAT(ASTC_8X6, ASTC_8x6, U8U8U8U8),
++   /*   7 */ FORMAT(ASTC_8X8, ASTC_8x8, U8U8U8U8),
++   /*   8 */ FORMAT(ASTC_10X5, ASTC_10x5, U8U8U8U8),
++   /*   9 */ FORMAT(ASTC_10X6, ASTC_10x6, U8U8U8U8),
++   /*  10 */ FORMAT(ASTC_10X8, ASTC_10x8, U8U8U8U8),
++   /*  11 */ FORMAT(ASTC_10X10, ASTC_10x10, U8U8U8U8),
++   /*  12 */ FORMAT(ASTC_12X10, ASTC_12x10, U8U8U8U8),
++   /*  13 */ FORMAT(ASTC_12X12, ASTC_12x12, U8U8U8U8),
+    /*  68 */ FORMAT(ETC2_RGB, ETC2_RGB8, U8U8U8U8),
+    /*  69 */ FORMAT(ETC2A_RGBA, ETC2_RGBA8, U8U8U8U8),
+    /*  70 */ FORMAT(ETC2_PUNCHTHROUGHA, ETC2_RGB8A1, U8U8U8U8),
+diff --git a/src/imagination/vulkan/pvr_arch_formats.c b/src/imagination/vulkan/pvr_arch_formats.c
+index e458101e83f..1d92d2c8b88 100644
+--- a/src/imagination/vulkan/pvr_arch_formats.c
++++ b/src/imagination/vulkan/pvr_arch_formats.c
+@@ -157,6 +157,34 @@ static const struct pvr_format pvr_format_table[] = {
+    FORMAT_DEPTH_STENCIL(S8_UINT, U8, INVALID, U8),
+    FORMAT_DEPTH_STENCIL(Z24_UNORM_S8_UINT, ST8U24, X8U24, U8X24),
+    FORMAT_DEPTH_STENCIL(Z32_FLOAT_S8X24_UINT, X24U8F32, X24X8F32, X24G8X32),
++   FORMAT_COMPRESSED(ASTC_4x4, ASTC_4X4),
++   FORMAT_COMPRESSED(ASTC_4x4_SRGB, ASTC_4X4),
++   FORMAT_COMPRESSED(ASTC_5x4, ASTC_5X4),
++   FORMAT_COMPRESSED(ASTC_5x4_SRGB, ASTC_5X4),
++   FORMAT_COMPRESSED(ASTC_5x5, ASTC_5X5),
++   FORMAT_COMPRESSED(ASTC_5x5_SRGB, ASTC_5X5),
++   FORMAT_COMPRESSED(ASTC_6x5, ASTC_6X5),
++   FORMAT_COMPRESSED(ASTC_6x5_SRGB, ASTC_6X5),
++   FORMAT_COMPRESSED(ASTC_6x6, ASTC_6X6),
++   FORMAT_COMPRESSED(ASTC_6x6_SRGB, ASTC_6X6),
++   FORMAT_COMPRESSED(ASTC_8x5, ASTC_8X5),
++   FORMAT_COMPRESSED(ASTC_8x5_SRGB, ASTC_8X5),
++   FORMAT_COMPRESSED(ASTC_8x6, ASTC_8X6),
++   FORMAT_COMPRESSED(ASTC_8x6_SRGB, ASTC_8X6),
++   FORMAT_COMPRESSED(ASTC_8x8, ASTC_8X8),
++   FORMAT_COMPRESSED(ASTC_8x8_SRGB, ASTC_8X8),
++   FORMAT_COMPRESSED(ASTC_10x5, ASTC_10X5),
++   FORMAT_COMPRESSED(ASTC_10x5_SRGB, ASTC_10X5),
++   FORMAT_COMPRESSED(ASTC_10x6, ASTC_10X6),
++   FORMAT_COMPRESSED(ASTC_10x6_SRGB, ASTC_10X6),
++   FORMAT_COMPRESSED(ASTC_10x8, ASTC_10X8),
++   FORMAT_COMPRESSED(ASTC_10x8_SRGB, ASTC_10X8),
++   FORMAT_COMPRESSED(ASTC_10x10, ASTC_10X10),
++   FORMAT_COMPRESSED(ASTC_10x10_SRGB, ASTC_10X10),
++   FORMAT_COMPRESSED(ASTC_12x10, ASTC_12X10),
++   FORMAT_COMPRESSED(ASTC_12x10_SRGB, ASTC_12X10),
++   FORMAT_COMPRESSED(ASTC_12x12, ASTC_12X12),
++   FORMAT_COMPRESSED(ASTC_12x12_SRGB, ASTC_12X12),
+    FORMAT_COMPRESSED(ETC2_RGB8, ETC2_RGB),
+    FORMAT_COMPRESSED(ETC2_SRGB8, ETC2_RGB),
+    FORMAT_COMPRESSED(ETC2_RGB8A1, ETC2_PUNCHTHROUGHA),
+-- 
+2.47.3
+

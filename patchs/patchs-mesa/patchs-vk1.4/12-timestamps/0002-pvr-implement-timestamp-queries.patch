@@ -1,0 +1,714 @@
+From fde8a006da57e102a906224150e5d94a29628af2 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 07:26:18 -0300
+Subject: [PATCH 2/2] pvr: implement timestamp queries
+
+The shaders can't read the timer of the GPU: its special registers are always
+zero. The firmware can, so each timestamp is written by it at the end of a job
+that does nothing. The kernel and the firmware have to support this.
+
+The tiles of a render are only processed after all of its commands, so the
+timestamps inside of a render are written when it ends.
+
+The time is in nanoseconds and is the one of CLOCK_MONOTONIC_RAW, so it goes on
+after a power off.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ include/drm-uapi/pvr_drm.h                    |  43 +++++-
+ src/imagination/common/pvr_device_info.h      |   3 +
+ src/imagination/common/pvr_iface.h            |   6 +
+ src/imagination/pco/usclib/common.cl          |  21 ++-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 122 +++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_job_compute.c |   1 +
+ .../vulkan/pvr_arch_query_compute.c           |  23 ++++
+ src/imagination/vulkan/pvr_cmd_buffer.h       |   9 ++
+ src/imagination/vulkan/pvr_common.h           |   1 +
+ src/imagination/vulkan/pvr_physical_device.c  |  11 +-
+ src/imagination/vulkan/pvr_query.c            |  56 +++++++-
+ src/imagination/vulkan/pvr_query.h            |  15 +++
+ .../vulkan/winsys/powervr/pvr_drm.c           |   2 +
+ .../winsys/powervr/pvr_drm_job_compute.c      |   1 +
+ src/imagination/vulkan/winsys/pvr_winsys.h    |   5 +
+ 15 files changed, 310 insertions(+), 9 deletions(-)
+
+diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
+index c4cbf9ef7a4..51251404341 100644
+--- a/include/drm-uapi/pvr_drm.h
++++ b/include/drm-uapi/pvr_drm.h
+@@ -446,10 +446,23 @@ struct drm_pvr_dev_query_fw_info {
+ 	/** @minor_version: Minor version of the Firmware. */
+ 	__u16 minor_version;
+ 
+-	/** @_padding_4: Reserved. This field must be zeroed. */
+-	__u32 _padding_4;
++	/**
++	 * @flags: [IN/OUT] What the firmware supports, any of
++	 * ``DRM_PVR_FW_INFO_*``. This field must be zeroed before the call.
++	 */
++	__u32 flags;
+ };
+ 
++/**
++ * DOC: Flags for DRM_PVR_DEV_QUERY_FW_INFO_GET
++ *
++ * .. c:macro:: DRM_PVR_FW_INFO_TIMESTAMPS
++ *
++ *    The firmware can write the time when a job ends, see
++ *    &drm_pvr_job.timestamp_addr.
++ */
++#define DRM_PVR_FW_INFO_TIMESTAMPS _BITUL(0)
++
+ /**
+  * enum drm_pvr_dev_query - For use with &drm_pvr_ioctl_dev_query_args.type to
+  * indicate the type of the receiving container.
+@@ -1296,6 +1309,32 @@ struct drm_pvr_job {
+ 	 * Must be zero for non-render jobs.
+ 	 */
+ 	struct drm_pvr_hwrt_data_ref hwrt;
++
++	/**
++	 * @timestamp_addr: [IN] Address, in the VM context of the job, of a
++	 * &struct drm_pvr_job_timestamp that the firmware writes when the job
++	 * ends, before its syncs are signaled. Zero for no timestamp.
++	 *
++	 * Must be aligned to 16 bytes. It must be zero if
++	 * %DRM_PVR_DEV_QUERY_FW_INFO_GET doesn't return
++	 * %DRM_PVR_FW_INFO_TIMESTAMPS. Nothing is written if the GPU can't
++	 * write to the address.
++	 */
++	__u64 timestamp_addr;
++};
++
++/**
++ * struct drm_pvr_job_timestamp - What is written at &drm_pvr_job.timestamp_addr
++ */
++struct drm_pvr_job_timestamp {
++	/** @time_ns: Time when the job ended, in the clock %CLOCK_MONOTONIC_RAW. */
++	__u64 time_ns;
++
++	/** @available: Set to one after @time_ns is written. */
++	__u32 available;
++
++	/** @_padding_c: Written with zero. */
++	__u32 _padding_c;
+ };
+ 
+ /**
+diff --git a/src/imagination/common/pvr_device_info.h b/src/imagination/common/pvr_device_info.h
+index 832fee7e8a2..57e7e5357f8 100644
+--- a/src/imagination/common/pvr_device_info.h
++++ b/src/imagination/common/pvr_device_info.h
+@@ -418,6 +418,9 @@ struct pvr_device_quirks {
+ 
+ struct pvr_device_fw_info {
+    uint32_t fw_version;
++
++   /* The firmware can write the time when a job ends. */
++   bool has_timestamps;
+ };
+ 
+ struct pvr_device_info {
+diff --git a/src/imagination/common/pvr_iface.h b/src/imagination/common/pvr_iface.h
+index db200fd70b0..72857d79f96 100644
+--- a/src/imagination/common/pvr_iface.h
++++ b/src/imagination/common/pvr_iface.h
+@@ -51,6 +51,12 @@ enum pvr_query_copy_data {
+    _PVR_QUERY_COPY_DATA_COUNT,
+ };
+ 
++/**
++ * Set in PVR_QUERY_COPY_DATA_FLAGS, together with VkQueryResultFlags, if the
++ * results are 64-bit timestamps that are followed by their availability.
++ */
++#define PVR_QUERY_COPY_FLAG_TIMESTAMP (1U << 31)
++
+ /** Query reset shader data; shared registers. */
+ enum pvr_query_reset_data {
+    PVR_QUERY_RESET_DATA_INDEX_COUNT,
+diff --git a/src/imagination/pco/usclib/common.cl b/src/imagination/pco/usclib/common.cl
+index ee55832d483..d9b9fe23383 100644
+--- a/src/imagination/pco/usclib/common.cl
++++ b/src/imagination/pco/usclib/common.cl
+@@ -100,6 +100,7 @@ cs_query_copy_common(void)
+ 
+    uint flags = nir_load_preamble(1, PVR_QUERY_COPY_DATA_FLAGS, 0);
+    bool is_64bit = flags & VK_QUERY_RESULT_64_BIT;
++   bool is_timestamp = flags & PVR_QUERY_COPY_FLAG_TIMESTAMP;
+ 
+    uint dest_elem_stride = is_64bit ? sizeof(uint64_t) : sizeof(uint32_t);
+    uint report_stride = sizeof(uint32_t);
+@@ -107,14 +108,30 @@ cs_query_copy_common(void)
+    uint index = query_calc_global_id();
+ 
+    if (index < index_count) {
++      uint2 result_base_addr = nir_umad64_32(result_stride, index, result_base_addr_lo, result_base_addr_hi);
++
+       uint2 avail_addr = nir_uadd64_32(avail_base_addr_lo, avail_base_addr_hi, index * sizeof(uint32_t));
++      if (is_timestamp)
++         avail_addr = nir_uadd64_32(result_base_addr.x, result_base_addr.y, sizeof(uint64_t));
++
+       uint available = nir_dma_ld_pco(1, avail_addr);
+ 
+       uint2 dest_base_addr = nir_umad64_32(dest_stride, index, dest_base_addr_lo, dest_base_addr_hi);
+ 
+-      if (available || (flags & VK_QUERY_RESULT_PARTIAL_BIT)) {
+-         uint2 result_base_addr = nir_umad64_32(result_stride, index, result_base_addr_lo, result_base_addr_hi);
++      if (is_timestamp) {
++         if (available) {
++            uint time_lo = nir_dma_ld_pco(1, result_base_addr);
+ 
++            if (is_64bit) {
++               uint2 hi_addr = nir_uadd64_32(result_base_addr.x, result_base_addr.y, sizeof(uint32_t));
++               uint time_hi = nir_dma_ld_pco(1, hi_addr);
++
++               nir_dma_st_pco(false, dest_base_addr, time_lo, time_hi);
++            } else {
++               nir_dma_st_pco(false, dest_base_addr, time_lo);
++            }
++         }
++      } else if (available || (flags & VK_QUERY_RESULT_PARTIAL_BIT)) {
+          for (unsigned r = 0; r < report_count; ++r) {
+             uint2 dest_addr = nir_umad64_32(r, dest_elem_stride, dest_base_addr.x, dest_base_addr.y);
+             uint2 result_addr = nir_umad64_32(r, report_stride, result_base_addr.x, result_base_addr.y);
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index a1c340909e5..6441ab75a8d 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -149,6 +149,7 @@ static void pvr_cmd_buffer_free_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+                            VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT);
+ 
+          util_dynarray_fini(&sub_cmd->gfx.sec_query_indices);
++         util_dynarray_fini(&sub_cmd->gfx.sec_timestamps);
+          util_dynarray_fini(&sub_cmd->gfx.unbound_deferred_clears);
+          pvr_csb_finish(&sub_cmd->gfx.control_stream);
+          pvr_bo_free(cmd_buffer->device, sub_cmd->gfx.terminate_ctrl_stream);
+@@ -212,6 +213,7 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
+    pvr_cmd_buffer_clear_values_free(cmd_buffer);
+ 
+    util_dynarray_fini(&cmd_buffer->state.query_indices);
++   util_dynarray_fini(&cmd_buffer->state.timestamps);
+ 
+    pvr_cmd_buffer_free_sub_cmds(cmd_buffer);
+ 
+@@ -2500,6 +2502,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+       }
+ 
+       if (secondary_cont) {
++         /* The primary writes them when the render ends. */
++         util_dynarray_append_dynarray(&gfx_sub_cmd->sec_timestamps,
++                                       &state->timestamps);
++         util_dynarray_clear(&state->timestamps);
++
+          result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
+          if (result != VK_SUCCESS)
+             return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+@@ -2655,6 +2662,65 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+    return VK_SUCCESS;
+ }
+ 
++/* Adds the jobs that write the pending timestamps. Must not be called inside of
++ * a render, because they would split it.
++ */
++static VkResult
++pvr_cmd_buffer_flush_timestamps(struct pvr_cmd_buffer *cmd_buffer)
++{
++   struct util_dynarray timestamps = cmd_buffer->state.timestamps;
++   VkResult result = VK_SUCCESS;
++
++   cmd_buffer->state.timestamps = UTIL_DYNARRAY_INIT;
++
++   util_dynarray_foreach (&timestamps, pvr_dev_addr_t, addr) {
++      const struct pvr_query_info query_info = {
++         .type = PVR_QUERY_TYPE_TIMESTAMP_WRITE,
++         .timestamp_write.addr = *addr,
++      };
++
++      result =
++         pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_EVENT);
++      if (result != VK_SUCCESS)
++         break;
++
++      /* Wait for everything that comes before, whatever the stage is: a later
++       * timestamp is always valid. The other queries run in order.
++       */
++      cmd_buffer->state.current_sub_cmd->event = (struct pvr_sub_cmd_event){
++         .type = PVR_EVENT_TYPE_BARRIER,
++         .barrier = {
++            .wait_for_stage_mask = PVR_PIPELINE_STAGE_ALL_BITS,
++            .wait_at_stage_mask = PVR_PIPELINE_STAGE_QUERY_BIT,
++         },
++      };
++
++      result = pvr_arch_add_query_program(cmd_buffer, &query_info);
++      if (result != VK_SUCCESS)
++         break;
++
++      /* Later work could run before the job of the timestamp, or delay it. It
++       * would then not be measured by a pair of timestamps.
++       */
++      result =
++         pvr_arch_cmd_buffer_start_sub_cmd(cmd_buffer, PVR_SUB_CMD_TYPE_EVENT);
++      if (result != VK_SUCCESS)
++         break;
++
++      cmd_buffer->state.current_sub_cmd->event = (struct pvr_sub_cmd_event){
++         .type = PVR_EVENT_TYPE_BARRIER,
++         .barrier = {
++            .wait_for_stage_mask = PVR_PIPELINE_STAGE_QUERY_BIT,
++            .wait_at_stage_mask = PVR_PIPELINE_STAGE_ALL_BITS,
++         },
++      };
++   }
++
++   util_dynarray_fini(&timestamps);
++
++   return result;
++}
++
+ void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer,
+                                          bool start_geom)
+ {
+@@ -2855,6 +2921,7 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+       }
+ 
+       sub_cmd->gfx.sec_query_indices = UTIL_DYNARRAY_INIT;
++      sub_cmd->gfx.sec_timestamps = UTIL_DYNARRAY_INIT;
+       sub_cmd->gfx.unbound_deferred_clears = UTIL_DYNARRAY_INIT;
+       break;
+ 
+@@ -5118,6 +5185,10 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
+       goto exit_teardown_render;
+    }
+ 
++   result = pvr_cmd_buffer_flush_timestamps(cmd_buffer);
++   if (result != VK_SUCCESS)
++      vk_command_buffer_set_error(&cmd_buffer->vk, result);
++
+ exit_teardown_render:
+    state->render_pass_info.dynamic_render = false;
+    pvr_cmd_buffer_clear_values_free(cmd_buffer);
+@@ -5390,6 +5461,7 @@ PVR_PER_ARCH(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
+    }
+ 
+    state->query_indices = UTIL_DYNARRAY_INIT;
++   state->timestamps = UTIL_DYNARRAY_INIT;
+ 
+    memset(state->barriers_needed,
+           0xFF,
+@@ -9631,6 +9703,10 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+    state->render_pass_info.attachments = attachments;
+    state->render_pass_info.clear_values = clear_values;
+ 
++   result = pvr_cmd_buffer_flush_timestamps(cmd_buffer);
++   if (result != VK_SUCCESS)
++      return;
++
+    /* Order later work after the pass where it depends on it (dstSubpass
+     * external), e.g. a copy from a colour attachment.
+     */
+@@ -9841,6 +9917,9 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+                                        &sec_sub_cmd->gfx.sec_query_indices);
+       }
+ 
++      util_dynarray_append_dynarray(&state->timestamps,
++                                    &sec_sub_cmd->gfx.sec_timestamps);
++
+       if (!PVR_HAS_FEATURE(dev_info, gs_rta_support)) {
+          util_dynarray_foreach (&sec_sub_cmd->gfx.unbound_deferred_clears,
+                                 struct pvr_unbound_deferred_clear,
+@@ -10615,7 +10694,41 @@ void PVR_PER_ARCH(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+                                       VkQueryPool queryPool,
+                                       uint32_t query)
+ {
+-   UNREACHABLE("Timestamp queries are not supported.");
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++   VK_FROM_HANDLE(pvr_query_pool, pool, queryPool);
++   struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
++   uint32_t count = 1;
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   assert(pool->query_type == VK_QUERY_TYPE_TIMESTAMP);
++
++   /* With multiview, a timestamp uses one query for each view. */
++   if (state->current_sub_cmd &&
++       state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
++      const struct pvr_renderpass_hwsetup_render *hw_render =
++         pvr_arch_pass_info_get_hw_render(
++            &state->render_pass_info,
++            state->current_sub_cmd->gfx.hw_render_idx);
++
++      count = MAX2(count, util_bitcount(hw_render->view_mask));
++   }
++
++   for (uint32_t i = 0; i < count; i++) {
++      util_dynarray_append(
++         &state->timestamps,
++         PVR_DEV_ADDR_OFFSET(pool->result_buffer->dev_addr,
++                             (uint64_t)(query + i) * pool->result_elem_stride));
++   }
++
++   /* The tiles are only rendered after all the commands of the render, so the
++    * timestamps inside of it are written when it ends.
++    */
++   if (!pvr_cmd_buffer_in_render_pass(cmd_buffer)) {
++      VkResult result = pvr_cmd_buffer_flush_timestamps(cmd_buffer);
++      if (result != VK_SUCCESS)
++         pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
++   }
+ }
+ 
+ VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+@@ -10634,6 +10747,13 @@ VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+    if (result != VK_SUCCESS)
+       pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
+ 
++   /* Only a render that is suspended here can still have some. */
++   result = pvr_cmd_buffer_flush_timestamps(cmd_buffer);
++   if (result == VK_SUCCESS)
++      result = pvr_arch_cmd_buffer_end_sub_cmd(cmd_buffer);
++   if (result != VK_SUCCESS)
++      pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
++
+    util_dynarray_fini(&state->query_indices);
+ 
+    return vk_command_buffer_end(&cmd_buffer->vk);
+diff --git a/src/imagination/vulkan/pvr_arch_job_compute.c b/src/imagination/vulkan/pvr_arch_job_compute.c
+index 0a394353312..b1d8e295807 100644
+--- a/src/imagination/vulkan/pvr_arch_job_compute.c
++++ b/src/imagination/vulkan/pvr_arch_job_compute.c
+@@ -206,6 +206,7 @@ static void pvr_compute_job_ws_submit_info_init(
+    submit_info->job_num = device->global_cmd_buffer_submit_count;
+ 
+    submit_info->wait = wait;
++   submit_info->timestamp_addr = sub_cmd->timestamp_addr;
+ 
+    pvr_submit_info_stream_init(ctx, sub_cmd, submit_info);
+    pvr_submit_info_ext_stream_init(ctx, submit_info);
+diff --git a/src/imagination/vulkan/pvr_arch_query_compute.c b/src/imagination/vulkan/pvr_arch_query_compute.c
+index 61f4b265eb0..70ca3bfa4f9 100644
+--- a/src/imagination/vulkan/pvr_arch_query_compute.c
++++ b/src/imagination/vulkan/pvr_arch_query_compute.c
+@@ -273,6 +273,17 @@ VkResult pvr_arch_add_query_program(struct pvr_cmd_buffer *cmd_buffer,
+       pipeline.const_shared_regs_count = _PVR_QUERY_RESET_DATA_COUNT;
+       break;
+ 
++   case PVR_QUERY_TYPE_TIMESTAMP_WRITE:
++      /* The firmware writes the timestamp when a job ends, so this only needs a
++       * job that does nothing: the availability shader without any index.
++       */
++      query_prog = &device->availability_shader;
++      num_query_indices = 1;
++      pipeline.const_shared_regs_count = _PVR_QUERY_AVAILABILITY_DATA_COUNT;
++      cmd_buffer->state.current_sub_cmd->compute.timestamp_addr =
++         query_info->timestamp_write.addr;
++      break;
++
+    default:
+       UNREACHABLE("Invalid query type");
+    }
+@@ -317,6 +328,12 @@ VkResult pvr_arch_add_query_program(struct pvr_cmd_buffer *cmd_buffer,
+       break;
+    }
+ 
++   case PVR_QUERY_TYPE_TIMESTAMP_WRITE:
++      memset(const_buffer,
++             0,
++             PVR_DW_TO_BYTES(pipeline.const_shared_regs_count));
++      break;
++
+    case PVR_QUERY_TYPE_COPY_QUERY_RESULTS: {
+       VK_FROM_HANDLE(pvr_query_pool,
+                      pool,
+@@ -371,6 +388,12 @@ VkResult pvr_arch_add_query_program(struct pvr_cmd_buffer *cmd_buffer,
+       const_buffer[PVR_QUERY_COPY_DATA_RESULT_STRIDE] = result_stride;
+       const_buffer[PVR_QUERY_COPY_DATA_REPORT_COUNT] = report_count;
+ 
++      if (pool->query_type == VK_QUERY_TYPE_TIMESTAMP) {
++         const_buffer[PVR_QUERY_COPY_DATA_FLAGS] |=
++            PVR_QUERY_COPY_FLAG_TIMESTAMP;
++         const_buffer[PVR_QUERY_COPY_DATA_REPORT_COUNT] = 1;
++      }
++
+       break;
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index d6320afabb2..9c9eed938e9 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -174,6 +174,9 @@ struct pvr_sub_cmd_gfx {
+    const struct pvr_query_pool *query_pool;
+    struct util_dynarray sec_query_indices;
+ 
++   /* Same as pvr_cmd_buffer_state::timestamps, for secondaries. */
++   struct util_dynarray sec_timestamps;
++
+    /* Control stream builder object */
+    struct pvr_csb control_stream;
+ 
+@@ -244,6 +247,9 @@ struct pvr_sub_cmd_compute {
+    bool uses_barrier;
+ 
+    bool pds_sw_barrier_requires_clearing;
++
++   /* The firmware writes the time here when the job ends, if not null. */
++   pvr_dev_addr_t timestamp_addr;
+ };
+ 
+ struct pvr_sub_cmd_transfer {
+@@ -549,6 +555,9 @@ struct pvr_cmd_buffer_state {
+ 
+    struct util_dynarray query_indices;
+ 
++   /* pvr_dev_addr_t of the timestamps to write when the render ends. */
++   struct util_dynarray timestamps;
++
+    uint32_t max_shared_regs;
+ 
+    uint64_t cond_render_buffer_addr;
+diff --git a/src/imagination/vulkan/pvr_common.h b/src/imagination/vulkan/pvr_common.h
+index c317564cc7a..c3f5ae8fedc 100644
+--- a/src/imagination/vulkan/pvr_common.h
++++ b/src/imagination/vulkan/pvr_common.h
+@@ -185,6 +185,7 @@ enum pvr_query_type {
+    PVR_QUERY_TYPE_AVAILABILITY_WRITE,
+    PVR_QUERY_TYPE_RESET_QUERY_POOL,
+    PVR_QUERY_TYPE_COPY_QUERY_RESULTS,
++   PVR_QUERY_TYPE_TIMESTAMP_WRITE,
+ };
+ 
+ struct pvr_buffer_descriptor {
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 3313fc57e7f..b0807854a41 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -821,8 +821,9 @@ static bool pvr_physical_device_get_properties(
+       .sampledImageStencilSampleCounts = max_sample_bits,
+       .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT, /* Requires shaderStorageImageMultisample */
+       .maxSampleMaskWords = 1U,
+-      .timestampComputeAndGraphics = false,
+-      .timestampPeriod = 0.0f,
++      .timestampComputeAndGraphics = dev_runtime_info->fw_info.has_timestamps,
++      /* The firmware converts its timer to nanoseconds. */
++      .timestampPeriod = dev_runtime_info->fw_info.has_timestamps ? 1.0f : 0.0f,
+ 
+       .maxClipDistances = PVR_MAX_USER_PLANES,
+       .maxCullDistances = PVR_MAX_USER_PLANES,
+@@ -1434,6 +1435,7 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+    uint32_t *pQueueFamilyPropertyCount,
+    VkQueueFamilyProperties2 *pQueueFamilyProperties)
+ {
++   VK_FROM_HANDLE(pvr_physical_device, pdevice, physicalDevice);
+    VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2,
+                           out,
+                           pQueueFamilyProperties,
+@@ -1443,6 +1445,11 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+       vk_outarray_append_typed (VkQueueFamilyProperties2, &out, p) {
+          p->queueFamilyProperties = pvr_queue_family_properties[i];
+ 
++         if (i == PVR_QUEUE_FAMILY_UNIVERSAL &&
++             pdevice->dev_runtime_info.fw_info.has_timestamps) {
++            p->queueFamilyProperties.timestampValidBits = 64;
++         }
++
+          vk_foreach_struct (sType, ext, p->pNext) {
+             switch (sType) {
+             case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES: {
+diff --git a/src/imagination/vulkan/pvr_query.c b/src/imagination/vulkan/pvr_query.c
+index 791b7499e53..f49eafe9b7e 100644
+--- a/src/imagination/vulkan/pvr_query.c
++++ b/src/imagination/vulkan/pvr_query.c
+@@ -45,6 +45,7 @@
+ #include "pvr_xfb.h"
+ #include "util/macros.h"
+ #include "util/os_time.h"
++#include "util/u_atomic.h"
+ #include "vk_log.h"
+ #include "vk_object.h"
+ 
+@@ -58,6 +59,10 @@ static uint32_t pvr_reports_per_query(const struct pvr_query_pool *pool)
+       /* {prims written, prims needed} */
+       return 2u;
+ 
++   case VK_QUERY_TYPE_TIMESTAMP:
++      /* All of struct pvr_timestamp_result, for the resets. */
++      return sizeof(struct pvr_timestamp_result) / sizeof(uint32_t);
++
+    default:
+       break;
+    }
+@@ -115,13 +120,30 @@ static VkResult pvr_xfb_query_pool_setup(struct pvr_device *device,
+                           &pool->result_buffer);
+ }
+ 
++static VkResult pvr_timestamp_query_pool_setup(struct pvr_device *device,
++                                               struct pvr_query_pool *pool)
++{
++   const uint64_t alloc_size =
++      (uint64_t)pool->query_count * sizeof(struct pvr_timestamp_result);
++
++   pool->result_elem_stride = sizeof(struct pvr_timestamp_result);
++
++   if (alloc_size > UINT32_MAX)
++      return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++
++   return pvr_bo_suballoc(
++      &device->suballoc_general,
++      alloc_size,
++      pvr_get_slc_cache_line_size(&device->pdevice->dev_info),
++      true,
++      &pool->result_buffer);
++}
++
+ static VkResult pvr_query_pool_setup(struct pvr_device *device,
+                                      struct pvr_query_pool *pool)
+ {
+    /* Vulkan 1.0 supports only occlusion, timestamp, and pipeline statistics
+     * query.
+-    * We don't currently support timestamp queries.
+-    * VkQueueFamilyProperties->timestampValidBits = 0.
+     * We don't currently support pipeline statistics queries.
+     * VkPhysicalDeviceFeatures->pipelineStatisticsQuery = false.
+     */
+@@ -136,6 +158,9 @@ static VkResult pvr_query_pool_setup(struct pvr_device *device,
+    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+       return pvr_xfb_query_pool_setup(device, pool);
+ 
++   case VK_QUERY_TYPE_TIMESTAMP:
++      return pvr_timestamp_query_pool_setup(device, pool);
++
+    default:
+       UNREACHABLE("Unsupported query type");
+    }
+@@ -167,6 +192,10 @@ static inline void pvr_query_pool_cleanup(const struct pvr_query_pool *pool)
+       pvr_xfb_query_pool_cleanup(pool);
+       break;
+ 
++   case VK_QUERY_TYPE_TIMESTAMP:
++      pvr_bo_suballoc_free(pool->result_buffer);
++      break;
++
+    default:
+       break;
+    }
+@@ -243,6 +272,14 @@ void pvr_DestroyQueryPool(VkDevice _device,
+ static inline bool pvr_query_is_available(const struct pvr_query_pool *pool,
+                                           uint32_t query_idx)
+ {
++   if (pool->query_type == VK_QUERY_TYPE_TIMESTAMP) {
++      const struct pvr_timestamp_result *results =
++         pvr_bo_suballoc_get_map_addr(pool->result_buffer);
++
++      /* The time is read after this. */
++      return !!p_atomic_read(&results[query_idx].available);
++   }
++
+    volatile uint32_t *available =
+       pvr_bo_suballoc_get_map_addr(pool->availability_buffer);
+    return !!available[query_idx];
+@@ -390,6 +427,14 @@ VkResult pvr_GetQueryPoolResults(VkDevice _device,
+          pvr_xfb_query_pool_get_result(device, pool, query_idx, &count);
+          break;
+ 
++      case VK_QUERY_TYPE_TIMESTAMP: {
++         const volatile struct pvr_timestamp_result *results =
++            pvr_bo_suballoc_get_map_addr(pool->result_buffer);
++
++         count = results[query_idx].time_ns;
++         break;
++      }
++
+       default:
+          UNREACHABLE("Unsupported query type");
+       }
+@@ -427,4 +472,11 @@ void pvr_ResetQueryPool(VkDevice _device,
+       pvr_bo_suballoc_get_map_addr(pool->availability_buffer);
+ 
+    memset(availability + firstQuery, 0, sizeof(uint32_t) * queryCount);
++
++   if (pool->query_type == VK_QUERY_TYPE_TIMESTAMP) {
++      struct pvr_timestamp_result *results =
++         pvr_bo_suballoc_get_map_addr(pool->result_buffer);
++
++      memset(results + firstQuery, 0, sizeof(*results) * queryCount);
++   }
+ }
+diff --git a/src/imagination/vulkan/pvr_query.h b/src/imagination/vulkan/pvr_query.h
+index b46858e9891..4506e619adb 100644
+--- a/src/imagination/vulkan/pvr_query.h
++++ b/src/imagination/vulkan/pvr_query.h
+@@ -20,6 +20,17 @@
+ 
+ struct pvr_device;
+ 
++/* Result of a timestamp query. The firmware writes it. */
++struct pvr_timestamp_result {
++   uint64_t time_ns;
++
++   /* Written after the time. */
++   uint32_t available;
++   uint32_t pad;
++};
++static_assert(sizeof(struct pvr_timestamp_result) == 16,
++              "The firmware needs results aligned to 16 bytes");
++
+ struct pvr_query_pool {
+    struct vk_object_base base;
+ 
+@@ -70,6 +81,10 @@ struct pvr_query_info {
+          VkDeviceSize stride;
+          VkQueryResultFlags flags;
+       } copy_query_results;
++
++      struct {
++         pvr_dev_addr_t addr;
++      } timestamp_write;
+    };
+ };
+ 
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+index d5f570226d2..8b94e0b4a97 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
+@@ -186,6 +186,8 @@ static VkResult pvr_drm_get_fw_info(struct pvr_drm_winsys *drm_ws,
+ 
+    fw_info->fw_version =
+       PVR_FW_VERSION_PACK(query_fw_info.major_version, query_fw_info.minor_version);
++   /* Kernels without timestamps return zero here. */
++   fw_info->has_timestamps = query_fw_info.flags & DRM_PVR_FW_INFO_TIMESTAMPS;
+ 
+    return result;
+ }
+diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+index 92489db78ee..8200b40aa45 100644
+--- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
++++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
+@@ -198,6 +198,7 @@ VkResult pvr_drm_winsys_compute_submit(
+       /* num_bo_handles is unused and zeroed. */
+       .flags = pvr_winsys_compute_flags_to_drm(&submit_info->flags),
+       .sync_ops = DRM_PVR_OBJ_ARRAY(0, sync_ops),
++      .timestamp_addr = submit_info->timestamp_addr.addr,
+    };
+ 
+    struct drm_pvr_ioctl_submit_jobs_args args = {
+diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
+index 78e313d6a2a..04f210a288f 100644
+--- a/src/imagination/vulkan/winsys/pvr_winsys.h
++++ b/src/imagination/vulkan/winsys/pvr_winsys.h
+@@ -304,6 +304,11 @@ struct pvr_winsys_compute_submit_info {
+    uint8_t fw_stream[100];
+    uint32_t fw_stream_len;
+ 
++   /* Where to write a struct pvr_timestamp_result when the job ends, or a null
++    * address. Only if pvr_device_fw_info::has_timestamps is set.
++    */
++   pvr_dev_addr_t timestamp_addr;
++
+    struct pvr_winsys_compute_submit_flags {
+       bool prevent_all_overlap : 1;
+       bool use_single_core : 1;
+-- 
+2.47.3
+

@@ -1,0 +1,14 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_buffer_reference : enable
+#extension GL_EXT_buffer_reference2 : enable
+#extension GL_EXT_buffer_reference_uvec2 : enable
+#extension GL_EXT_scalar_block_layout : enable
+layout(local_size_x=1) in;
+layout(std430, buffer_reference) buffer B { layout(row_major) mat2x3 v[3][4]; mat2x3 w[3]; };
+layout(push_constant) uniform PC { uvec2 a; uvec2 b; uint n; uint m; };
+layout(std430,binding=0) buffer O { uint o[]; };
+void main(){ B p=B(a); uint bad=0;
+ for(int i=0;i<3;i++)for(int j=0;j<4;j++){ mat2x3 t=p.v[i][j]; for(int c=0;c<2;c++)for(int r=0;r<3;r++) if(t[c][r]!=float((i*4+j)*6+r*2+c)) bad++; p.v[i][j]=t+mat2x3(100,100,100,100,100,100); }
+ for(int i=0;i<3;i++) p.w[i]=mat2x3(p.v[i][3]); o[0]=bad; o[1]=1; }

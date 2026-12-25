@@ -1,0 +1,5 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x=1) in; layout(binding=3,r32ui) uniform uimageBuffer t; layout(binding=4) uniform usamplerBuffer u; layout(std430,binding=0) buffer O { uint o[]; };
+void main(){ int i=int(gl_GlobalInvocationID.x); o[i]=imageLoad(t,i).x; o[256+i]=texelFetch(u,i).x; if(i>=128) imageStore(t,i,uvec4(0xbad)); else o[512+i]=imageAtomicAdd(t,i,1u); }

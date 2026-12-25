@@ -1,0 +1,30 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_ARB_gpu_shader5 : require
+layout(local_size_x=64) in;
+layout(push_constant) uniform P { uint e[4]; };
+layout(set=0,binding=0) uniform sampler2D t[4];
+layout(std430,set=1,binding=0) buffer O { uint o[]; };
+layout(set=0,binding=1) uniform U { uvec4 u; } ub[4];
+layout(std430,set=0,binding=2) buffer B { uint v[]; } sb[4];
+layout(rgba8,set=0,binding=3) uniform image2D im[4];
+layout(set=0,binding=4) uniform usamplerBuffer tb[4];
+layout(r32ui,set=0,binding=5) uniform uimageBuffer sbt[4];
+layout(set=0,binding=6) uniform texture2D si[4];
+layout(set=0,binding=7) uniform sampler ss[2];
+layout(r32ui,set=0,binding=8) uniform uimage2D ia[4];
+layout(set=0,binding=9) uniform I { uvec4 v[16]; } iu;
+#define NU nonuniformEXT
+void main(){ uint i=gl_GlobalInvocationID.x, k=e[(i*7u+(i>>3))&3u], j=(i>>1)&1u;
+ o[i]=packUnorm4x8(textureLod(t[NU(k)],vec2(0.5),0));
+ o[64+i]=ub[NU(k)].u.x;
+ o[128+i]=sb[NU(k)].v[i]; sb[NU(k)].v[64+i]=i+1000u*k; atomicAdd(sb[NU(k)].v[200],i);
+ imageStore(im[NU(k)],ivec2(i&7u,i>>3),vec4(float(i)/255.0,0,0,1)); o[192+i]=packUnorm4x8(imageLoad(im[NU(k)],ivec2(8,0)));
+ o[256+i]=texelFetch(tb[NU(k)],int(i)).x;
+ imageStore(sbt[NU(k)],int(128+i),uvec4(i*3u+k)); o[320+i]=imageLoad(sbt[NU(k)],int(i)).x;
+ o[384+i]=packUnorm4x8(textureLod(sampler2D(si[NU(k)],ss[NU(j)]),vec2(2.0,0.5),0));
+ imageAtomicAdd(ia[NU(k)],ivec2(3,2),i); o[448+i]=uint(textureSize(t[NU(k)],0).x)+1000u*uint(imageSize(im[NU(k)]).x);
+ o[512+i]=iu.v[i>>2][i&3u]; o[576+i]=packUnorm4x8(textureGather(t[NU(k)],vec2(0.5),0));
+ o[640+i]=sb[NU(k)].v.length(); }

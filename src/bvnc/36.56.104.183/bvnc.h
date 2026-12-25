@@ -168,6 +168,16 @@
  */
 #define BVNC_POWER_UNITS_MASK           0u
 
+/**
+ * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
+ * invalidates the MMU caches, in microseconds (0: does not wait).
+ * A workaround until Q48 is answered (E004): not in the specification.
+ * ``EXP="-DBVNC_MMU_INVAL_WAIT_US=<n>"`` overrides it.
+ */
+#ifndef BVNC_MMU_INVAL_WAIT_US
+#define BVNC_MMU_INVAL_WAIT_US          100000
+#endif
+
 /*
  * MIPS TLB layout, used by boot.S and vectors.S (this directory):
  * execution-environment.md section 2.3 and memory-model.md section 2.2 with

@@ -1,0 +1,29 @@
+From 11d38051dc5e5c7a9959fa9faa7a4b0921576b0d Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:35:27 -0300
+Subject: [PATCH] pvr: resolve the depth of more than one render of a render
+ pass
+
+The attachment of the resolve was kept for the next hardware render, which
+couldn't have another one.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_hw_pass.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/imagination/vulkan/pvr_arch_hw_pass.c b/src/imagination/vulkan/pvr_arch_hw_pass.c
+index 64391e7..620099e 100644
+--- a/src/imagination/vulkan/pvr_arch_hw_pass.c
++++ b/src/imagination/vulkan/pvr_arch_hw_pass.c
+@@ -309,6 +309,7 @@ static void pvr_free_alloc(struct pvr_renderpass_context *ctx,
+ static void pvr_reset_render(struct pvr_renderpass_context *ctx)
+ {
+    ctx->int_ds_attach = NULL;
++   ctx->ds_resolve_surface = NULL;
+    ctx->active_surfaces = 0U;
+    list_inithead(&ctx->active_surf_list);
+ 
+-- 
+2.47.3
+

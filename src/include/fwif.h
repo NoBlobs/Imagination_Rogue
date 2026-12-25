@@ -110,6 +110,28 @@ enum {
 	CCB_CMD_PADDING = 221,
 };
 
+/**
+ * Payload of ``POST_TIMESTAMP``. The public header names the command but not
+ * its payload, so this format is **local** to this firmware and to the kernel
+ * patches of this repository (``patchs-linux/patchs-vk1.4``). The host sends it
+ * only when the ``.fw`` header has the timestamp flag (``tools/mkfw.py``).
+ */
+struct cmd_post_timestamp {
+	/** GPU virtual address of a :c:struct:`timestamp_result`, 16-byte aligned. */
+	uint64_t addr;
+};
+static_assert(sizeof(struct cmd_post_timestamp) == 8);
+
+/** What ``POST_TIMESTAMP`` writes to the client's memory. */
+struct timestamp_result {
+	/** Host time in ns (the time base of ``time_corr[]``). */
+	uint64_t ns;
+	/** 1, written after ``ns``. */
+	uint32_t available;
+	uint32_t reserved;
+};
+static_assert(sizeof(struct timestamp_result) == 16);
+
 /** Firmware power states (``rogue_fwif_pow_state``). */
 enum { POW_STATE_OFF = 0, POW_STATE_ON = 1, POW_STATE_FORCED_IDLE = 2, POW_STATE_IDLE = 3 };
 /** KCCB ``POW`` request types. */

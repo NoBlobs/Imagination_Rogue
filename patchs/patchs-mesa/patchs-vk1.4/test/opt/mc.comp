@@ -1,0 +1,8 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_KHR_memory_scope_semantics : require
+layout(local_size_x=64) in; layout(std430,set=0,binding=0) buffer nonprivate D { uint data[]; }; layout(std430,set=0,binding=1) buffer nonprivate F { uint f1[256]; uint f2[256]; }; layout(std430,set=0,binding=2) buffer R { uint r[]; };
+// A writes the data and releases f1 to its workgroup. B, in the same workgroup, acquires f1 and releases f2 to the device, C in another one acquires f2.
+void main(){ uint w=gl_WorkGroupID.x, l=gl_LocalInvocationID.x, i=(w&~1u)*64u; if((w&1u)==0u){ if(l<32u){ uint k=i+l; data[k*37u%4096u]=k+1u; atomicStore(f1[k&255u],k+1u,gl_ScopeWorkgroup,gl_StorageSemanticsBuffer,gl_SemanticsRelease|gl_SemanticsMakeAvailable); } else { uint k=i+l-32u; for(uint t=0u;t<100000u;t++) if(atomicLoad(f1[k&255u],gl_ScopeWorkgroup,gl_StorageSemanticsBuffer,gl_SemanticsAcquire|gl_SemanticsMakeVisible)==k+1u) break; atomicStore(f2[k&255u],k+1u,gl_ScopeQueueFamily,gl_StorageSemanticsBuffer,gl_SemanticsRelease|gl_SemanticsMakeAvailable); } }
+ else if(l<32u){ uint k=i+l; uint ok=0u; for(uint t=0u;t<100000u;t++) if(atomicLoad(f2[k&255u],gl_ScopeQueueFamily,gl_StorageSemanticsBuffer,gl_SemanticsAcquire|gl_SemanticsMakeVisible)==k+1u){ ok=1u; break; } r[k]=ok==0u?0xffffffffu:data[k*37u%4096u]; } }

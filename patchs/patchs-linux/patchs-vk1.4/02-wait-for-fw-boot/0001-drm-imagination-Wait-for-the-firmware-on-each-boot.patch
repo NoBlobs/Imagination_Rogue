@@ -1,0 +1,41 @@
+From a699ea04c1a872c2d8f84128ae74daa5eab7c400 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 07:26:43 -0300
+Subject: [PATCH] drm/imagination: Wait for the firmware on each boot
+
+The firmware sets firmware_started when it has booted, but the driver only
+clears it when the structure is created. After a runtime suspend,
+pvr_wait_for_fw_boot() finds the value of the previous boot and returns at
+once, so a firmware that fails to boot isn't noticed, and code that has to
+run after the boot runs too early.
+
+Clear it before the firmware is started.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_fw_startstop.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_startstop.c b/drivers/gpu/drm/imagination/pvr_fw_startstop.c
+index 98ca26922..04d695397 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_startstop.c
++++ b/drivers/gpu/drm/imagination/pvr_fw_startstop.c
+@@ -114,6 +114,15 @@ pvr_fw_start(struct pvr_device *pvr_dev)
+ 	u64 soft_reset_mask;
+ 	int err;
+ 
++	/*
++	 * The firmware sets this each time that it boots. Clear it, or
++	 * pvr_wait_for_fw_boot() would see the value of the previous boot.
++	 */
++	WRITE_ONCE(pvr_dev->fw_dev.fwif_sysinit->firmware_started, false);
++
++	/* The write must reach the memory before the firmware runs. */
++	wmb();
++
+ 	if (PVR_HAS_FEATURE(pvr_dev, pbe2_in_xe))
+ 		soft_reset_mask = ROGUE_CR_SOFT_RESET__PBE2_XE__MASKFULL;
+ 	else
+-- 
+2.47.3
+

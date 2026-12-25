@@ -1,0 +1,759 @@
+From e73bddb0244257f4b1bb3955c81e51a3ab7faacc Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:37:11 -0300
+Subject: [PATCH] pvr, pco: implement the reduction modes of samplers and the
+ minimum LOD
+
+The hardware only calculates the weighted average of the texels, so read
+the texels of each level when a sampler has the minimum or the maximum as
+its reduction mode. This only changes the shaders if the feature is
+enabled.
+
+The minimum LOD of a texture instruction becomes an explicit LOD when the
+calculated one is lower.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h             |  15 +-
+ src/imagination/pco/pco_internal.h         |   4 +
+ src/imagination/pco/pco_nir.c              |   3 +
+ src/imagination/pco/pco_nir_descriptors.c  |   4 +-
+ src/imagination/pco/pco_nir_tex.c          | 533 ++++++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_pipeline.c |   2 +
+ src/imagination/vulkan/pvr_arch_sampler.c  |  29 ++
+ src/imagination/vulkan/pvr_formats.c       |   5 +
+ 8 files changed, 589 insertions(+), 6 deletions(-)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 654d31fd077..eda8a893aa4 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -180,13 +180,23 @@ enum pco_image_meta {
+ /** PCO sampler descriptor metadata. */
+ enum pco_sampler_meta {
+    PCO_SAMPLER_META_COMPARE_OP,
+-   PCO_SAMPLER_META_RSVD0,
+-   PCO_SAMPLER_META_RSVD1,
++   PCO_SAMPLER_META_REDUCTION, /** See PCO_SAMPLER_REDUCTION_*. */
++   PCO_SAMPLER_META_LOD_BIAS,
+    PCO_SAMPLER_META_RSVD2,
+ 
+    PCO_SAMPLER_META_COUNT,
+ };
+ 
++/** Reduction mode, zero for the weighted average. */
++#define PCO_SAMPLER_REDUCTION_MIN BITFIELD_BIT(0)
++#define PCO_SAMPLER_REDUCTION_MAX BITFIELD_BIT(1)
++
++/** Filters of the samplers with a reduction mode. */
++#define PCO_SAMPLER_REDUCTION_MAG_LINEAR BITFIELD_BIT(2)
++#define PCO_SAMPLER_REDUCTION_MIN_LINEAR BITFIELD_BIT(3)
++#define PCO_SAMPLER_REDUCTION_MIP_LINEAR BITFIELD_BIT(4)
++#define PCO_SAMPLER_REDUCTION_UNNORMALIZED BITFIELD_BIT(5)
++
+ /** PCO descriptor binding data. */
+ typedef struct _pco_binding_data {
+    pco_range range; /** Descriptor location range. */
+@@ -298,6 +308,7 @@ typedef struct _pco_common_data {
+    bool null_descriptor;
+    bool image_2d_view_of_3d;
+    bool sampler_2d_view_of_3d;
++   bool sampler_filter_minmax;
+    bool image_sliced_view_of_3d;
+    bool multiview;
+ } pco_common_data;
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 5d18ced541f..1db1129e96a 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1870,6 +1870,10 @@ typedef enum {
+    pco_nir_lower_null_descriptor_all = BITFIELD_MASK(4),
+ } pco_nir_lower_null_descriptor_options;
+ 
++bool pco_nir_lower_tex_min_lod(nir_shader *shader);
++
++bool pco_nir_lower_tex_reduction(nir_shader *shader, pco_data *data);
++
+ bool pco_nir_lower_desc_indexing(nir_shader *shader, pco_data *data);
+ 
+ bool pco_nir_lower_mem_buffer_descs(nir_shader *shader, pco_data *data);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index aed2e69fc2b..8c66db115e4 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1160,6 +1160,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+ 
+    NIR_PASS(_, nir, pco_nir_lower_images, data, ctx);
+    NIR_PASS(_, nir, pco_nir_lower_atomics, data);
++   NIR_PASS(_, nir, pco_nir_lower_tex_min_lod);
++   if (data->common.sampler_filter_minmax)
++      NIR_PASS(_, nir, pco_nir_lower_tex_reduction, data);
+    NIR_PASS(_,
+             nir,
+             nir_lower_tex,
+diff --git a/src/imagination/pco/pco_nir_descriptors.c b/src/imagination/pco/pco_nir_descriptors.c
+index 5ba595a304f..8090ad0cca3 100644
+--- a/src/imagination/pco/pco_nir_descriptors.c
++++ b/src/imagination/pco/pco_nir_descriptors.c
+@@ -235,8 +235,10 @@ bool pco_nir_lower_mem_buffer_descs(nir_shader *shader, pco_data *data)
+ static bool state_in_memory(const pco_common_data *common, nir_def *state)
+ {
+    nir_instr *instr = nir_def_instr(state);
++
++   /* The shader changed the state. */
+    if (instr->type != nir_instr_type_intrinsic)
+-      return false;
++      return true;
+ 
+    nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+    if ((intr->intrinsic != nir_intrinsic_load_tex_state_pco &&
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index 0dbb7fa3735..b8442aabe71 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -24,9 +24,21 @@
+ #include "util/macros.h"
+ 
+ #include <assert.h>
++#include <math.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ 
++/* Flag of the texture instructions that read a single texel, with the same
++ * addressing as a gather.
++ */
++#define PCO_TEX_POINT_SAMPLE BITFIELD_BIT(31)
++
++/* The minification and magnification filters in the second dword of the state
++ * of a sampler, zero is the point filter.
++ */
++#define PCO_SMP_STATE_FILTERS_DWORD 1
++#define PCO_SMP_STATE_FILTERS_MASK BITFIELD_RANGE(4, 4)
++
+ struct state {
+    pco_data *data;
+    pco_ctx *ctx;
+@@ -513,13 +525,25 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+    if (nir_tex_instr_is_query(tex) && tex->op != nir_texop_lod)
+       return lower_tex_query_basic(b, tex, tex_state, tex_meta, data);
+ 
++   const bool point_sample = tex->backend_flags & PCO_TEX_POINT_SAMPLE;
+    nir_def *smp_state =
+       nir_load_smp_state_pco(b,
+                              ROGUE_NUM_TEXSTATE_DWORDS,
+                              smp_elem,
+                              .desc_set = smp_desc_set,
+                              .binding = smp_binding,
+-                             .flags = tex->op == nir_texop_tg4);
++                             .flags = tex->op == nir_texop_tg4 || point_sample);
++
++   if (point_sample) {
++      nir_def *filters = nir_channel(b, smp_state, PCO_SMP_STATE_FILTERS_DWORD);
++      filters = nir_iand_imm(b, filters, ~PCO_SMP_STATE_FILTERS_MASK);
++      smp_state = nir_vector_insert_imm(b,
++                                        smp_state,
++                                        filters,
++                                        PCO_SMP_STATE_FILTERS_DWORD);
++
++      tex->backend_flags &= ~PCO_TEX_POINT_SAMPLE;
++   }
+ 
+    params.tex_state = tex_state;
+    params.smp_state = smp_state;
+@@ -643,8 +667,7 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+       BITSET_CLEAR(tex_src_set, nir_tex_src_projector);
+    }
+ 
+-   if (tex->op == nir_texop_tg4) {
+-      assert(!lod_set);
++   if (tex->op == nir_texop_tg4 && !lod_set) {
+       params.lod_replace = nir_imm_int(b, 0);
+       lod_set = true;
+    }
+@@ -1698,3 +1721,507 @@ bool pco_nir_lower_robust_txf(nir_shader *shader, pco_data *data)
+                               nir_metadata_none,
+                               &data->common);
+ }
++
++/* Replaces a value with a phi that has it as a source. */
++static void replace_uses_with_phi(nir_def *def, nir_def *phi)
++{
++   nir_def_rewrite_uses(def, phi);
++
++   nir_foreach_phi_src (phi_src, nir_instr_as_phi(nir_def_instr(phi))) {
++      if (phi_src->src.ssa == phi)
++         nir_src_rewrite(&phi_src->src, def);
++   }
++}
++
++/* Copies an instruction without the sources that select the level. */
++static nir_tex_instr *
++clone_tex_without_lod(nir_builder *b, const nir_tex_instr *tex, nir_texop op)
++{
++   nir_tex_instr *clone =
++      nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
++   nir_builder_instr_insert(b, &clone->instr);
++
++   for (int i = clone->num_srcs - 1; i >= 0; --i) {
++      switch (clone->src[i].src_type) {
++      case nir_tex_src_bias:
++      case nir_tex_src_lod:
++      case nir_tex_src_ddx:
++      case nir_tex_src_ddy:
++      case nir_tex_src_min_lod:
++         nir_tex_instr_remove_src(clone, i);
++         break;
++
++      default:
++         break;
++      }
++   }
++
++   clone->op = op;
++   return clone;
++}
++
++/* The LOD that the instruction uses, after and before clamping it. */
++static nir_def *build_lod_query(nir_builder *b, const nir_tex_instr *tex)
++{
++   nir_tex_instr *query =
++      nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
++   nir_builder_instr_insert(b, &query->instr);
++   b->cursor = nir_before_instr(&query->instr);
++
++   int index;
++   while ((index = nir_tex_instr_src_index(query, nir_tex_src_min_lod)) >= 0 ||
++          (index = nir_tex_instr_src_index(query, nir_tex_src_offset)) >= 0 ||
++          (index = nir_tex_instr_src_index(query, nir_tex_src_comparator)) >=
++             0) {
++      nir_tex_instr_remove_src(query, index);
++   }
++
++   /* The coordinates of a query don't have the layer. */
++   if (query->is_array) {
++      index = nir_tex_instr_src_index(query, nir_tex_src_coord);
++      nir_def *coord = query->src[index].src.ssa;
++      unsigned num_comps = coord->num_components - 1;
++      nir_src_rewrite(&query->src[index].src,
++                      nir_trim_vector(b, coord, num_comps));
++      query->coord_components = num_comps;
++   }
++
++   query->op = nir_texop_lod;
++   query->is_shadow = false;
++   query->is_new_style_shadow = false;
++   query->dest_type = nir_type_float32;
++   query->def.num_components = 2;
++   query->def.bit_size = 32;
++
++   b->cursor = nir_after_instr(&query->instr);
++
++   return &query->def;
++}
++
++static nir_def *load_smp_meta(nir_builder *b,
++                              const nir_tex_instr *tex,
++                              enum pco_sampler_meta component)
++{
++   unsigned desc_set;
++   unsigned binding;
++   pco_unpack_desc(tex->sampler_index, &desc_set, &binding);
++
++   int index = nir_tex_instr_src_index(tex, nir_tex_src_backend2);
++   nir_def *elem = index >= 0 ? tex->src[index].src.ssa : nir_imm_int(b, 0);
++
++   return nir_load_smp_meta_pco(b,
++                                1,
++                                elem,
++                                .desc_set = desc_set,
++                                .binding = binding,
++                                .component = component);
++}
++
++static bool
++lower_tex_min_lod(nir_builder *b, nir_tex_instr *tex, UNUSED void *cb_data)
++{
++   int index = nir_tex_instr_src_index(tex, nir_tex_src_min_lod);
++   if (index < 0)
++      return false;
++
++   nir_def *min_lod = tex->src[index].src.ssa;
++
++   b->cursor = nir_before_instr(&tex->instr);
++
++   nir_tex_instr_remove_src(tex, index);
++
++   /* When the LOD is lower than the minimum, use the minimum as an explicit
++    * LOD. The hardware adds the bias of the sampler to it.
++    */
++   nir_def *lod = nir_channel(b, build_lod_query(b, tex), 1);
++
++   nir_def *bias = load_smp_meta(b, tex, PCO_SAMPLER_META_LOD_BIAS);
++   nir_def *explicit_lod = nir_fsub(b, min_lod, bias);
++
++   nir_if *nif = nir_push_if(b, nir_flt(b, lod, min_lod));
++   nir_tex_instr *clone = clone_tex_without_lod(b, tex, nir_texop_txl);
++   nir_tex_instr_add_src(clone, nir_tex_src_lod, explicit_lod);
++   nir_push_else(b, nif);
++   nir_instr_remove(&tex->instr);
++   nir_builder_instr_insert(b, &tex->instr);
++   nir_pop_if(b, nif);
++
++   nir_def *phi = nir_if_phi(b, &clone->def, &tex->def);
++   replace_uses_with_phi(&tex->def, phi);
++
++   return true;
++}
++
++/**
++ * \brief Lowers the minimum LOD of the texture instructions.
++ *
++ * \param[in,out] shader NIR shader.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_tex_min_lod(nir_shader *shader)
++{
++   return nir_shader_tex_pass(shader,
++                              lower_tex_min_lod,
++                              nir_metadata_none,
++                              NULL);
++}
++
++/* The coordinates of a cube in the face that they select. */
++struct cube_coords {
++   nir_def *is_y; /* The major axis, x if it isn't any of the other two. */
++   nir_def *is_z;
++   nir_def *sign; /* Of the major axis. */
++   nir_def *ma;
++   nir_def *uv; /* From zero to one. */
++};
++
++static struct cube_coords build_cube_face_coords(nir_builder *b, nir_def *coord)
++{
++   nir_def *x = nir_channel(b, coord, 0);
++   nir_def *y = nir_channel(b, coord, 1);
++   nir_def *z = nir_channel(b, coord, 2);
++   nir_def *ax = nir_fabs(b, x);
++   nir_def *ay = nir_fabs(b, y);
++   nir_def *az = nir_fabs(b, z);
++
++   struct cube_coords cube;
++   cube.is_z = nir_iand(b, nir_fge(b, az, ax), nir_fge(b, az, ay));
++   cube.is_y = nir_iand(b, nir_inot(b, cube.is_z), nir_fge(b, ay, ax));
++
++   nir_def *major = nir_bcsel(b, cube.is_z, z, nir_bcsel(b, cube.is_y, y, x));
++   cube.ma = nir_fabs(b, major);
++   cube.sign = nir_bcsel(b,
++                         nir_fge_imm(b, major, 0.0),
++                         nir_imm_float(b, 1.0),
++                         nir_imm_float(b, -1.0));
++
++   nir_def *sc = nir_bcsel(
++      b,
++      cube.is_z,
++      nir_fmul(b, x, cube.sign),
++      nir_bcsel(b, cube.is_y, x, nir_fneg(b, nir_fmul(b, z, cube.sign))));
++   nir_def *tc =
++      nir_bcsel(b, cube.is_y, nir_fmul(b, z, cube.sign), nir_fneg(b, y));
++
++   nir_def *uv = nir_fdiv(b, nir_vec2(b, sc, tc), cube.ma);
++   cube.uv = nir_fadd_imm(b, nir_fmul_imm(b, uv, 0.5), 0.5);
++
++   return cube;
++}
++
++static nir_def *
++build_cube_coords(nir_builder *b, const struct cube_coords *cube, nir_def *uv)
++{
++   uv = nir_fadd_imm(b, nir_fmul_imm(b, uv, 2.0), -1.0);
++
++   nir_def *sc = nir_fmul(b, nir_channel(b, uv, 0), cube->ma);
++   nir_def *tc = nir_fmul(b, nir_channel(b, uv, 1), cube->ma);
++   nir_def *major = nir_fmul(b, cube->ma, cube->sign);
++   nir_def *sc_sign = nir_fmul(b, sc, cube->sign);
++   nir_def *tc_sign = nir_fmul(b, tc, cube->sign);
++
++   nir_def *x =
++      nir_bcsel(b, cube->is_z, sc_sign, nir_bcsel(b, cube->is_y, sc, major));
++   nir_def *y = nir_bcsel(b, cube->is_y, major, nir_fneg(b, tc));
++   nir_def *z =
++      nir_bcsel(b,
++                cube->is_z,
++                major,
++                nir_bcsel(b, cube->is_y, tc_sign, nir_fneg(b, sc_sign)));
++
++   return nir_vec3(b, x, y, z);
++}
++
++struct reduction_ctx {
++   const nir_tex_instr *tex;
++   nir_def *coord; /* Without projection. */
++   nir_def *is_min;
++   nir_def *neutral;
++   nir_def *unnormalized;
++};
++
++static nir_def *
++reduce(nir_builder *b, const struct reduction_ctx *ctx, nir_def *x, nir_def *y)
++{
++   return nir_bcsel(b, ctx->is_min, nir_fmin(b, x, y), nir_fmax(b, x, y));
++}
++
++/* Finds the two texels of a dimension that a linear filter uses. Returns the
++ * first one, and which of them have a weight that isn't zero.
++ */
++static nir_def *build_texels(nir_builder *b,
++                             nir_def *coord,
++                             nir_def *linear,
++                             nir_def *used[static 2])
++{
++   /* The filter has 8 bits of precision. */
++   nir_def *fixed = nir_fmul_imm(b, nir_fadd_imm(b, coord, -0.5), 256.0);
++   fixed = nir_fmul_imm(b, nir_fround_even(b, fixed), 1.0 / 256.0);
++
++   nir_def *texel = nir_ffloor(b, fixed);
++   nir_def *frac = nir_fsub(b, fixed, texel);
++   nir_def *second_half = nir_fge_imm(b, frac, 0.5);
++
++   used[0] = nir_ior(b, linear, nir_inot(b, second_half));
++   used[1] = nir_bcsel(b, linear, nir_fgt_imm(b, frac, 0.0), second_half);
++
++   return texel;
++}
++
++/* Reduces the texels of a level. */
++static nir_def *build_level_reduction(nir_builder *b,
++                                      const struct reduction_ctx *ctx,
++                                      nir_def *level,
++                                      nir_def *linear)
++{
++   const nir_tex_instr *tex = ctx->tex;
++   const bool is_cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
++   const bool is_3d = tex->sampler_dim == GLSL_SAMPLER_DIM_3D;
++   const unsigned num_dims = is_cube ? 2
++                                     : tex->coord_components - tex->is_array;
++
++   nir_tex_instr *txs = clone_tex_without_lod(b, tex, nir_texop_txs);
++   for (int i = txs->num_srcs - 1; i >= 0; --i) {
++      if (txs->src[i].src_type != nir_tex_src_backend1)
++         nir_tex_instr_remove_src(txs, i);
++   }
++   nir_tex_instr_add_src(txs, nir_tex_src_lod, level);
++   txs->dest_type = nir_type_int32;
++   txs->coord_components = 0;
++   txs->def.num_components = nir_tex_instr_dest_size(txs);
++   nir_def *size = nir_i2f32(b, nir_trim_vector(b, &txs->def, num_dims));
++
++   nir_def *scale =
++      nir_bcsel(b, ctx->unnormalized, nir_imm_float(b, 1.0), size);
++
++   struct cube_coords cube;
++   nir_def *uv;
++   if (is_cube) {
++      cube = build_cube_face_coords(b, ctx->coord);
++      uv = cube.uv;
++   } else {
++      uv = nir_trim_vector(b, ctx->coord, num_dims);
++   }
++   uv = nir_fmul(b, uv, scale);
++
++   nir_def *used[3][2];
++   nir_def *texels[3];
++   for (unsigned d = 0; d < ARRAY_SIZE(used); ++d) {
++      if (d < num_dims) {
++         texels[d] = build_texels(b, nir_channel(b, uv, d), linear, used[d]);
++      } else {
++         used[d][0] = nir_imm_true(b);
++         used[d][1] = nir_imm_false(b);
++      }
++   }
++
++   nir_def *comps[4];
++   for (unsigned c = 0; c < tex->def.num_components; ++c)
++      comps[c] = ctx->neutral;
++
++   nir_def *float_level = nir_i2f32(b, level);
++
++   if (is_3d) {
++      /* A gather only works in two dimensions. */
++      for (unsigned t = 0; t < 8; ++t) {
++         nir_def *center[3];
++         nir_def *texel_used = nir_imm_true(b);
++         for (unsigned d = 0; d < 3; ++d) {
++            const unsigned pos = (t >> d) & 1;
++            center[d] = nir_fadd_imm(b, texels[d], pos + 0.5);
++            texel_used = nir_iand(b, texel_used, used[d][pos]);
++         }
++         nir_def *coord = nir_fdiv(b, nir_vec(b, center, 3), scale);
++
++         nir_tex_instr *txl = clone_tex_without_lod(b, tex, nir_texop_txl);
++         int index = nir_tex_instr_src_index(txl, nir_tex_src_projector);
++         if (index >= 0)
++            nir_tex_instr_remove_src(txl, index);
++
++         index = nir_tex_instr_src_index(txl, nir_tex_src_coord);
++         nir_src_rewrite(&txl->src[index].src, coord);
++         nir_tex_instr_add_src(txl, nir_tex_src_lod, float_level);
++         txl->backend_flags |= PCO_TEX_POINT_SAMPLE;
++
++         for (unsigned c = 0; c < tex->def.num_components; ++c) {
++            nir_def *texel = nir_bcsel(b,
++                                       texel_used,
++                                       nir_channel(b, &txl->def, c),
++                                       ctx->neutral);
++            comps[c] = reduce(b, ctx, comps[c], texel);
++         }
++      }
++   } else {
++      /* Sample between the texels, so that a gather always returns them. */
++      nir_def *between[2];
++      for (unsigned d = 0; d < num_dims; ++d) {
++         between[d] = nir_fadd_imm(b, texels[d], 1.0);
++
++         /* Don't let the edges select another face. */
++         if (is_cube) {
++            between[d] =
++               nir_fclamp(b,
++                          between[d],
++                          nir_imm_float(b, 0.25),
++                          nir_fadd_imm(b, nir_channel(b, size, d), -0.25));
++         }
++      }
++
++      nir_def *coord = nir_fdiv(b, nir_vec(b, between, num_dims), scale);
++      if (is_cube)
++         coord = build_cube_coords(b, &cube, coord);
++
++      if (tex->is_array) {
++         coord = nir_pad_vector(b, coord, tex->coord_components);
++         coord = nir_vector_insert_imm(
++            b,
++            coord,
++            nir_channel(b, ctx->coord, tex->coord_components - 1),
++            tex->coord_components - 1);
++      }
++
++      for (unsigned c = 0; c < tex->def.num_components; ++c) {
++         nir_tex_instr *tg4 = clone_tex_without_lod(b, tex, nir_texop_tg4);
++         int index = nir_tex_instr_src_index(tg4, nir_tex_src_projector);
++         if (index >= 0)
++            nir_tex_instr_remove_src(tg4, index);
++
++         index = nir_tex_instr_src_index(tg4, nir_tex_src_coord);
++         nir_src_rewrite(&tg4->src[index].src, coord);
++         nir_tex_instr_add_src(tg4, nir_tex_src_lod, float_level);
++         tg4->component = c;
++         tg4->def.num_components = 4;
++
++         /* The order of the texels of a gather. */
++         static const unsigned order[4][2] = {
++            { 0, 1 },
++            { 1, 1 },
++            { 1, 0 },
++            { 0, 0 },
++         };
++
++         for (unsigned t = 0; t < 4; ++t) {
++            nir_def *texel_used =
++               nir_iand(b, used[0][order[t][0]], used[1][order[t][1]]);
++
++            nir_def *texel = nir_bcsel(b,
++                                       texel_used,
++                                       nir_channel(b, &tg4->def, t),
++                                       ctx->neutral);
++            comps[c] = reduce(b, ctx, comps[c], texel);
++         }
++      }
++   }
++
++   return nir_vec(b, comps, tex->def.num_components);
++}
++
++static bool
++lower_tex_reduction(nir_builder *b, nir_tex_instr *tex, void *cb_data)
++{
++   pco_data *data = cb_data;
++
++   switch (tex->op) {
++   case nir_texop_tex:
++   case nir_texop_txb:
++   case nir_texop_txl:
++   case nir_texop_txd:
++      break;
++
++   default:
++      return false;
++   }
++
++   if (tex->is_shadow || tex->sampler_dim == GLSL_SAMPLER_DIM_BUF ||
++       nir_alu_type_get_base_type(tex->dest_type) != nir_type_float ||
++       tex->def.bit_size != 32) {
++      return false;
++   }
++
++   b->cursor = nir_before_instr(&tex->instr);
++
++   nir_def *reduction = load_smp_meta(b, tex, PCO_SAMPLER_META_REDUCTION);
++
++   nir_if *nif = nir_push_if(b, nir_ine_imm(b, reduction, 0));
++   nir_def *reduced;
++   {
++      struct reduction_ctx ctx = {
++         .tex = tex,
++         .coord = get_src_def(tex, nir_tex_src_coord),
++         .is_min = nir_test_mask(b, reduction, PCO_SAMPLER_REDUCTION_MIN),
++         .unnormalized =
++            nir_test_mask(b, reduction, PCO_SAMPLER_REDUCTION_UNNORMALIZED),
++      };
++      ctx.neutral = nir_bcsel(b,
++                              ctx.is_min,
++                              nir_imm_float(b, INFINITY),
++                              nir_imm_float(b, -INFINITY));
++
++      nir_def *proj = get_src_def(tex, nir_tex_src_projector);
++      if (proj)
++         ctx.coord = nir_fdiv(b, ctx.coord, proj);
++
++      /* The LOD before it was clamped and rounded selects the filter. */
++      nir_def *query = build_lod_query(b, tex);
++      nir_def *lod = nir_channel(b, query, 0);
++      nir_def *raw_lod = nir_channel(b, query, 1);
++      if (tex->op == nir_texop_txl) {
++         raw_lod = nir_fadd(b,
++                            get_src_def(tex, nir_tex_src_lod),
++                            load_smp_meta(b, tex, PCO_SAMPLER_META_LOD_BIAS));
++      }
++
++      nir_def *linear = nir_bcsel(
++         b,
++         nir_fgt_imm(b, nir_fmax(b, lod, raw_lod), 0.0),
++         nir_test_mask(b, reduction, PCO_SAMPLER_REDUCTION_MIN_LINEAR),
++         nir_test_mask(b, reduction, PCO_SAMPLER_REDUCTION_MAG_LINEAR));
++      nir_def *mip_linear =
++         nir_test_mask(b, reduction, PCO_SAMPLER_REDUCTION_MIP_LINEAR);
++
++      nir_def *level = nir_bcsel(b,
++                                 mip_linear,
++                                 nir_ffloor(b, lod),
++                                 nir_ffloor(b, nir_fadd_imm(b, lod, 0.5)));
++      nir_def *next = nir_iand(b, mip_linear, nir_flt(b, level, lod));
++      level = nir_f2i32(b, level);
++
++      nir_def *first = build_level_reduction(b, &ctx, level, linear);
++
++      nir_if *next_if = nir_push_if(b, next);
++      nir_def *second =
++         build_level_reduction(b, &ctx, nir_iadd_imm(b, level, 1), linear);
++      second = reduce(b, &ctx, first, second);
++      nir_pop_if(b, next_if);
++
++      reduced = nir_if_phi(b, second, first);
++   }
++   nir_push_else(b, nif);
++   nir_instr_remove(&tex->instr);
++   nir_builder_instr_insert(b, &tex->instr);
++   nir_pop_if(b, nif);
++
++   nir_def *phi = nir_if_phi(b, reduced, &tex->def);
++   replace_uses_with_phi(&tex->def, phi);
++
++   data->common.uses.usclib = true;
++   return true;
++}
++
++/**
++ * \brief Lowers the minimum and maximum reduction modes of the samplers.
++ *
++ * The hardware only calculates the weighted average, so gather the texels of
++ * each level when the sampler has another mode.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in,out] data Shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_tex_reduction(nir_shader *shader, pco_data *data)
++{
++   return nir_shader_tex_pass(shader,
++                              lower_tex_reduction,
++                              nir_metadata_none,
++                              data);
++}
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index ae946599a56..2e30a0b974b 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -2448,6 +2448,8 @@ static void pvr_early_init_shader_data(pco_data *data,
+       rs.images != VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED;
+ 
+    data->common.null_descriptor = device->vk.enabled_features.nullDescriptor;
++   data->common.sampler_filter_minmax =
++      device->vk.enabled_features.samplerFilterMinmax;
+ 
+    data->common.image_2d_view_of_3d =
+       device->vk.enabled_features.image2DViewOf3D;
+diff --git a/src/imagination/vulkan/pvr_arch_sampler.c b/src/imagination/vulkan/pvr_arch_sampler.c
+index 1b96bfccfe6..a4f3b4dd1c8 100644
+--- a/src/imagination/vulkan/pvr_arch_sampler.c
++++ b/src/imagination/vulkan/pvr_arch_sampler.c
+@@ -117,6 +117,31 @@ VkResult PVR_PER_ARCH(CreateSampler)(VkDevice _device,
+          VK_COMPARE_OP_NEVER;
+    }
+ 
++   sampler->descriptor.meta[PCO_SAMPLER_META_LOD_BIAS] =
++      fui(pCreateInfo->mipLodBias);
++
++   if (sampler->vk.reduction_mode !=
++       VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE) {
++      uint32_t reduction = sampler->vk.reduction_mode ==
++                                 VK_SAMPLER_REDUCTION_MODE_MIN
++                              ? PCO_SAMPLER_REDUCTION_MIN
++                              : PCO_SAMPLER_REDUCTION_MAX;
++
++      /* The clamped LOD selects the filter. */
++      if ((pCreateInfo->minLod > 0.0f ? min_filter : mag_filter) ==
++          VK_FILTER_LINEAR)
++         reduction |= PCO_SAMPLER_REDUCTION_MAG_LINEAR;
++      if ((pCreateInfo->maxLod <= 0.0f ? mag_filter : min_filter) ==
++          VK_FILTER_LINEAR)
++         reduction |= PCO_SAMPLER_REDUCTION_MIN_LINEAR;
++      if (pCreateInfo->mipmapMode == VK_SAMPLER_MIPMAP_MODE_LINEAR)
++         reduction |= PCO_SAMPLER_REDUCTION_MIP_LINEAR;
++      if (pCreateInfo->unnormalizedCoordinates)
++         reduction |= PCO_SAMPLER_REDUCTION_UNNORMALIZED;
++
++      sampler->descriptor.meta[PCO_SAMPLER_META_REDUCTION] = reduction;
++   }
++
+    pvr_csb_pack (&sampler->descriptor.words[0], TEXSTATE_SAMPLER_WORD0, word) {
+       const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+       const float lod_clamp_max = (float)ROGUE_TEXSTATE_CLAMP_MAX /
+@@ -224,6 +249,10 @@ VkResult PVR_PER_ARCH(CreateSampler)(VkDevice _device,
+    word0.mipfilter = false;
+    word0.minfilter = ROGUE_TEXSTATE_FILTER_LINEAR;
+    word0.magfilter = ROGUE_TEXSTATE_FILTER_LINEAR;
++   /* The shader selects the level. */
++   word0.dadjust = ROGUE_TEXSTATE_DADJUST_ZERO_UINT;
++   word0.minlod = 0;
++   word0.maxlod = ROGUE_TEXSTATE_CLAMP_MAX;
+    ROGUE_TEXSTATE_SAMPLER_WORD0_pack(&sampler->descriptor.gather_words[0],
+                                      &word0);
+ 
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index ee11e06bc5a..9d46c9c60b3 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -288,6 +288,11 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
+             flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+          }
+ 
++         if (pdevice->vk.supported_features.samplerFilterMinmax &&
++             !vk_format_is_int(vk_format) && !ycbcr_info) {
++            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_MINMAX_BIT;
++         }
++
+          if (ycbcr_info) {
+             flags |= VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT;
+          } else {
+-- 
+2.47.3
+

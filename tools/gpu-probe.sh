@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Thalles Campagnani
 # Run ON THE BOARD: load powervr while sampling GPU registers, then report.
 # Refuses to keep running if the kernel loaded any firmware other than ours
-# (the clean-room build reports "FW version v<FWIF> (build 1 OS)", e.g. v1.1).
+# (the clean-room build reports "FW version v<FWIF> (build 1 OS)", e.g. v1.2).
 sudo dmesg -C
 sudo modprobe -r powervr 2>/dev/null
 ( sleep 0.3; sudo python3 /tmp/gpu-regs.py ${SAMPLE_S:-4.5} 0.25 ) &

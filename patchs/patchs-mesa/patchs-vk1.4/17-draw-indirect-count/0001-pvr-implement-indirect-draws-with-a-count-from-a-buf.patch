@@ -1,0 +1,658 @@
+From 734e66e416729bcbb032c83a509188d2b3399cd3 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:06:06 -0300
+Subject: [PATCH] pvr: implement indirect draws with a count from a buffer
+
+The PDS program that turns the parameters of an indirect draw into a
+draw for the VDM also loads the draw count, and draws nothing if the
+number of the draw isn't lower than it.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/pdsc_precomp.c           |   2 +
+ .../pdsc/programs/pdsc_draw_indirect.c        | 179 ++++++++++++++++--
+ .../pdsc/programs/pdsc_draw_indirect.h        |   4 +
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 174 ++++++++++++-----
+ src/imagination/vulkan/pvr_arch_device.c      |  16 ++
+ src/imagination/vulkan/pvr_device.h           |   6 +
+ 6 files changed, 315 insertions(+), 66 deletions(-)
+
+diff --git a/src/imagination/pdsc/pdsc_precomp.c b/src/imagination/pdsc/pdsc_precomp.c
+index fbeb16e9f2b..6bd5f64a518 100644
+--- a/src/imagination/pdsc/pdsc_precomp.c
++++ b/src/imagination/pdsc/pdsc_precomp.c
+@@ -63,7 +63,9 @@ static const struct pdsc_precomp_info pdsc_precomp_infos[] = {
+    PRECOMP(compute_shader, 0),
+    PRECOMP(descriptor, 0),
+    PRECOMP_ALIGNS(draw_indirect, 0),
++   PRECOMP_ALIGNS(draw_indirect_count, 0),
+    PRECOMP_ALIGNS(draw_indexed_indirect, 0),
++   PRECOMP_ALIGNS(draw_indexed_indirect_count, 0),
+    PRECOMP(fence, 0),
+    PRECOMP(fence_terminate, 0),
+    PRECOMP(kick_usc, 0),
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.c b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+index 6d4e7ec108d..23ece679d0c 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.c
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.c
+@@ -26,12 +26,17 @@ enum pvr_draw_indirect_patch_id {
+    PVR_DRAW_INDIRECT_PATCH_ID_BUFFER_LOAD,
+    PVR_DRAW_INDIRECT_PATCH_ID_VDM_STORE,
+    PVR_DRAW_INDIRECT_PATCH_ID_FLUSH_LOAD,
++
++   PVR_DRAW_INDIRECT_PATCH_ID_COUNT_LOAD,
++   PVR_DRAW_INDIRECT_PATCH_ID_COUNT_SELECT,
++   PVR_DRAW_INDIRECT_PATCH_ID_DRAW_NUMBER,
+ };
+ 
+ enum pvr_draw_indirect_ref_id {
+    PVR_DRAW_INDIRECT_REF_ID_BUFFER_LOAD,
+    PVR_DRAW_INDIRECT_REF_ID_VDM_STORE,
+    PVR_DRAW_INDIRECT_REF_ID_FLUSH_LOAD,
++   PVR_DRAW_INDIRECT_REF_ID_COUNT_LOAD,
+ };
+ 
+ #define PVR_DRAW_ID_STORE_MASK_RESET (0)
+@@ -52,12 +57,17 @@ enum pvr_draw_indexed_indirect_patch_id {
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_BUFFER_LOAD,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_VDM_STORE,
+    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_FLUSH_LOAD,
++
++   PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_LOAD,
++   PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_SELECT,
++   PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_DRAW_NUMBER,
+ };
+ 
+ enum pvr_draw_indexed_indirect_ref_id {
+    PVR_DRAW_INDEXED_INDIRECT_REF_ID_BUFFER_LOAD,
+    PVR_DRAW_INDEXED_INDIRECT_REF_ID_VDM_STORE,
+    PVR_DRAW_INDEXED_INDIRECT_REF_ID_FLUSH_LOAD,
++   PVR_DRAW_INDEXED_INDIRECT_REF_ID_COUNT_LOAD,
+ };
+ 
+ /* we only ever emit the following index list words:
+@@ -86,10 +96,47 @@ enum pvr_draw_indexed_indirect_ref_id {
+  * word 4: first instance
+  */
+ 
+-static pdsc_program *
+-pdsc_draw_indirect_gen(void *mem_ctx, enum pdsc_feature features, uint8_t align)
++/* Sets draw_size to zero if the number of the draw isn't lower than the draw
++ * count that was loaded from memory.
++ */
++static void pdsc_check_draw_count(pdsc_program *p,
++                                  pdsc_ref loaded_count,
++                                  pdsc_ref dword_select,
++                                  pdsc_ref draw_number,
++                                  pdsc_ref draw_size,
++                                  pdsc_ref temp64)
++{
++   const pdsc_ref words[] = {
++      pdsc_ref_lo32(pdsc_ref_elem64(loaded_count, 0)),
++      pdsc_ref_hi32(pdsc_ref_elem64(loaded_count, 0)),
++      pdsc_ref_lo32(pdsc_ref_elem64(loaded_count, 1)),
++      pdsc_ref_hi32(pdsc_ref_elem64(loaded_count, 1)),
++   };
++
++   ALLOC_TEMP64(p, draw_count);
++   pdsc_mov64(p, temp64, dword_select);
++   pdsc_zero64(p, draw_count);
++
++   pdsc_setc(p, PDSC_PRED_P0);
++   for (uint32_t i = 0; i < ARRAY_SIZE(words); i++) {
++      pdsc_cmp(p, temp64, pdsc_ref_imm(i), .cop = PDSC_COP_EQ);
++      pdsc_mov32(p, pdsc_ref_lo32(draw_count), words[i], .cc = true);
++   }
++
++   /* The number starts at one here. */
++   pdsc_cmp(p, draw_count, draw_number, .cop = PDSC_COP_LT);
++   pdsc_limm(p, draw_size, pdsc_ref_imm(0), .cc = true);
++}
++
++static pdsc_program *pdsc_draw_indirect_gen(void *mem_ctx,
++                                            enum pdsc_feature features,
++                                            uint8_t align,
++                                            bool has_count)
+ {
+-   pdsc_program *p = pdsc_program_create(mem_ctx, features, "draw_indirect");
++   pdsc_program *p =
++      pdsc_program_create(mem_ctx,
++                          features,
++                          has_count ? "draw_indirect_count" : "draw_indirect");
+    ALLOC_CONST32(p, num_views, PVR_DRAW_INDIRECT_PATCH_ID_NUM_VIEWS);
+    ALLOC_CONST32(p,
+                  draw_id_mask,
+@@ -167,6 +214,28 @@ pdsc_draw_indirect_gen(void *mem_ctx, enum pdsc_feature features, uint8_t align)
+    pdsc_cmp(p, temp64, pdsc_ref_imm(0), .cop = PDSC_COP_EQ);
+    pdsc_limm(p, vertex_count, pdsc_ref_imm(0), .cc = true);
+ 
++   /* Used for the draw count, and to flush the writes at the end. */
++   ALLOC_TEMP64_ARRAY(p, flush_buffer, 2);
++
++   if (has_count) {
++      ALLOC_CONST64(p, count_select, PVR_DRAW_INDIRECT_PATCH_ID_COUNT_SELECT);
++      ALLOC_CONST64(p, draw_number, PVR_DRAW_INDIRECT_PATCH_ID_DRAW_NUMBER);
++
++      pdsc_ld(p,
++              flush_buffer,
++              PVR_DRAW_INDIRECT_REF_ID_COUNT_LOAD,
++              PVR_DRAW_INDIRECT_PATCH_ID_COUNT_LOAD,
++              false);
++      pdsc_wdf(p);
++
++      pdsc_check_draw_count(p,
++                            flush_buffer,
++                            count_select,
++                            draw_number,
++                            vertex_count,
++                            temp64);
++   }
++
+    /* The output buffer to be written to the VDM */
+    /* Since this is not indexed, we can skip writing any aditional information
+     * into the first two words of the VDM,
+@@ -195,7 +264,6 @@ pdsc_draw_indirect_gen(void *mem_ctx, enum pdsc_feature features, uint8_t align)
+    /* In order to flush the VDM write, we read back the data from the VDM stream
+     * into this buffer. The contents is discarded.
+     */
+-   ALLOC_TEMP64_ARRAY(p, flush_buffer, 2);
+    pdsc_ld(p,
+            flush_buffer,
+            PVR_DRAW_INDIRECT_REF_ID_FLUSH_LOAD,
+@@ -208,10 +276,13 @@ pdsc_draw_indirect_gen(void *mem_ctx, enum pdsc_feature features, uint8_t align)
+ 
+ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+                                                     enum pdsc_feature features,
+-                                                    uint8_t align)
++                                                    uint8_t align,
++                                                    bool has_count)
+ {
+-   pdsc_program *p =
+-      pdsc_program_create(mem_ctx, features, "draw_indexed_indirect");
++   pdsc_program *p = pdsc_program_create(
++      mem_ctx,
++      features,
++      has_count ? "draw_indexed_indirect_count" : "draw_indexed_indirect");
+ 
+    /* TODO: do not handle view count like this. Surely it's better to do more
+     * draws than increase the index count
+@@ -301,6 +372,32 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+    pdsc_limm(p, vdm_index_buf_lo, pdsc_ref_imm(0), .cc = true);
+    pdsc_limm(p, vdm_index_count, pdsc_ref_imm(0), .cc = true);
+ 
++   /* Used for the draw count, and to flush the writes at the end. */
++   ALLOC_TEMP64_ARRAY(p, flush_buffer, 3);
++
++   if (has_count) {
++      ALLOC_CONST64(p,
++                    count_select,
++                    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_SELECT);
++      ALLOC_CONST64(p,
++                    draw_number,
++                    PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_DRAW_NUMBER);
++
++      pdsc_ld(p,
++              flush_buffer,
++              PVR_DRAW_INDEXED_INDIRECT_REF_ID_COUNT_LOAD,
++              PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_LOAD,
++              false);
++      pdsc_wdf(p);
++
++      pdsc_check_draw_count(p,
++                            flush_buffer,
++                            count_select,
++                            draw_number,
++                            vdm_index_count,
++                            temp64);
++   }
++
+    pdsc_mov32(p, vdm_index_offset, vertex_offset);
+ 
+    pdsc_st(p,
+@@ -309,9 +406,8 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+            PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_VDM_STORE,
+            false);
+ 
+-   ALLOC_TEMP64_ARRAY(p, flush, 3);
+    pdsc_ld(p,
+-           flush,
++           flush_buffer,
+            PVR_DRAW_INDEXED_INDIRECT_REF_ID_FLUSH_LOAD,
+            PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_FLUSH_LOAD,
+            false);
+@@ -320,11 +416,17 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+    return p;
+ }
+ 
+-#define IMPL_ALIGN(name, n)                                          \
+-   pdsc_program *pdsc_##name##_##n##_gen(void *mem_ctx,              \
+-                                         enum pdsc_feature features) \
+-   {                                                                 \
+-      return pdsc_##name##_gen(mem_ctx, features, n);                \
++#define IMPL_ALIGN(name, n)                                                \
++   pdsc_program *pdsc_##name##_##n##_gen(void *mem_ctx,                    \
++                                         enum pdsc_feature features)       \
++   {                                                                       \
++      return pdsc_##name##_gen(mem_ctx, features, n, false);               \
++   }                                                                       \
++                                                                           \
++   pdsc_program *pdsc_##name##_count_##n##_gen(void *mem_ctx,              \
++                                               enum pdsc_feature features) \
++   {                                                                       \
++      return pdsc_##name##_gen(mem_ctx, features, n, true);                \
+    }
+ 
+ #define IMPL_ALIGNS(name) \
+@@ -336,6 +438,52 @@ static pdsc_program *pdsc_draw_indexed_indirect_gen(void *mem_ctx,
+ IMPL_ALIGNS(draw_indirect)
+ IMPL_ALIGNS(draw_indexed_indirect)
+ 
++static unsigned
++pdsc_patch_draw_count(pdsc_program *p,
++                      const struct pdsc_draw_indirect_arguments *args,
++                      pdsc_patch *patches)
++{
++   if (!args->count_buffer_addr)
++      return 0;
++
++   const bool indexed = !!args->index_buffer_addr;
++
++   /* The loads are of 16 aligned bytes. */
++   struct pdsc_ld64_src0 ld_src0 = {
++      .dest = pdsc_load_ref(p,
++                            indexed
++                               ? PVR_DRAW_INDEXED_INDIRECT_REF_ID_COUNT_LOAD
++                               : PVR_DRAW_INDIRECT_REF_ID_COUNT_LOAD),
++      .srcadd = args->count_buffer_addr & ~UINT64_C(0xf),
++      .slcmode = PDSC_SLC_MODE_LD_CACHED,
++      .ccpri = 0,
++      .ccslc = PDSC_CCSLC_LD_NORMAL,
++      .ccmcu = PDSC_CCMCU_LD_NORMAL,
++      .cmode = PDSC_CMODE_LD_CACHED,
++      .count8 = 2,
++   };
++
++   patches[0] = (pdsc_patch){
++      .patch_id = indexed ? PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_LOAD
++                          : PVR_DRAW_INDIRECT_PATCH_ID_COUNT_LOAD,
++      .value = pdsc_ld64_src0_pack(p, &ld_src0),
++   };
++
++   patches[1] = (pdsc_patch){
++      .patch_id = indexed ? PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_COUNT_SELECT
++                          : PVR_DRAW_INDIRECT_PATCH_ID_COUNT_SELECT,
++      .value = (args->count_buffer_addr & 0xf) / sizeof(uint32_t),
++   };
++
++   patches[2] = (pdsc_patch){
++      .patch_id = indexed ? PVR_DRAW_INDEXED_INDIRECT_PATCH_ID_DRAW_NUMBER
++                          : PVR_DRAW_INDIRECT_PATCH_ID_DRAW_NUMBER,
++      .value = (uint64_t)args->draw_index + 1,
++   };
++
++   return 3;
++}
++
+ void pdsc_patch_draw_indirect(pdsc_program *p,
+                               struct pdsc_draw_indirect_arguments *args,
+                               uint32_t *const_buffer)
+@@ -463,5 +611,8 @@ void pdsc_patch_draw_indirect(pdsc_program *p,
+          .value = pdsc_ld64_src0_pack(p, &vdm_ld_src0),
+       };
+    }
++
++   patch += pdsc_patch_draw_count(p, args, &patches[patch]);
++
+    pdsc_patch_program(p, patch, patches, const_buffer);
+ }
+diff --git a/src/imagination/pdsc/programs/pdsc_draw_indirect.h b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+index f83ab3f45a1..4a3d33e8372 100644
+--- a/src/imagination/pdsc/programs/pdsc_draw_indirect.h
++++ b/src/imagination/pdsc/programs/pdsc_draw_indirect.h
+@@ -23,7 +23,9 @@ enum pdsc_feature;
+    DECL_ALIGN(name, 3)
+ 
+ DECL_ALIGNS(draw_indirect)
++DECL_ALIGNS(draw_indirect_count)
+ DECL_ALIGNS(draw_indexed_indirect)
++DECL_ALIGNS(draw_indexed_indirect_count)
+ 
+ struct pdsc_draw_indirect_arguments {
+    uint32_t draw_index;
+@@ -34,6 +36,8 @@ struct pdsc_draw_indirect_arguments {
+    uint64_t indirect_buffer_addr;
+    uint8_t indirect_buffer_align;
+ 
++   uint64_t count_buffer_addr; /** Zero if there isn't a draw count. */
++
+    uint64_t vdm_buffer_addr;
+ 
+    uint32_t word0;
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index df253d6158b..0cca95b937e 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -9180,7 +9180,8 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+                                    struct pvr_buffer *buffer,
+                                    VkDeviceSize offset,
+                                    uint32_t count,
+-                                   uint32_t stride)
++                                   uint32_t stride,
++                                   pvr_dev_addr_t count_addr)
+ {
+    uint32_t word0;
+ 
+@@ -9212,7 +9213,19 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+       pdsc_program *p;
+       uint32_t code_offset;
+ 
+-      if (state->draw_state.draw_indexed) {
++      if (count_addr.addr && state->draw_state.draw_indexed) {
++         p = cmd_buffer->device->pdsc_precomp_programs
++                .draw_indexed_indirect_count[align];
++         code_offset = cmd_buffer->device->pdsc_precomp_programs
++                          .draw_indexed_indirect_count_code[align]
++                          .code_offset;
++      } else if (count_addr.addr) {
++         p =
++            cmd_buffer->device->pdsc_precomp_programs.draw_indirect_count[align];
++         code_offset = cmd_buffer->device->pdsc_precomp_programs
++                          .draw_indirect_count_code[align]
++                          .code_offset;
++      } else if (state->draw_state.draw_indexed) {
+          p = cmd_buffer->device->pdsc_precomp_programs
+                 .draw_indexed_indirect[align];
+          code_offset = cmd_buffer->device->pdsc_precomp_programs
+@@ -9235,6 +9248,7 @@ pvr_write_draw_indirect_vdm_stream(struct pvr_cmd_buffer *cmd_buffer,
+          .index_buffer_stride = idx_stride,
+          .indirect_buffer_addr = addr,
+          .indirect_buffer_align = align,
++         .count_buffer_addr = count_addr.addr,
+          .vdm_buffer_addr = vdm_dest_addr,
+          .word0 = word0,
+       };
+@@ -9364,7 +9378,8 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+                                     struct pvr_buffer *buffer,
+                                     VkDeviceSize offset,
+                                     uint32_t count,
+-                                    uint32_t stride)
++                                    uint32_t stride,
++                                    pvr_dev_addr_t count_addr)
+ {
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+ 
+@@ -9433,7 +9448,8 @@ static void pvr_emit_vdm_index_list(struct pvr_cmd_buffer *cmd_buffer,
+                                          buffer,
+                                          offset,
+                                          count,
+-                                         stride);
++                                         stride,
++                                         count_addr);
+       return;
+    }
+ 
+@@ -9508,7 +9524,8 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer,
+                            NULL,
+                            0U,
+                            0U,
+-                           0U);
++                           0U,
++                           PVR_DEV_ADDR_INVALID);
+ 
+ end_cmd_draw:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+@@ -9554,39 +9571,33 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer,
+                            NULL,
+                            0U,
+                            0U,
+-                           0U);
++                           0U,
++                           PVR_DEV_ADDR_INVALID);
+ 
+ end_cmd_draw_indexed:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
+-void PVR_PER_ARCH(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+-                                          VkBuffer _buffer,
+-                                          VkDeviceSize offset,
+-                                          uint32_t drawCount,
+-                                          uint32_t stride)
++static void pvr_cmd_draw_indirect(struct pvr_cmd_buffer *cmd_buffer,
++                                  bool indexed,
++                                  struct pvr_buffer *buffer,
++                                  VkDeviceSize offset,
++                                  uint32_t draw_count,
++                                  uint32_t stride,
++                                  pvr_dev_addr_t count_addr)
+ {
+    const struct pvr_cmd_buffer_draw_state draw_state = {
+       .draw_indirect = true,
+-      .draw_indexed = true,
++      .draw_indexed = indexed,
+    };
+-
+-   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+    struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    struct vk_dynamic_graphics_state *const dynamic_state =
+       &cmd_buffer->vk.dynamic_graphics_state;
+-   VK_FROM_HANDLE(pvr_buffer, buffer, _buffer);
+-   VkResult result;
+-
+-   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+-
+-   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED_INDIRECT);
+ 
+    pvr_update_draw_state(state, &draw_state);
+ 
+-   result = pvr_validate_draw_state(cmd_buffer);
+-   if (result != VK_SUCCESS)
+-      goto end_cmd_draw_indexed_indirect;
++   if (pvr_validate_draw_state(cmd_buffer) != VK_SUCCESS)
++      return;
+ 
+    /* Write the VDM control stream for the primitive. */
+    pvr_emit_vdm_index_list(cmd_buffer,
+@@ -9598,10 +9609,32 @@ void PVR_PER_ARCH(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
+                            0U,
+                            buffer,
+                            offset,
+-                           drawCount,
+-                           stride);
++                           draw_count,
++                           stride,
++                           count_addr);
++}
++
++void PVR_PER_ARCH(CmdDrawIndexedIndirect)(VkCommandBuffer commandBuffer,
++                                          VkBuffer _buffer,
++                                          VkDeviceSize offset,
++                                          uint32_t drawCount,
++                                          uint32_t stride)
++{
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++   VK_FROM_HANDLE(pvr_buffer, buffer, _buffer);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED_INDIRECT);
++
++   pvr_cmd_draw_indirect(cmd_buffer,
++                         true,
++                         buffer,
++                         offset,
++                         drawCount,
++                         stride,
++                         PVR_DEV_ADDR_INVALID);
+ 
+-end_cmd_draw_indexed_indirect:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
+@@ -9611,41 +9644,77 @@ void PVR_PER_ARCH(CmdDrawIndirect)(VkCommandBuffer commandBuffer,
+                                    uint32_t drawCount,
+                                    uint32_t stride)
+ {
+-   const struct pvr_cmd_buffer_draw_state draw_state = {
+-      .draw_indirect = true,
+-   };
+-
+    VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
+-   struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
+    VK_FROM_HANDLE(pvr_buffer, buffer, _buffer);
+-   struct vk_dynamic_graphics_state *const dynamic_state =
+-      &cmd_buffer->vk.dynamic_graphics_state;
+-   VkResult result;
+ 
+    PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
+ 
+    PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDIRECT);
+ 
+-   pvr_update_draw_state(state, &draw_state);
++   pvr_cmd_draw_indirect(cmd_buffer,
++                         false,
++                         buffer,
++                         offset,
++                         drawCount,
++                         stride,
++                         PVR_DEV_ADDR_INVALID);
+ 
+-   result = pvr_validate_draw_state(cmd_buffer);
+-   if (result != VK_SUCCESS)
+-      goto end_cmd_draw_indirect;
++   PVR_TRACE_END_DRAW(cmd_buffer);
++}
+ 
+-   /* Write the VDM control stream for the primitive. */
+-   pvr_emit_vdm_index_list(cmd_buffer,
+-                           &state->current_sub_cmd->gfx,
+-                           dynamic_state->ia.primitive_topology,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           0U,
+-                           buffer,
+-                           offset,
+-                           drawCount,
+-                           stride);
++void PVR_PER_ARCH(CmdDrawIndexedIndirectCount)(VkCommandBuffer commandBuffer,
++                                               VkBuffer _buffer,
++                                               VkDeviceSize offset,
++                                               VkBuffer countBuffer,
++                                               VkDeviceSize countBufferOffset,
++                                               uint32_t maxDrawCount,
++                                               uint32_t stride)
++{
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++   VK_FROM_HANDLE(pvr_buffer, buffer, _buffer);
++   VK_FROM_HANDLE(pvr_buffer, count_buffer, countBuffer);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDEXED_INDIRECT);
++
++   pvr_cmd_draw_indirect(cmd_buffer,
++                         true,
++                         buffer,
++                         offset,
++                         maxDrawCount,
++                         stride,
++                         PVR_DEV_ADDR_OFFSET(count_buffer->dev_addr,
++                                             countBufferOffset));
++
++   PVR_TRACE_END_DRAW(cmd_buffer);
++}
++
++void PVR_PER_ARCH(CmdDrawIndirectCount)(VkCommandBuffer commandBuffer,
++                                        VkBuffer _buffer,
++                                        VkDeviceSize offset,
++                                        VkBuffer countBuffer,
++                                        VkDeviceSize countBufferOffset,
++                                        uint32_t maxDrawCount,
++                                        uint32_t stride)
++{
++   VK_FROM_HANDLE(pvr_cmd_buffer, cmd_buffer, commandBuffer);
++   VK_FROM_HANDLE(pvr_buffer, buffer, _buffer);
++   VK_FROM_HANDLE(pvr_buffer, count_buffer, countBuffer);
++
++   PVR_CHECK_COMMAND_BUFFER_BUILDING_STATE(cmd_buffer);
++
++   PVR_TRACE_BEGIN_DRAW(cmd_buffer, PVR_DRAW_INDIRECT);
++
++   pvr_cmd_draw_indirect(cmd_buffer,
++                         false,
++                         buffer,
++                         offset,
++                         maxDrawCount,
++                         stride,
++                         PVR_DEV_ADDR_OFFSET(count_buffer->dev_addr,
++                                             countBufferOffset));
+ 
+-end_cmd_draw_indirect:
+    PVR_TRACE_END_DRAW(cmd_buffer);
+ }
+ 
+@@ -9865,7 +9934,8 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+                            &arg_buffer,
+                            0U,
+                            1U,
+-                           0U);
++                           0U,
++                           PVR_DEV_ADDR_INVALID);
+ }
+ 
+ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index a45020e2771..7a40675801a 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -531,6 +531,14 @@ pvr_device_finish_pdsc_precomp_programs(struct pvr_device *device)
+       device->pdsc_precomp_programs.p[i] = NULL;                              \
+    } while (0)
+ 
++   finish_align(draw_indexed_indirect_count, 3);
++   finish_align(draw_indexed_indirect_count, 2);
++   finish_align(draw_indexed_indirect_count, 1);
++   finish_align(draw_indexed_indirect_count, 0);
++   finish_align(draw_indirect_count, 3);
++   finish_align(draw_indirect_count, 2);
++   finish_align(draw_indirect_count, 1);
++   finish_align(draw_indirect_count, 0);
+    finish_align(draw_indexed_indirect, 3);
+    finish_align(draw_indexed_indirect, 2);
+    finish_align(draw_indexed_indirect, 1);
+@@ -668,6 +676,14 @@ static VkResult pvr_device_init_pdsc_precomp_programs(struct pvr_device *device)
+    upload_align(draw_indexed_indirect, 1);
+    upload_align(draw_indexed_indirect, 2);
+    upload_align(draw_indexed_indirect, 3);
++   upload_align(draw_indirect_count, 0);
++   upload_align(draw_indirect_count, 1);
++   upload_align(draw_indirect_count, 2);
++   upload_align(draw_indirect_count, 3);
++   upload_align(draw_indexed_indirect_count, 0);
++   upload_align(draw_indexed_indirect_count, 1);
++   upload_align(draw_indexed_indirect_count, 2);
++   upload_align(draw_indexed_indirect_count, 3);
+ 
+ #undef upload_align
+ #undef upload
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index a1c0a66fb33..22da0a8e492 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -160,6 +160,12 @@ struct pvr_device {
+       pdsc_program *draw_indexed_indirect[4];
+       struct pvr_pds_upload draw_indexed_indirect_code[4];
+ 
++      pdsc_program *draw_indirect_count[4];
++      struct pvr_pds_upload draw_indirect_count_code[4];
++
++      pdsc_program *draw_indexed_indirect_count[4];
++      struct pvr_pds_upload draw_indexed_indirect_count_code[4];
++
+       pdsc_program *fence;
+       struct pvr_pds_upload fence_code;
+ 
+-- 
+2.47.3
+

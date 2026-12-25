@@ -31,8 +31,11 @@
 #define BIF_SLOTS 8
 /** Page catalogue bound to each slot; all ones when the slot is free. */
 static uint64_t bif_pc[BIF_SLOTS];
-/** The next slot to try when a new page catalogue must be bound. */
-static uint32_t bif_next = 1;
+/** When each slot was last activated, as a count of activations. */
+static uint32_t bif_used[BIF_SLOTS];
+static uint32_t bif_clock;
+/** The slot that each data master selects in ``CR_BIF_CAT_BASE_INDEX``. */
+static uint32_t bif_sel[DM_MAX];
 
 /**
  * Check whether a running task uses a BIF slot.
@@ -52,10 +55,43 @@ static bool bif_slot_in_use(uint32_t slot)
 }
 
 /**
+ * Choose the slot for a new page catalogue: the least recently used one
+ * (``data-masters.md`` section 3) that no running task uses.
+ *
+ * A slot that a data master still selects is only taken when there is no
+ * other: on the BXM-4-64 the job that hung was the first one in the slot that
+ * the job before it had just used (E006 of that GPU).
+ *
+ * Returns:
+ *     The slot, 1 to 7 (1 if every slot is busy).
+ */
+static uint32_t bif_victim(void)
+{
+	uint32_t best = 0, age = 0;
+	bool best_sel = true;
+
+	for (uint32_t s = 1; s < BIF_SLOTS; s++) {
+		uint32_t a = bif_clock - bif_used[s];
+		bool sel = false;
+
+		if (bif_slot_in_use(s))
+			continue;
+		for (uint32_t d = 0; d < DM_MAX; d++)
+			sel |= bif_sel[d] == s;
+		if (!best || (best_sel && !sel) || (best_sel == sel && a > age)) {
+			best = s;
+			age = a;
+			best_sel = sel;
+		}
+	}
+	return best ? best : 1;
+}
+
+/**
  * Bind a memory context to a BIF catalogue slot.
  *
- * A page catalogue already bound keeps its slot. Otherwise the next slot not
- * used by a running task is taken (slot 1 if every slot is busy); the SLC is
+ * A page catalogue already bound keeps its slot. Otherwise
+ * :c:func:`bif_victim` chooses one; the SLC is
  * flushed (page tables may sit stale in it, E015), ``CR_BIF_CAT_BASEn`` is
  * written and the MMU caches are invalidated. The slot is recorded in the
  * memory context's ``page_cat_base_reg_set``.
@@ -81,23 +117,14 @@ uint32_t bif_activate(fwaddr_t memctx_addr, uint32_t dm)
 		}
 	}
 	if (!slot) {
-		for (uint32_t tries = 0; tries < BIF_SLOTS; tries++) {
-			uint32_t s = bif_next;
-
-			bif_next = bif_next % (BIF_SLOTS - 1) + 1;
-			if (!bif_slot_in_use(s)) {
-				slot = s;
-				break;
-			}
-		}
-		if (!slot)
-			slot = 1;
+		slot = bif_victim();
 		bif_pc[slot] = pc;
 		slc_flush_inval();      /* page tables may sit stale in the SLC (E015) */
 		bvnc_bif_cat_base(slot, pc);
 		bif_inval(0xF);         /* and wait: the kick must not use stale entries (E063) */
 		newpc = true;
 	}
+	bif_used[slot] = ++bif_clock;
 	if (mc)
 		mc->page_cat_base_reg_set = slot;
 
@@ -128,6 +155,7 @@ void bif_set_index(uint32_t dm, uint32_t slot)
 	case DM_TDM:  shift = 19; break;
 	default: return;
 	}
+	bif_sel[dm] = slot;
 	bvnc_bif_cat_index(dm, shift, slot);
 }
 
@@ -166,9 +194,13 @@ bool kick_defer;
 /** Forget every BIF slot binding (at boot and at power-off). */
 void kick_init(void)
 {
-	for (uint32_t s = 0; s < BIF_SLOTS; s++)
+	for (uint32_t s = 0; s < BIF_SLOTS; s++) {
 		bif_pc[s] = ~0ull;
-	bif_next = 1;
+		bif_used[s] = 0;
+	}
+	for (uint32_t d = 0; d < DM_MAX; d++)
+		bif_sel[d] = 0;
+	bif_clock = 0;
 }
 
 /**
@@ -432,6 +464,7 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 #define CR_ISP_AA               0x0F30  /* cmd+0x58 */
 #define CR_ISP_TILES_IN_FLIGHT  0x0FD8
 #define CR_TQ_0388              0x0388  /* no public name, role unknown; 0 per spec */
+#define CR_ISP_MSCTL            0x0FA0  /* sample positions, 4 bits each for X and Y */
 #define CR_ZS_PAIR              0x0FA8
 #define CR_ZS_EXTRA             0x0F48
 #define CR_EVENT_PIXEL_PDS_INFO 0x0628  /* cmd+0x5C */
@@ -522,6 +555,13 @@ static bool kick_tq3d(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	if (r->isp_aa & 3) {
 		bcast_write32(CR_ZS_PAIR, 0x88888888);
 		bcast_write32(CR_ZS_PAIR + 4, 0x88888888);
+	} else {
+		/*
+		 * One sample, in the centre: a multisampled render of any context
+		 * leaves its positions here, and the copy would then read the
+		 * neighbouring texels (E006 of the BXM-4-64; not in the spec).
+		 */
+		bcast_write64(CR_ISP_MSCTL, 0x88);
 	}
 	bcast_write32(CR_ZS_EXTRA, 0);
 	bcast_write32(CR_ZS_EXTRA + 4, 0);

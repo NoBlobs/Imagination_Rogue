@@ -1,0 +1,129 @@
+From 318abd30bf87daa522dd47560b9a9ee0f5eeb09f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 18:57:51 -0300
+Subject: [PATCH] pvr: fetch the attributes that follow each other with one DMA
+
+It takes a third less of the time of the vertices, with eight attributes and a
+small shader.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_pipeline.c | 69 +++++++++++++++++++---
+ 1 file changed, 60 insertions(+), 9 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 06202c0..952bbc2 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -1089,9 +1089,58 @@ static void pvr_fragment_state_init(struct pvr_graphics_pipeline *gfx_pipeline)
+    fragment_state->stage_state.pds_temps_count = ~0;
+ }
+ 
++static int pvr_vertex_dma_cmp(const void *a, const void *b)
++{
++   const struct pvr_pds_vertex_dma *const dma_a = a;
++   const struct pvr_pds_vertex_dma *const dma_b = b;
++
++   if (dma_a->binding_index != dma_b->binding_index)
++      return dma_a->binding_index < dma_b->binding_index ? -1 : 1;
++
++   if (dma_a->offset != dma_b->offset)
++      return dma_a->offset < dma_b->offset ? -1 : 1;
++
++   return (int)dma_a->destination - (int)dma_b->destination;
++}
++
++/* Attributes that follow each other in the buffer and in the registers only
++ * need one DMA.
++ */
++static void
++pvr_vertex_dma_group(struct pvr_pds_vertex_dma *const dma_descriptions,
++                     uint32_t *const dma_count)
++{
++   uint32_t count = 0;
++
++   if (*dma_count < 2)
++      return;
++
++   qsort(dma_descriptions,
++         *dma_count,
++         sizeof(*dma_descriptions),
++         pvr_vertex_dma_cmp);
++
++   for (uint32_t i = 1; i < *dma_count; i++) {
++      struct pvr_pds_vertex_dma *const last = &dma_descriptions[count];
++      const struct pvr_pds_vertex_dma *const dma = &dma_descriptions[i];
++
++      if (dma->binding_index == last->binding_index &&
++          dma->offset == last->offset + PVR_DW_TO_BYTES(last->size_in_dwords) &&
++          dma->destination == last->destination + last->size_in_dwords) {
++         last->size_in_dwords += dma->size_in_dwords;
++         continue;
++      }
++
++      dma_descriptions[++count] = *dma;
++   }
++
++   *dma_count = count + 1;
++}
++
+ static void pvr_graphics_pipeline_setup_vertex_dma(
+    struct pvr_graphics_pipeline *gfx_pipeline,
+    const struct vk_vertex_input_state *vi,
++   const bool robust,
+    struct pvr_pds_vertex_dma *const dma_descriptions,
+    uint32_t *const dma_count)
+ {
+@@ -1138,13 +1187,6 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+        * section.
+        */
+ 
+-      /* TODO: Right now we're setting up a DMA per attribute. In a case where
+-       * there are multiple attributes packed into a single binding with
+-       * adjacent locations we'd still be DMAing them separately. This is not
+-       * great so the DMA setup should be smarter and could do with some
+-       * optimization.
+-       */
+-
+       *dma_desc = (struct pvr_pds_vertex_dma){ 0 };
+ 
+       /* In relation to the Vulkan spec. 22.4. Vertex Input Address Calculation
+@@ -1194,6 +1236,12 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+ 
+       ++*dma_count;
+    }
++
++   /* With robust buffer access each attribute has its own limit: the last vertex
++    * of the buffer can have only some of them.
++    */
++   if (!robust)
++      pvr_vertex_dma_group(dma_descriptions, dma_count);
+ }
+ 
+ static void pvr_graphics_pipeline_setup_fragment_coeff_program(
+@@ -3627,8 +3675,12 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+    if (result != VK_SUCCESS)
+       goto err_finish_shader_data;
+ 
++   const bool robust_vertex_fetch = pvr_is_robust_buffer_behavior(
++      gfx_info->robustness[MESA_SHADER_VERTEX].vertex_inputs);
++
+    pvr_graphics_pipeline_setup_vertex_dma(gfx_pipeline,
+                                           state->vi,
++                                          robust_vertex_fetch,
+                                           vtx_dma_descriptions,
+                                           &vtx_dma_count);
+ 
+@@ -3686,8 +3738,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       &gfx_pipeline->vs_data,
+       vtx_dma_descriptions,
+       vtx_dma_count,
+-      pvr_is_robust_buffer_behavior(
+-         gfx_info->robustness[MESA_SHADER_VERTEX].vertex_inputs),
++      robust_vertex_fetch,
+       &vertex_state->pds_attrib_programs);
+    if (result != VK_SUCCESS)
+       goto err_free_fragment_bo;
+-- 
+2.47.3
+

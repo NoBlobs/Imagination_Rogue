@@ -37,8 +37,9 @@ K3 (BXM-4-64): the four tests give the same flags, and the same address as the l
 faults. The fences were not observed.
 
 The tests `hwr-pm`, `deps`, `ctx-faulty` and `hwr-recon` of `testGpuFwLinuxPvr` pass without this
-patch and **fail with it**: they expect a context to accept jobs after it lost one, and now it
-returns `EIO`. Their expectation has to change for UAPI 1.2.
+patch and **failed with it** in this run: they expected a context to accept jobs after it lost
+one, and now it returns `EIO`. They have since been changed to ask the driver and to go on with a
+new context; the changed tests have not run on a board.
 
 An invalid handle returns `EINVAL`. No kernel warnings. `checkpatch.pl --strict` and `make W=1` are
 clean.

@@ -23,8 +23,12 @@
 #include "pm.h"
 #include "bvnc_seq.h"
 
-/** Size of the context table. */
-#define MAX_CTX         64
+/**
+ * Size of the context table: how many contexts can have commands pending at
+ * once. An idle context keeps its entry only until another one needs it, so
+ * the number of live contexts is not limited.
+ */
+#define MAX_CTX         256
 /** Kicks per context whose cleanup control blocks can wait for retirement. */
 #define CLEANUP_Q       8
 /** Commands one context may consume in a single pass. */
@@ -63,6 +67,10 @@ static struct ctx_ent ctxs[MAX_CTX] __attribute__((section(".persist")));
 /** ``ctxs`` holds a table from an earlier boot (E064). */
 #define CTXS_MAGIC      0x43545853u     /* "CTXS" */
 static uint32_t ctxs_magic __attribute__((section(".persist")));
+/** Entries of ``ctxs`` from this one on are free: the walks stop here. */
+static uint32_t ctxs_top;
+/** Kicks dropped because every entry had commands pending (only traced). */
+static uint32_t ctxs_full;
 /** Per data master: the task it runs, if any (see :c:struct:`dm_state`). */
 struct dm_state dms[DM_MAX];
 /** Where the next round-robin pass starts. */
@@ -85,28 +93,62 @@ static inline struct fwcommoncontext *ctx_ptr(const struct ctx_ent *e)
 }
 
 /**
+ * Check whether a table entry can be given to another context.
+ *
+ * It can when the context has nothing to run (its client CCB was empty at the
+ * last pass, or is unusable) and no task of it is on a data master. Nothing is
+ * lost: the entry holds no state of an idle context, and the next kick adds the
+ * context again and goes on from its read offset.
+ *
+ * Args:
+ *     e: The table entry, in use.
+ *
+ * Returns:
+ *     ``true`` when the entry may be reused.
+ */
+static bool ctx_evictable(const struct ctx_ent *e)
+{
+	if (e->pending && !e->dead)
+		return false;
+	for (uint32_t d = 0; d < DM_MAX; d++)
+		if (dms[d].busy && dms[d].ctx == e->addr)
+			return false;
+	return true;
+}
+
+/**
  * Look a context up in the table.
+ *
+ * A new context takes the first free entry or, when there is none, the entry
+ * of an idle context (:c:func:`ctx_evictable`).
  *
  * Args:
  *     addr: Firmware address of the context.
  *     create: Add the context when it is not in the table.
  *
  * Returns:
- *     The entry, or ``NULL`` when it is not known (and not created, or the
- *     table is full).
+ *     The entry, or ``NULL`` when it is not known (and not created, or every
+ *     entry has commands pending).
  */
 static struct ctx_ent *ctx_find(fwaddr_t addr, bool create)
 {
 	struct ctx_ent *free = NULL;
 
 	addr &= FW_VA_MASK;
-	for (uint32_t i = 0; i < MAX_CTX; i++) {
+	for (uint32_t i = 0; i < ctxs_top; i++) {
 		if (ctxs[i].used && ctxs[i].addr == addr)
 			return &ctxs[i];
 		if (!ctxs[i].used && !free)
 			free = &ctxs[i];
 	}
-	if (!create || !free)
+	if (!create)
+		return NULL;
+	if (!free && ctxs_top < MAX_CTX)
+		free = &ctxs[ctxs_top++];
+	for (uint32_t i = 0; !free && i < MAX_CTX; i++)
+		if (ctx_evictable(&ctxs[i]))
+			free = &ctxs[i];
+	if (!free)
 		return NULL;
 	memset(free, 0, sizeof(*free));
 	free->used = true;
@@ -127,6 +169,7 @@ static struct ctx_ent *ctx_find(fwaddr_t addr, bool create)
  */
 static bool any_busy(void)
 {
+	static_assert(MAX_CTX <= 0x100, "the trace has 8 bits for the entry");
 	static uint32_t last_why = ~0u;
 	uint32_t why = 0;
 	fwaddr_t who = 0;
@@ -137,7 +180,7 @@ static bool any_busy(void)
 			who = dms[d].ctx;
 			break;
 		}
-	for (uint32_t i = 0; !why && i < MAX_CTX; i++)
+	for (uint32_t i = 0; !why && i < ctxs_top; i++)
 		if (ctxs[i].used && ctxs[i].pending && !ctxs[i].dead) {
 			why = 0x200u | i;
 			who = ctxs[i].addr;
@@ -211,9 +254,12 @@ void sched_init(void)
 	} else
 #endif
 	{
-		memset(ctxs, 0, sizeof(ctxs));
+		/* ctx_find clears the rest of an entry when it takes it */
+		for (uint32_t i = 0; i < MAX_CTX; i++)
+			ctxs[i].used = false;
 		ctxs_magic = CTXS_MAGIC;
 	}
+	ctxs_top = MAX_CTX;             /* sched_run lowers it */
 	memset(dms, 0, sizeof(dms));
 	rr_next = 0;
 	kick_init();
@@ -481,7 +527,8 @@ static bool ctx_process(struct ctx_ent *e)
 				}
 			}
 			/* per-BVNC admission test (overlap, priority, vetoes; seq.c) */
-			if (!g.forced_idle && bvnc_kick_admit(dm, ctx, id, payload)) {
+			if (!g.forced_idle && !g.hold_kicks &&
+			    bvnc_kick_admit(dm, ctx, id, payload)) {
 				TRACE(SFID_MTS_9, dm, ctx->ccb_fw_addr, type);
 				ctl->dep_offset = roff;
 				if (kick_task(dm, e->addr, ctx, hdr, payload, roff))
@@ -543,8 +590,16 @@ static bool ctx_process(struct ctx_ent *e)
 		case CCB_CMD_PRIORITY:
 			ctx->priority = *(const uint32_t *)payload;
 			break;
+		case CCB_CMD_POST_TIMESTAMP: {
+			/* after the job and its cache flush, before its UPDATE */
+			const struct cmd_post_timestamp *t = payload;
+
+			if (hdr->cmd_size >= sizeof(*t))
+				gpu_write_timestamp(ctx->fw_mem_context_fw_addr, t->addr,
+						    stats_os_ns());
+			break;
+		}
 		case CCB_CMD_PADDING:
-		case CCB_CMD_POST_TIMESTAMP:
 			break;
 		default:
 			TRACE(SFID_MAIN_171, e->addr, ctx->ccbctl_fw_addr, ctx->ccb_fw_addr, roff,
@@ -570,17 +625,24 @@ void sched_run(void)
 	bool progress;
 	uint32_t guard = 0;
 
+	while (ctxs_top && !ctxs[ctxs_top - 1].used)
+		ctxs_top--;
 	do {
 		progress = false;
-		for (uint32_t k = 0; k < MAX_CTX; k++) {
-			struct ctx_ent *e = &ctxs[(rr_next + k) % MAX_CTX];
+		if (rr_next >= ctxs_top)
+			rr_next = 0;
+		for (uint32_t k = 0, i = rr_next; k < ctxs_top; k++) {
+			struct ctx_ent *e = &ctxs[i];
+
+			if (++i >= ctxs_top)
+				i = 0;
 
 			if (!e->used || !e->pending || e->dead || e->freed)
 				continue;
 			if (ctx_process(e))
 				progress = true;
 		}
-		rr_next = (rr_next + 1) % MAX_CTX;
+		rr_next++;
 	} while (progress && ++guard < 8);
 
 	update_pow_state();
@@ -662,8 +724,11 @@ uint32_t sched_kick(const struct kick_data *kick)
 	struct fwcommoncontext *ctx;
 	struct cccb_ctl *ctl;
 
-	if (!e)
+	if (!e) {
+		/* the commands wait for the context's next kick, if there is one */
+		TRACE(SFID_DBG_4, 0xE0440300u, kick->context_fw_addr, ++ctxs_full);
 		return 0;
+	}
 	ctx = ctx_ptr(e);
 	ctl = fwptr(ctx->ccbctl_fw_addr);
 

@@ -1,0 +1,42 @@
+From fd91467db37670be0a0f9d1c65fe033db2a7ee50 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 10:20:44 -0300
+Subject: [PATCH] pvr: enable sparse resources
+
+Buffers and images can be partially resident.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 3203203..4844daf 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -317,15 +317,15 @@ static void pvr_physical_device_get_supported_features(
+       .shaderInt16 = false,
+       .shaderResourceResidency = false,
+       .shaderResourceMinLod = true,
+-      .sparseBinding = false,
+-      .sparseResidencyBuffer = false,
+-      .sparseResidencyImage2D = false,
+-      .sparseResidencyImage3D = false,
+-      .sparseResidency2Samples = false,
+-      .sparseResidency4Samples = false,
++      .sparseBinding = true,
++      .sparseResidencyBuffer = true,
++      .sparseResidencyImage2D = true,
++      .sparseResidencyImage3D = true,
++      .sparseResidency2Samples = true,
++      .sparseResidency4Samples = true,
+       .sparseResidency8Samples = false,
+       .sparseResidency16Samples = false,
+-      .sparseResidencyAliased = false,
++      .sparseResidencyAliased = true,
+       .variableMultisampleRate = true,
+       .inheritedQueries = true,
+ 
+-- 
+2.47.3
+

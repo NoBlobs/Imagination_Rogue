@@ -1,0 +1,19 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_EXT_shader_subgroup_extended_types_float16 : require
+layout(local_size_x=32) in;
+layout(std430,set=0,binding=0) buffer O { uint o[]; }; layout(std430,set=0,binding=1) buffer I { f16vec2 i[]; }; layout(std430,set=0,binding=3) buffer H { float16_t h[]; };
+layout(std140,set=0,binding=2) uniform U { f16vec4 uf[8]; u16vec3 us; uint8_t ub; i8vec4 ui; };
+layout(push_constant) uniform PC { float16_t pf; uint16_t ps; uint8_t pb[4]; f16vec2 pv; };
+shared f16vec2 sh[32];
+void main(){ uint k=gl_GlobalInvocationID.x, w=k*16; float16_t a=i[k].x, b=i[k].y;
+h[k*8+0]=a+b; h[k*8+1]=a*b; h[k*8+2]=a/b; h[k*8+3]=sqrt(abs(a)); h[k*8+4]=fma(a,b,a); h[k*8+5]=min(a,b)-max(a,b); h[k*8+6]=floor(a)+fract(b); h[k*8+7]=mix(a,b,a<b);
+o[w+0]=floatBitsToUint(float(uf[k&7].z)+float(pf)); o[w+1]=uint(us[k%3])+uint(ub)*65536; o[w+2]=uint(int(ui[k&3])); o[w+3]=uint(ps)+uint(pb[k&3])*65536; o[w+4]=floatBitsToUint(float(pv.x)*2+float(pv.y));
+o[w+5]=packFloat2x16(f16vec2(b,a)); o[w+6]=uint(int(a)); o[w+7]=(a<b?1:0)|(a==b?2:0)|(isnan(a)?4:0); o[w+8]=packFloat2x16(f16vec2(float16_t(int(k)*77),float16_t(float(k)*0.1)));
+sh[k&31]=i[k]; barrier(); o[w+9]=packFloat2x16(sh[(k+9)&31]); float16_t s=float16_t(0); for(uint j=0;j<=k%5;j++) s+=float16_t(j)*float16_t(0.5); o[w+10]=floatBitsToUint(float(s)); o[w+11]=floatBitsToUint(float(subgroupMax(a)));
+f16mat2 m=f16mat2(a,b,b,a); f16vec2 v=m*f16vec2(1,2); o[w+12]=packFloat2x16(v); o[w+13]=uint(float16BitsToUint16(-a)); o[w+14]=packFloat2x16(uf[(k*3)&7].xy); int e; float16_t fr=frexp(a,e); o[w+15]=packFloat2x16(f16vec2(ldexp(fr,e),fr)); }

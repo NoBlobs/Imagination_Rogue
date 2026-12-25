@@ -1,0 +1,5 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+layout(local_size_x=8,local_size_y=8) in; layout(set=0,binding=0) uniform sampler2DArray t; layout(std430,set=0,binding=1) buffer O { uint o[]; }; layout(push_constant) uniform PC { ivec4 a; ivec4 b; };
+void main(){ ivec2 p=ivec2(gl_GlobalInvocationID.xy); if(p.x>=a.x||p.y>=a.y) return; vec4 c=texelFetch(t,ivec3(p,a.w),a.z); o[b.x+p.y*a.x+p.x]=packUnorm4x8(c); }

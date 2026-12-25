@@ -9,12 +9,12 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-23: Q47 (state to keep over a power-off), Q46 (values missing for the
+**State on 2026-12-25: Q52 (sample positions), Q51 (reuse of a page catalogue slot), Q50 (framebuffer compression), Q49 (floats of 16 bits), Q48 (`MMUCACHE` during a job), Q47 (state to keep over a power-off), Q46 (values missing for the
 BXM-4-64), Q45 (hang detection on the
 BXE-2-32) and Q44 (HCS details and context-switch
 profiles) are open. Q40–Q42
 (`05cfa90`) are implemented in E056 and tested in E057; Q43 (`769e2ba`) in E058.**
-- Every question below has been answered in `docsClean` or resolved by an experiment; each
+- Every other question has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
@@ -31,6 +31,122 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 
+#### Q52 — Sample positions (`0x0FA0` and `0x0FA8`): which jobs write them, and with what? (open, 2026-12-25)
+
+A copy that runs after a multisampled render, of any context, read the neighbouring texels, because `0x0FA0` still had the positions
+of that render ([E006](logRefs/36.56.104.183/E006-transfers-beside-other-clients.md)). Our renders write
+`hwrtdata_common.multi_sample_ctl` to `0x0FA0` and `flipped_multi_sample_ctl` to `0x0FA8`. The specifications say something else:
+
+- `docsClean/BXM-4-64/kick-compute-and-3d.md`, step 7 of the render: only `BCAST[0x0FA8]`, with the normal or the flipped value "per flag";
+- `docsClean/BXE-2-32/kick-compute-and-3d.md`: the 3D kick does not modify `0x0FA0` (answer to Q34), and `0x0FA8` gets the "ZS pair
+  (from the render target state)";
+- both write `0x0FA0 = 0x88` when the units are initialised, and neither lists it for `TQ_3D`.
+
+1. **Render:** is `0x0FA0` written by any render, or does it keep `0x88`? Which flag chooses the value of `0x0FA8`?
+2. **Transfer:** with one sample, is `0x0FA0` or `0x0FA8` written? The table of the BXE-2-32 writes `0x0FA8` only with several.
+3. **Both GPUs:** is the answer the same?
+
+**Assumption until answered:** a render writes both, and a transfer with one sample writes `0x0FA0 = 0x88`. No test fails because of this
+on the BXM-4-64; on the BXE-2-32 the write of the transfer was only compiled.
+
+#### Q51 — Reuse of a page catalogue slot on the BXM-4-64: what is missing? (open, 2026-12-24)
+
+`docsClean/BXM-4-64/data-masters.md` section 3 gives the slow path of the activation: a barrier, `BCAST[0x12A0] = 0x1C`, a
+poll until it reads 0, then the new base in `0x1208 + 8 * idx`.
+
+Observed with our firmware ([E006](logRefs/36.56.104.183/E006-transfers-beside-other-clients.md)): with more contexts than slots, a
+transfer sometimes hangs, for the 30 s of its deadline, and the GPU is reset. In the one trace, the processes that failed are the
+ones that got a slot that the job right before had used. With 2 slots instead of 7 it happens much more often. It happens with the sequence above, and also with the
+invalidation (`0xF`) after the new base.
+
+1. **Other caches:** is something else flushed or invalidated when a slot changes owner (SLC, USC, PDS, TPU, MCU)? In which
+   order?
+2. **Bit 4 of `0x1C`:** the public definitions of `BIF_CTRL_INVAL` end at bit 3. What does it do?
+3. **Jobs that run:** may a slot change while other data masters run? If not, what does the firmware wait for?
+4. **`0x1240`:** may a data master that is idle still select the slot while its base changes? Does it keep translations or the
+   base until the index changes?
+
+**Assumption until answered:** a slot that a data master still selects is not reused. The SLC is flushed, the new base is written,
+then `0x12A0 = 0xF` is polled until it reads 0.
+
+#### Q50 — Framebuffer compression: how is a compressed surface laid out in memory? (open, 2026-12-24)
+
+Both GPUs have the block that compresses what the PBE writes and decompresses what the TPU reads (`FBCDC_ALGORITHM` 50,
+`FBCDC_ARCHITECTURE` 7; the BXM-4-64 also has `TFBC` version 10). It isn't used: Mesa writes every surface uncompressed and
+has no code for the rest. Its use would save memory bandwidth, which is what limits most of the frames of these GPUs, and
+allow `VK_EXT_image_compression_control`.
+
+Known, from the public definitions of Mesa (`csbgen/rogue/pbestate.xml`, `texstate.xml`, `cr.xml`): the bits that turn it on in the state words
+of the PBE and of the texture, the block sizes (8x8, 16x4, 32x2), direct and indirect addressing, and the fields of
+`CR_FB_CDC_ZLS` for depth. Not known:
+
+- Where are the headers of the blocks: before the pixels, after them, or somewhere else? How many bytes per block, and with
+  which alignment? To which of the two does the address in the state words point?
+- What does the size of a surface become, in tiles of the compressor and in bytes, for each block size?
+- Which formats, sample counts and memory layouts (linear, twiddled, mip levels, layers) can be compressed? Which block size goes
+  with which layout?
+- What has to be in the headers before the first use, and what do they hold after a fast clear?
+- What does the firmware do for it? `fbcdc_state_table_base`, `fbcdc_large_state_table_base` and `tfbc_compression_control` are
+  in its structures, the soft reset has bits for FBC and FBDC, and there are caches that may need an invalidation between the write
+  and the read. Is something else needed when the surface is read by the CPU, by the display or by another context?
+- On the BXM-4-64: `TFBC` or the older format, and who chooses?
+
+**Assumption until then:** no surface is compressed, and `VK_EXT_image_compression_control` isn't advertised.
+
+**What our own experiments can answer**, with nothing of the manufacturer, in this order. Each one runs with a buffer
+that has an unmapped area before and after it, and four times the size of the uncompressed surface, filled with a pattern:
+
+1. A clear to one colour of a 64x64 `R8G8B8A8_UNORM` surface with the compression bit of the PBE set, 8x8, direct. The bytes that are
+   not the pattern any more show where the headers and the pixels go. Repeat with 16x4, and with 128x64 and 64x128.
+2. The same with noise, which can't be compressed: the size of a block that failed to compress, and its header.
+3. A texture that reads the surface back, with the matching mode in the texture state, compared with the uncompressed render.
+4. Then formats, 2 and 4 samples, mip levels and layers, one at a time.
+5. Only when 1 to 4 are exact on both boards: the size of the images, a barrier that decompresses, and the time of the benchmarks.
+
+#### Q49 — The instructions for floats of 16 bits (`F16SOP`): how are they encoded? (open, 2026-12-24)
+
+Both GPUs have an ALU operation that works on halves of registers (`USC_F16SOP_U8` in the device information of Mesa). The compiler
+of Mesa knows that it exists (`sngl_op` = `f16sop`, 0b0100, in `src/imagination/pco/pco_isa.py`), but the description of the instruction is only
+a `TODO`. So `shaderFloat16` is advertised, and is correct, but each operation is made with 32 bits and rounded to 16 with
+a second instruction. On the BXM-4-64 the same loop takes 199.8 ms with 16 bits and 200.2 ms with 32 (`perf-test half`).
+
+Known, from the same file: iteration of varyings (`DITR*`), texture samples (`SMP*`) and `PCK` (`f16f16`) can already write
+two halves to one register. Not known:
+
+- The fields of the instruction after `sngl_op`: the operations (is it a sum of products, `a*b + c*d`? with which other forms?), how many results it
+  gives at once, and which bits choose the operations.
+- How a source chooses the low or the high half of a register, and its negation and absolute value.
+- Which half is written, and whether the other one is kept.
+- The rounding, the denormals, and what it does with infinities and NaN.
+- In which phase of an instruction group it can be, with what else beside it, and its latency.
+- What the `U8` in the name of the feature adds.
+
+**Assumption until then:** none: no encoding was guessed, and nothing in the compiler changed.
+
+**If there is no answer:** the bits could be found by trying them on a board, one instruction group at a time, with known
+inputs and with the results compared with 32 bits. An encoding that the hardware doesn't accept may hang the GPU, so it has to be done with
+the hang detection on, on a board that can be restarted, and not on the machine that someone works on. The compiler then needs registers of 16 bits
+(`pco_ref` has only 32), a pass that pairs operations, and `perf-test half` to show that it is worth it.
+
+#### Q48 — `MMUCACHE` while a job runs on the BXM-4-64: what has to be done first? (open, 2026-12-24)
+
+`docsClean/BXM-4-64/kernel-ccb.md` gives the order of the invalidations of `KCCB_CMD_MMUCACHE`: `BCAST[0x3818] = 0x10`,
+`BCAST[0x12A0] = flags & 0xF`, then `0x1348`. It does not say anything about the data masters that are running, and the
+mainline host sends the command at any time, when it changes its page tables.
+
+Observed with our firmware ([E004](logRefs/36.56.104.183/E004-mmucache-during-a-job.md)): the command arrives while DM 3 runs a
+transfer, all of the polls succeed, and a page fault at address 0 follows at once (`MMU Status 0x1041`,
+`Req Status 0x0013260000000000`). It happens in about one of ten runs of a test, and never on the BXE-2-32.
+
+- Does the firmware wait for the running jobs, or pause them or their memory requests, before it writes `0x12A0`? With which
+  registers, and with which limit of time?
+- Does it depend on the flags? For example, is the invalidation of the page catalogue (bit 2) held back while a data master
+  uses that catalogue?
+- Is there another step between `0x3818` and `0x12A0`, or after them, on this GPU?
+
+**Assumption until then:** the running jobs finish first: the firmware waits for them for at most 100 ms and starts no new one
+meanwhile. This is a workaround, not yet confirmed on the board.
+
 #### Q47 — Power-off between a geometry and its fragment: which state must be kept? (open, 2026-12-23)
 
 The host may power the GPU off after a geometry finished and before the fragment of the same
@@ -44,7 +160,8 @@ both GPUs, with a page fault at address 0 or a hang
 2. **After the warm boot:** what must be restored, and when: at boot or at the next kick?
 3. **Both GPUs:** is the answer the same for the BXE-2-32 and the BXM-4-64?
 
-**Assumption until answered:** the SLC is flushed and nothing else is kept.
+**Assumption until answered:** the SLC is flushed and nothing else is kept. A kernel patch
+(`patchs-bug-fix/06-power-between-geometry-and-fragment`) keeps the GPU on between the two jobs.
 
 #### Q46 — Values missing in the BXM-4-64 specification (open, 2026-12-23)
 

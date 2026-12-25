@@ -1,0 +1,39 @@
+From 2503eb289d1f941f709713f199602829bd3889dd Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 01:36:24 -0300
+Subject: [PATCH] pvr: support 8 color attachments
+
+The driver already handles 8 color attachments: what doesn't fit in the
+output registers goes to tile buffers. Report the real limit, which is also
+the one that Vulkan 1.4 requires.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 54e407fb0dc..effac441036 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -753,7 +753,7 @@ static bool pvr_physical_device_get_properties(
+ 
+       /* Fragment Shader Limits */
+       .maxFragmentInputComponents = 64U,
+-      .maxFragmentOutputAttachments = 4U,
++      .maxFragmentOutputAttachments = PVR_MAX_COLOR_ATTACHMENTS,
+       .maxFragmentDualSrcAttachments = 0U, /* Requires dualSrcBlend */
+       .maxFragmentCombinedOutputResources = 16U,
+ 
+@@ -814,7 +814,7 @@ static bool pvr_physical_device_get_properties(
+       .framebufferDepthSampleCounts = max_sample_bits,
+       .framebufferStencilSampleCounts = max_sample_bits,
+       .framebufferNoAttachmentsSampleCounts = max_sample_bits,
+-      .maxColorAttachments = 4U,
++      .maxColorAttachments = PVR_MAX_COLOR_ATTACHMENTS,
+       .sampledImageColorSampleCounts = max_sample_bits,
+       .sampledImageIntegerSampleCounts = max_sample_bits,
+       .sampledImageDepthSampleCounts = max_sample_bits,
+-- 
+2.47.3
+

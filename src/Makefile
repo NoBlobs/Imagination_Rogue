@@ -3,7 +3,7 @@
 #
 # Build the firmware for one GPU core: microMIPS32r2, o32, soft-float.
 # GNU toolchain: GCC and binutils for mipsel-elf.
-#   make            -> ../build/free_rogue_36.29.52.182_v1.1.fw (BXE-2-32, FWIF 1.1, the defaults)
+#   make            -> ../build/free_rogue_36.29.52.182_v1.2.fw (BXE-2-32, FWIF 1.2, the defaults)
 #                      install it as powervr/rogue_<bvnc>_v<FWIF major>.fw, the name the driver loads
 #   make BVNC=<b.v.n.c>               (another GPU: needs bvnc/<b.v.n.c>/ with bvnc.h, boot.S, vectors.S)
 #   make EXP="-DNAME=value"           (extra defines for experiments; rebuild with -B)
@@ -17,7 +17,7 @@ GCC     ?= $(CROSS)gcc-16.2.0
 STD     ?= gnu23
 BVNC    ?= 36.29.52.182
 # FWIF ABI version (major.minor) the firmware implements; written in the .fw header
-FWIF    ?= 1.1
+FWIF    ?= 1.2
 BVNC_DIR := bvnc/$(BVNC)
 # objects and ELF of one GPU: a shared directory would link objects built for another GPU
 OUT     := $(BUILD)/$(BVNC)

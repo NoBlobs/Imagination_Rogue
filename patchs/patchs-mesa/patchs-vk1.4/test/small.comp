@@ -1,0 +1,36 @@
+#version 450
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Thalles Campagnani
+#extension GL_EXT_shader_8bit_storage : enable
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+#extension GL_KHR_shader_subgroup_vote : enable
+#extension GL_EXT_shader_subgroup_extended_types_int8 : enable
+#extension GL_EXT_shader_subgroup_extended_types_int16 : enable
+layout(local_size_x=32) in;
+layout(std430,binding=0) buffer O { int o[]; };
+layout(std430,binding=1) buffer D { int8_t a8[1024]; int16_t a16[1024]; uint8_t w8[1024]; uint16_t w16[1024]; u8vec3 v3[256]; };
+layout(std430,binding=2) buffer F { uint32_t f[]; };
+struct T { int8_t a; i16vec3 b; uint8_t c; };
+shared uint8_t s8[32]; shared T st[32]; shared u8vec4 sv[8];
+void main(){
+ uint i=gl_GlobalInvocationID.x, l=gl_LocalInvocationIndex; uint k=i*48;
+ int8_t x=a8[i], y=a8[i+256]; int16_t p=a16[i], q=a16[i+256]; uint8_t ux=uint8_t(x), uy=uint8_t(y); uint16_t up=uint16_t(p), uq=uint16_t(q);
+ o[k+0]=int(x+y); o[k+1]=int(int8_t(x*y)); o[k+2]=int(int8_t(x-y)); o[k+3]=int(ux+uy); o[k+4]=int(uint8_t(ux+uy)); o[k+5]=int(p); o[k+6]=int(int16_t(p*q)); o[k+7]=int(uint16_t(up-uq));
+ o[k+8]=int(x<y)|int(ux<uy)<<1|int(p<q)<<2|int(up<uq)<<3|int(x==y)<<4; o[k+9]=int(min(x,y)); o[k+10]=int(max(ux,uy)); o[k+11]=int(y!=int8_t(0)?int8_t(x/y):int8_t(1)); o[k+12]=int(uq!=uint16_t(0)?uint16_t(up%uq):uint16_t(1));
+ o[k+13]=int(int8_t(x<<int8_t(l&7u))); o[k+14]=int(int8_t(x>>int8_t(l&7u))); o[k+15]=int(uint8_t(ux>>uint8_t(l&7u))); o[k+16]=int(int16_t(p>>int16_t(l&15u))); o[k+17]=int(int8_t(~x))^int(uint16_t(up&uq)); o[k+18]=int(float(x)*2.0)+int(float(uq)); o[k+19]=int(int8_t(float(int(l)-16)*3.7)); o[k+20]=int(uint16_t(float(i)*100.5)); o[k+21]=int(int16_t(x))+int(uint16_t(ux)); o[k+22]=int(abs(p)); o[k+23]=int(sign(x))-int(-y);
+ uint32_t pk=pack32(u16vec2(up,uq)); u8vec4 un=unpack8(pk); o[k+24]=int(pk); o[k+25]=int(un.x)+int(un.y)*3+int(un.z)*5+int(un.w)*7; o[k+26]=int(pack32(un.wzyx)); u16vec2 h=unpack16(f[i]); o[k+27]=int(h.x)-int(h.y);
+ int8_t acc=x; for(uint j=0;j<(l&7u)+2u;j++) { if((acc&int8_t(1))==int8_t(0)) acc=int8_t(acc*int8_t(3)); else acc=int8_t(acc+y); } o[k+28]=int(acc);
+ int16_t arr[24]; for(uint j=0;j<24u;j++) arr[j]=int16_t(p+int16_t(j*j)); arr[(l*7u)%24u]=q; int t=0; for(uint j=0;j<24u;j+=3u) t+=int(arr[(j+l)%24u]); o[k+29]=t;
+ s8[l]=uint8_t(ux+uint8_t(l)); st[l].a=x; st[l].b=i16vec3(p,q,p^q); st[l].c=uy; sv[l/4][l%4]=uint8_t(uy^uint8_t(l)); barrier();
+ uint n=(l+5u)%32u; o[k+30]=int(s8[n]); o[k+31]=int(st[n].a)+int(st[n].b.y)*2+int(st[n].b[n%3u])+int(st[n].c)*5; o[k+32]=int(sv[n/4][n%4]);
+ o[k+33]=int(subgroupAdd(p)); o[k+34]=int(subgroupMin(ux)); o[k+35]=int(subgroupMax(x)); o[k+36]=int(subgroupBroadcastFirst(y)); o[k+37]=int(subgroupShuffle(uq,(l*3u)%32u)); o[k+38]=int(subgroupExclusiveAdd(uint8_t(l+1))); o[k+39]=int(subgroupAllEqual(uint8_t(i/32)))|int(subgroupAllEqual(ux))<<1; o[k+40]=int(subgroupMul(int8_t(x|int8_t(1))));
+ w8[i]=uint8_t(i*7u+3u); w16[i]=uint16_t(i*777u+5u); w8[512+i]=ux; v3[i].y=uint8_t(i+1u); if((i&1u)==0u) v3[i].xz=u8vec2(ux,uy);
+ u8vec4 lv=u8vec4(a8[i],a8[i+1],a8[i+2],a8[i+3]); o[k+41]=int(lv[l&3u]); o[k+42]=int(lv.x+lv.w);
+}

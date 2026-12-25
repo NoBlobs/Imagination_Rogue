@@ -1,0 +1,1311 @@
+From d666298ad8ee22c70eed1f1dbbdb85bc97537bf4 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:23:43 -0300
+Subject: [PATCH] pvr, pco: implement multiple viewports and layers
+
+The vertex shader can already select the layer of the render target, but
+these GPUs always read the state of a single viewport.
+
+Give the hardware a viewport that contains all the others, transform the
+position to it in the vertex shader, and do the scissor test of each
+viewport in the fragment shader. It also discards what is outside of the
+depth range of the viewport, because the hardware clips to the one that
+contains all of them.
+
+Also update the range that the depth is clamped to when the viewport is
+dynamic.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_intrinsics.py           |   7 +-
+ src/imagination/common/pvr_limits.h          |   2 +-
+ src/imagination/pco/pco.h                    |   4 +
+ src/imagination/pco/pco_data.h               |  18 +
+ src/imagination/pco/pco_internal.h           |   1 +
+ src/imagination/pco/pco_nir.c                |   3 +
+ src/imagination/pco/pco_nir_pvfio.c          | 348 ++++++++++++-
+ src/imagination/pco/pco_trans_nir.c          |  30 +-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 486 +++++++++++++------
+ src/imagination/vulkan/pvr_arch_pipeline.c   |  33 +-
+ src/imagination/vulkan/pvr_cmd_buffer.h      |   2 +-
+ 11 files changed, 764 insertions(+), 170 deletions(-)
+
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index fb83450eba0..c31421ec859 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3417,7 +3417,12 @@ system_value("front_face_op_pco", 1, bit_sizes=[32])
+ 
+ system_value("fs_meta_pco", 1, bit_sizes=[32])
+ 
+-system_value("depth_clamp_range_pco", 2, bit_sizes=[32])
++# load_viewport_pco(offset)
++# Loads from the table with the state of each viewport.
++intrinsic("load_viewport_pco", src_comp=[1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
++
++# load_depth_clamp_range_pco(offset)
++intrinsic("load_depth_clamp_range_pco", src_comp=[1], dest_comp=2, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+ 
+ intrinsic("flush_tile_buffer_pco", src_comp=[1, 1], indices=[BASE, RANGE])
+ 
+diff --git a/src/imagination/common/pvr_limits.h b/src/imagination/common/pvr_limits.h
+index ee089e9a15b..72a8edaf5ce 100644
+--- a/src/imagination/common/pvr_limits.h
++++ b/src/imagination/common/pvr_limits.h
+@@ -35,7 +35,7 @@
+ #define PVR_MAX_COLOR_ATTACHMENTS PVR_NUM_PBE_EMIT_REGS
+ #define PVR_MAX_QUEUES 2U
+ #define PVR_MAX_TRANSFER_QUEUES 1U
+-#define PVR_MAX_VIEWPORTS 1U
++#define PVR_MAX_VIEWPORTS 16U
+ #define PVR_MAX_NEG_OFFSCREEN_OFFSET 4096U
+ #define PVR_MAX_MULTIVIEW 6U
+ 
+diff --git a/src/imagination/pco/pco.h b/src/imagination/pco/pco.h
+index 0be960a0fad..3432b368c45 100644
+--- a/src/imagination/pco/pco.h
++++ b/src/imagination/pco/pco.h
+@@ -42,6 +42,10 @@ void pco_link_nir(pco_ctx *ctx,
+                   nir_shader *consumer,
+                   pco_data *producer_data,
+                   pco_data *consumer_data);
++bool pco_nir_link_viewport_index(nir_shader *producer,
++                                 nir_shader *consumer,
++                                 pco_data *consumer_data);
++
+ void pco_rev_link_nir(pco_ctx *ctx,
+                       nir_shader *producer,
+                       nir_shader *consumer,
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 6e0ebca4383..654d31fd077 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -38,6 +38,14 @@ typedef struct _pco_range {
+    };
+ } pco_range;
+ 
++/**
++ * Number of dwords in the table for each viewport. In vertex shaders, the scale
++ * and offset of x, y and z that go from this viewport to the one in the
++ * hardware. In fragment shaders, the minimum x and y, the maximum x and y, and
++ * the minimum and maximum z that aren't clipped.
++ */
++#define PCO_VIEWPORT_DWORDS 6
++
+ /** PCO vertex shader-specific data. */
+ typedef struct _pco_vs_data {
+    /** Attributes/input mappings. */
+@@ -62,6 +70,9 @@ typedef struct _pco_vs_data {
+    unsigned f16_npc; /** Number of F16 NPC varyings. */
+ 
+    unsigned vtxouts; /** How many vertex outputs are written to. */
++
++   /** Table with the state of each viewport, if the shader selects one. */
++   pco_range viewports;
+ } pco_vs_data;
+ 
+ enum pco_front_face_op {
+@@ -119,6 +130,12 @@ typedef struct _pco_fs_data {
+ 
+    gl_varying_slot view_index_slot;
+ 
++   /** Varying with the viewport index, if the previous stage writes it. */
++   gl_varying_slot viewport_index_slot;
++
++   /** Table with the state of each viewport, if there is an index. */
++   pco_range viewports;
++
+    pco_range depth_clamp;
+ 
+    struct {
+@@ -270,6 +287,7 @@ typedef struct _pco_common_data {
+       bool empty; /** Whether the shader is empty. */
+       bool point_sampler; /** Whether the shader uses a point sampler. */
+       bool ia_sampler; /** Does the shader use an input attachment sampler? */
++      bool viewports; /** Does the shader use the viewport table? */
+       bool smp_state; /** Does the shader set the state of its samplers? */
+       bool usclib; /** Does the shader use usclib functions? */
+       bool preamble; /** Does the shader have a preamble shader? */
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index f09fab90f86..5d18ced541f 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1817,6 +1817,7 @@ bool pco_nir_link_clip_cull_vars(nir_shader *producer, nir_shader *consumer);
+ bool pco_nir_link_multiview(nir_shader *producer,
+                             nir_shader *consumer,
+                             pco_data *consumer_data);
++bool pco_nir_lower_viewport_index(nir_shader *shader, pco_data *data);
+ bool pco_nir_lower_algebraic(nir_shader *shader);
+ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index f95e6d8bb6e..1d4e0feed67 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -803,6 +803,7 @@ void pco_link_nir(pco_ctx *ctx,
+    const int64_t start_time = os_time_get();
+ 
+    pco_nir_link_multiview(producer, consumer, consumer_data);
++   pco_nir_link_viewport_index(producer, consumer, consumer_data);
+    pco_nir_link_clip_cull_vars(producer, consumer);
+ 
+    nir_lower_io_array_vars_to_elements(producer, consumer);
+@@ -1145,6 +1146,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    NIR_PASS(_, nir, nir_opt_dce);
+    NIR_PASS(_, nir, nir_opt_constant_folding);
+ 
++   NIR_PASS(_, nir, pco_nir_lower_viewport_index, data);
++
+    if (nir->info.stage == MESA_SHADER_FRAGMENT && !internal)
+       NIR_PASS(_, nir, nir_lower_helper_writes, true);
+ 
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index 51cfdfd761c..020c418dd09 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -516,6 +516,71 @@ bool pco_nir_lower_sample_mask_out(nir_shader *shader)
+    return true;
+ }
+ 
++static nir_def *load_npc_input(nir_builder *b,
++                               gl_varying_slot location,
++                               unsigned component,
++                               const struct glsl_type *type)
++{
++   nir_variable *var = nir_get_variable_with_location(b->shader,
++                                                      nir_var_shader_in,
++                                                      location,
++                                                      type);
++   var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
++
++   nir_def *bary =
++      nir_load_barycentric_pixel(b,
++                                 32,
++                                 .interp_mode = INTERP_MODE_NOPERSPECTIVE);
++
++   return nir_load_interpolated_input(b,
++                                      1,
++                                      32,
++                                      bary,
++                                      nir_imm_int(b, 0),
++                                      .component = component,
++                                      .dest_type = nir_type_float32,
++                                      .io_semantics = (nir_io_semantics){
++                                         .location = location,
++                                         .num_slots = 1,
++                                      });
++}
++
++/* All the vertices of a primitive have the same index, so it is a constant that
++ * can be interpolated.
++ */
++static nir_def *load_viewport_index(nir_builder *b, const pco_fs_data *fs)
++{
++   nir_def *index =
++      load_npc_input(b, fs->viewport_index_slot, 0, glsl_float_type());
++
++   index = nir_f2u32(b, nir_fadd_imm(b, index, 0.5));
++   return nir_umin_imm(b, index, PVR_MAX_VIEWPORTS - 1);
++}
++
++/* Returns whether the fragment is outside of the scissor of its viewport, or of
++ * the depth range that isn't clipped.
++ */
++static nir_def *outside_viewport(nir_builder *b, const pco_fs_data *fs)
++{
++   nir_def *offset =
++      nir_imul_imm(b, load_viewport_index(b, fs), PCO_VIEWPORT_DWORDS);
++   nir_def *rect = nir_load_viewport_pco(b, 4, offset);
++   nir_def *range = nir_load_viewport_pco(b, 2, nir_iadd_imm(b, offset, 4));
++
++   nir_def *x = load_npc_input(b, VARYING_SLOT_POS, 0, glsl_vec4_type());
++   nir_def *y = load_npc_input(b, VARYING_SLOT_POS, 1, glsl_vec4_type());
++   nir_def *z = load_npc_input(b, VARYING_SLOT_POS, 2, glsl_vec4_type());
++
++   nir_def *outside = nir_flt(b, x, nir_channel(b, rect, 0));
++   outside = nir_ior(b, outside, nir_flt(b, y, nir_channel(b, rect, 1)));
++   outside = nir_ior(b, outside, nir_fge(b, x, nir_channel(b, rect, 2)));
++   outside = nir_ior(b, outside, nir_fge(b, y, nir_channel(b, rect, 3)));
++   outside = nir_ior(b, outside, nir_flt(b, z, nir_channel(b, range, 0)));
++   outside = nir_ior(b, outside, nir_flt(b, nir_channel(b, range, 1), z));
++
++   return outside;
++}
++
+ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
+ {
+    nir_shader *shader = b->shader;
+@@ -567,7 +632,11 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
+ 
+    if (state->depth_feedback_src && state->fs->uses.depth_clamp) {
+       /* Clamp depth. */
+-      nir_def *clamp_range = nir_load_depth_clamp_range_pco(b);
++      nir_def *offset = nir_imm_int(b, 0);
++      if (state->fs->viewport_index_slot)
++         offset = nir_imul_imm(b, load_viewport_index(b, state->fs), 2);
++
++      nir_def *clamp_range = nir_load_depth_clamp_range_pco(b, offset);
+       nir_def *clamp_min = nir_channel(b, clamp_range, 0);
+       nir_def *clamp_max = nir_channel(b, clamp_range, 1);
+ 
+@@ -582,6 +651,12 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
+       discard_cond = NULL;
+       if (!state->fs->uses.depth_clamp)
+          state->depth_feedback_src = NULL;
++
++      /* The fragments outside of the viewport don't exist, so these can't
++       * change the depth or stencil buffers.
++       */
++      if (state->fs->viewport_index_slot)
++         discard_cond = outside_viewport(b, state->fs);
+    }
+ 
+    if (discard_cond || state->depth_feedback_src) {
+@@ -1724,3 +1799,274 @@ bool pco_nir_link_multiview(nir_shader *producer,
+ 
+    return true;
+ }
++
++struct viewport_index_state {
++   nir_variable *in_var;
++   nir_variable *out_var;
++   nir_variable *var;
++};
++
++static bool copy_viewport_index_store(struct nir_builder *b,
++                                      nir_intrinsic_instr *intr,
++                                      void *cb_data)
++{
++   const struct viewport_index_state *state = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_store_deref ||
++       nir_intrinsic_get_var(intr, 0) != state->out_var) {
++      return false;
++   }
++
++   b->cursor = nir_after_instr(&intr->instr);
++   nir_store_var(b, state->var, nir_u2f32(b, intr->src[1].ssa), 1);
++   return true;
++}
++
++static bool lower_viewport_index_load(struct nir_builder *b,
++                                      nir_intrinsic_instr *intr,
++                                      void *cb_data)
++{
++   const struct viewport_index_state *state = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_load_deref ||
++       nir_intrinsic_get_var(intr, 0) != state->in_var) {
++      return false;
++   }
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   nir_def *index = nir_imm_int(b, 0);
++   if (state->var) {
++      index = nir_load_var(b, state->var);
++      index = nir_f2u32(b, nir_fadd_imm(b, index, 0.5));
++   }
++
++   nir_def_replace(&intr->def, index);
++   nir_instr_free(&intr->instr);
++   return true;
++}
++
++static nir_variable *create_viewport_index_var(nir_shader *shader,
++                                               nir_variable_mode mode,
++                                               gl_varying_slot slot)
++{
++   nir_variable *var =
++      nir_variable_create(shader, mode, glsl_float_type(), "viewport_index");
++
++   var->data.location = slot;
++   var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
++   var->data.always_active_io = true;
++
++   return var;
++}
++
++/**
++ * \brief Passes the viewport index to the fragment shader.
++ *
++ * \param[in,out] producer NIR producer shader.
++ * \param[in,out] consumer NIR consumer shader.
++ * \param[in,out] consumer_data Consumer shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_link_viewport_index(nir_shader *producer,
++                                 nir_shader *consumer,
++                                 pco_data *consumer_data)
++{
++   if (producer->info.stage != MESA_SHADER_VERTEX ||
++       consumer->info.stage != MESA_SHADER_FRAGMENT) {
++      return false;
++   }
++
++   struct viewport_index_state state = {
++      .in_var = nir_find_variable_with_location(consumer,
++                                                nir_var_shader_in,
++                                                VARYING_SLOT_VIEWPORT),
++      .out_var = nir_find_variable_with_location(producer,
++                                                 nir_var_shader_out,
++                                                 VARYING_SLOT_VIEWPORT),
++   };
++
++   if (!state.in_var && !state.out_var)
++      return false;
++
++   if (state.out_var) {
++      gl_varying_slot slot = VARYING_SLOT_VAR0;
++      nir_foreach_shader_out_variable (var, producer) {
++         unsigned slots = glsl_count_vec4_slots(var->type, false, false);
++         slot = MAX2(slot, var->data.location + slots);
++      }
++      nir_foreach_shader_in_variable (var, consumer) {
++         unsigned slots = glsl_count_vec4_slots(var->type, false, false);
++         slot = MAX2(slot, var->data.location + slots);
++      }
++      assert(slot < VARYING_SLOT_MAX);
++      consumer_data->fs.viewport_index_slot = slot;
++
++      state.var = create_viewport_index_var(producer, nir_var_shader_out, slot);
++      nir_shader_intrinsics_pass(producer,
++                                 copy_viewport_index_store,
++                                 nir_metadata_control_flow,
++                                 &state);
++
++      state.var = create_viewport_index_var(consumer, nir_var_shader_in, slot);
++   }
++
++   if (state.in_var) {
++      nir_shader_intrinsics_pass(consumer,
++                                 lower_viewport_index_load,
++                                 nir_metadata_control_flow,
++                                 &state);
++      nir_remove_dead_derefs(consumer);
++      exec_node_remove(&state.in_var->node);
++   }
++
++   return true;
++}
++
++struct viewport_stores {
++   nir_def *index;
++   nir_def *pos[4];
++};
++
++static bool remove_viewport_stores(struct nir_builder *b,
++                                   nir_intrinsic_instr *intr,
++                                   void *cb_data)
++{
++   struct viewport_stores *stores = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_store_output)
++      return false;
++
++   gl_varying_slot location = nir_intrinsic_io_semantics(intr).location;
++   if (location != VARYING_SLOT_VIEWPORT && location != VARYING_SLOT_POS)
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   if (location == VARYING_SLOT_VIEWPORT) {
++      stores->index = intr->src[0].ssa;
++   } else {
++      u_foreach_bit (c, nir_intrinsic_write_mask(intr)) {
++         stores->pos[c + nir_intrinsic_component(intr)] =
++            nir_channel(b, intr->src[0].ssa, c);
++      }
++   }
++
++   nir_instr_remove(&intr->instr);
++   return true;
++}
++
++static void
++store_position(nir_builder *b, nir_def *pos, gl_varying_slot location)
++{
++   nir_store_output(b,
++                    pos,
++                    nir_imm_int(b, 0),
++                    .base = 0,
++                    .range = 1,
++                    .write_mask = 0xf,
++                    .component = 0,
++                    .src_type = nir_type_float32,
++                    .io_semantics = (nir_io_semantics){
++                       .location = location,
++                       .num_slots = 1,
++                    });
++}
++
++/**
++ * \brief Lowers the selection of the viewport.
++ *
++ * The hardware only has one viewport, which contains all the others. The vertex
++ * shader transforms the position to it, and the fragment shader discards the
++ * fragments that are outside of the scissor or of the depth range.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in,out] data Shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_viewport_index(nir_shader *shader, pco_data *data)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++
++   if (shader->info.stage == MESA_SHADER_FRAGMENT) {
++      if (!data->fs.viewport_index_slot)
++         return false;
++
++      nir_builder b = nir_builder_at(nir_before_block(nir_start_block(impl)));
++
++      nir_demote_if(&b, outside_viewport(&b, &data->fs));
++      shader->info.fs.uses_discard = true;
++      data->common.uses.viewports = true;
++
++      return nir_progress(true, impl, nir_metadata_control_flow);
++   }
++
++   if (shader->info.stage != MESA_SHADER_VERTEX)
++      return false;
++
++   nir_variable *var = nir_find_variable_with_location(shader,
++                                                       nir_var_shader_out,
++                                                       VARYING_SLOT_VIEWPORT);
++   if (!var)
++      return false;
++
++   exec_node_remove(&var->node);
++
++   struct viewport_stores stores = { 0 };
++   nir_shader_intrinsics_pass(shader,
++                              remove_viewport_stores,
++                              nir_metadata_control_flow,
++                              &stores);
++
++   if (!stores.pos[0])
++      return true;
++
++   nir_builder b = nir_builder_at(nir_after_block(nir_impl_last_block(impl)));
++
++   for (unsigned c = 0; c < ARRAY_SIZE(stores.pos); ++c) {
++      if (!stores.pos[c])
++         stores.pos[c] = nir_imm_float(&b, 0.0f);
++   }
++
++   /* The transform feedback gets the position that the shader wrote. */
++   if (xfb_output_info_for_varying(shader, VARYING_SLOT_POS)) {
++      gl_varying_slot slot = VARYING_SLOT_VAR0;
++      nir_foreach_shader_out_variable (out_var, shader) {
++         unsigned slots = glsl_count_vec4_slots(out_var->type, false, false);
++         slot = MAX2(slot, out_var->data.location + slots);
++      }
++      assert(slot < VARYING_SLOT_MAX);
++
++      nir_create_variable_with_location(shader,
++                                        nir_var_shader_out,
++                                        slot,
++                                        glsl_vec4_type());
++      store_position(&b, nir_vec(&b, stores.pos, 4), slot);
++
++      for (unsigned u = 0; u < shader->xfb_info->output_count; ++u) {
++         if (shader->xfb_info->outputs[u].location == VARYING_SLOT_POS)
++            shader->xfb_info->outputs[u].location = slot;
++      }
++   }
++
++   data->common.uses.viewports = true;
++
++   nir_def *index = stores.index ? stores.index : nir_imm_int(&b, 0);
++   index = nir_umin_imm(&b, index, PVR_MAX_VIEWPORTS - 1);
++
++   nir_def *offset = nir_imul_imm(&b, index, PCO_VIEWPORT_DWORDS);
++   nir_def *scale = nir_load_viewport_pco(&b, 3, offset);
++   nir_def *translate =
++      nir_load_viewport_pco(&b, 3, nir_iadd_imm(&b, offset, 3));
++
++   for (unsigned c = 0; c < 3; ++c) {
++      stores.pos[c] =
++         nir_fadd(&b,
++                  nir_fmul(&b, stores.pos[c], nir_channel(&b, scale, c)),
++                  nir_fmul(&b, stores.pos[3], nir_channel(&b, translate, c)));
++   }
++
++   store_position(&b, nir_vec(&b, stores.pos, 4), VARYING_SLOT_POS);
++
++   return nir_progress(true, impl, nir_metadata_control_flow);
++}
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index e89299586c1..d5162625eda 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -2957,21 +2957,29 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+                                     PCO_REG_CLASS_SHARED));
+       break;
+ 
++   case nir_intrinsic_load_viewport_pco:
++      instr = trans_load_common_store(tctx,
++                                      intr,
++                                      dest,
++                                      src[0],
++                                      0,
++                                      false,
++                                      tctx->stage == MESA_SHADER_VERTEX
++                                         ? &tctx->shader->data.vs.viewports
++                                         : &tctx->shader->data.fs.viewports);
++      break;
++
+    case nir_intrinsic_load_depth_clamp_range_pco: {
+       assert(tctx->stage == MESA_SHADER_FRAGMENT);
+       assert(tctx->shader->data.fs.depth_clamp.count > 0);
+ 
+-      unsigned chans = pco_ref_get_chans(dest);
+-      assert(chans == 2);
+-      assert(pco_ref_get_bits(dest) == 32);
+-
+-      pco_ref depth_clamp_range =
+-         pco_ref_hwreg_vec(tctx->shader->data.fs.depth_clamp.start,
+-                           PCO_REG_CLASS_SHARED,
+-                           chans);
+-
+-      instr = pco_mov(&tctx->b, dest, depth_clamp_range, .rpt = chans);
+-
++      instr = trans_load_common_store(tctx,
++                                      intr,
++                                      dest,
++                                      src[0],
++                                      0,
++                                      false,
++                                      &tctx->shader->data.fs.depth_clamp);
+       break;
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 0cca95b937e..0205888779c 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -24,7 +24,9 @@
+ #include "pvr_cmd_buffer.h"
+ 
+ #include <assert.h>
++#include <float.h>
+ #include <limits.h>
++#include <math.h>
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -5959,6 +5961,196 @@ static VkResult pvr_flush_push_descriptors(
+    return VK_SUCCESS;
+ }
+ 
++static void pvr_get_viewport_scissor_overlap(const VkViewport *const viewport,
++                                             const VkRect2D *const scissor,
++                                             VkRect2D *const rect_out)
++{
++   /* TODO: See if we can remove this struct. */
++   struct pvr_rect {
++      int32_t x0, y0;
++      int32_t x1, y1;
++   };
++
++   /* TODO: Worry about overflow? */
++   const struct pvr_rect scissor_rect = {
++      .x0 = scissor->offset.x,
++      .y0 = scissor->offset.y,
++      .x1 = scissor->offset.x + scissor->extent.width,
++      .y1 = scissor->offset.y + scissor->extent.height
++   };
++   struct pvr_rect viewport_rect = { 0 };
++
++   assert(viewport->width >= 0.0f);
++   assert(scissor_rect.x0 >= 0);
++   assert(scissor_rect.y0 >= 0);
++
++   if (scissor->extent.width == 0 || scissor->extent.height == 0) {
++      *rect_out = (VkRect2D){ 0 };
++      return;
++   }
++
++   viewport_rect.x0 = (int32_t)viewport->x;
++   viewport_rect.x1 = (int32_t)viewport->x + (int32_t)viewport->width;
++
++   /* TODO: Is there a mathematical way of doing all this and then clamp at
++    * the end?
++    */
++   /* We flip the y0 and y1 when height is negative. */
++   viewport_rect.y0 = (int32_t)viewport->y + MIN2(0, (int32_t)viewport->height);
++   viewport_rect.y1 = (int32_t)viewport->y + MAX2(0, (int32_t)viewport->height);
++
++   if (scissor_rect.x1 <= viewport_rect.x0 ||
++       scissor_rect.y1 <= viewport_rect.y0 ||
++       scissor_rect.x0 >= viewport_rect.x1 ||
++       scissor_rect.y0 >= viewport_rect.y1) {
++      *rect_out = (VkRect2D){ 0 };
++      return;
++   }
++
++   /* Determine the overlapping rectangle. */
++   viewport_rect.x0 = MAX2(viewport_rect.x0, scissor_rect.x0);
++   viewport_rect.y0 = MAX2(viewport_rect.y0, scissor_rect.y0);
++   viewport_rect.x1 = MIN2(viewport_rect.x1, scissor_rect.x1);
++   viewport_rect.y1 = MIN2(viewport_rect.y1, scissor_rect.y1);
++
++   /* TODO: Is this conversion safe? Is this logic right? */
++   rect_out->offset.x = (uint32_t)viewport_rect.x0;
++   rect_out->offset.y = (uint32_t)viewport_rect.y0;
++   rect_out->extent.height = (uint32_t)(viewport_rect.y1 - viewport_rect.y0);
++   rect_out->extent.width = (uint32_t)(viewport_rect.x1 - viewport_rect.x0);
++}
++
++/* What the hardware does with the normalized device coordinates. */
++struct pvr_viewport_transform {
++   float scale[3];
++   float offset[3];
++};
++
++static struct pvr_viewport_transform
++pvr_get_viewport_transform(const VkViewport *viewport)
++{
++   return (struct pvr_viewport_transform){
++      .scale = {
++         viewport->width * 0.5f,
++         viewport->height * 0.5f,
++         viewport->maxDepth - viewport->minDepth,
++      },
++      .offset = {
++         viewport->x + viewport->width * 0.5f,
++         viewport->y + viewport->height * 0.5f,
++         viewport->minDepth,
++      },
++   };
++}
++
++/* The hardware only has one viewport. When the vertex shader selects one of
++ * many, this is the one that contains all of them.
++ */
++static struct pvr_viewport_transform
++pvr_get_shared_viewport_transform(const struct vk_viewport_state *vp)
++{
++   float min[2] = { FLT_MAX, FLT_MAX };
++   float max[2] = { -FLT_MAX, -FLT_MAX };
++
++   for (uint32_t i = 0; i < vp->viewport_count; i++) {
++      const VkViewport *viewport = &vp->viewports[i];
++
++      min[0] = MIN2(min[0], viewport->x);
++      max[0] = MAX2(max[0], viewport->x + viewport->width);
++      min[1] = MIN3(min[1], viewport->y, viewport->y + viewport->height);
++      max[1] = MAX3(max[1], viewport->y, viewport->y + viewport->height);
++   }
++
++   return (struct pvr_viewport_transform){
++      .scale = {
++         MAX2(1.0f, (max[0] - min[0]) * 0.5f),
++         MAX2(1.0f, (max[1] - min[1]) * 0.5f),
++         1.0f,
++      },
++      .offset = {
++         (min[0] + max[0]) * 0.5f,
++         (min[1] + max[1]) * 0.5f,
++         0.0f,
++      },
++   };
++}
++
++static bool pvr_uses_viewport_table(const struct pvr_cmd_buffer *cmd_buffer)
++{
++   return cmd_buffer->state.gfx_pipeline->vs_data.common.uses.viewports;
++}
++
++static bool
++pvr_depth_clip_enabled(const struct vk_dynamic_graphics_state *dynamic_state)
++{
++   switch (dynamic_state->rs.depth_clip_enable) {
++   case VK_MESA_DEPTH_CLIP_ENABLE_FALSE:
++      return false;
++
++   case VK_MESA_DEPTH_CLIP_ENABLE_TRUE:
++      return true;
++
++   case VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP:
++      return !dynamic_state->rs.depth_clamp_enable;
++
++   default:
++      UNREACHABLE("Unsupported depth clip mode.");
++   }
++}
++
++static VkResult
++pvr_upload_viewport_table(struct pvr_cmd_buffer *const cmd_buffer,
++                          enum pvr_stage_allocation stage,
++                          pvr_dev_addr_t *const addr_out)
++{
++   const struct vk_dynamic_graphics_state *const dynamic_state =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   const struct vk_viewport_state *const vp = &dynamic_state->vp;
++   const struct pvr_viewport_transform shared =
++      pvr_get_shared_viewport_transform(vp);
++   const bool depth_clip = pvr_depth_clip_enabled(dynamic_state);
++   float table[PVR_MAX_VIEWPORTS][PCO_VIEWPORT_DWORDS] = { 0 };
++   struct pvr_suballoc_bo *bo;
++   VkResult result;
++
++   for (uint32_t i = 0; i < vp->viewport_count; i++) {
++      const VkViewport *const viewport = &vp->viewports[i];
++
++      if (stage == PVR_STAGE_ALLOCATION_VERTEX_GEOMETRY) {
++         const struct pvr_viewport_transform transform =
++            pvr_get_viewport_transform(viewport);
++
++         for (uint32_t c = 0; c < 3; c++) {
++            table[i][c] = transform.scale[c] / shared.scale[c];
++            table[i][3 + c] =
++               (transform.offset[c] - shared.offset[c]) / shared.scale[c];
++         }
++      } else {
++         VkRect2D rect;
++
++         pvr_get_viewport_scissor_overlap(viewport, &vp->scissors[i], &rect);
++
++         table[i][0] = rect.offset.x;
++         table[i][1] = rect.offset.y;
++         table[i][2] = rect.offset.x + rect.extent.width;
++         table[i][3] = rect.offset.y + rect.extent.height;
++         table[i][4] = depth_clip ? MIN2(viewport->minDepth, viewport->maxDepth)
++                                  : -INFINITY;
++         table[i][5] = depth_clip ? MAX2(viewport->minDepth, viewport->maxDepth)
++                                  : INFINITY;
++      }
++   }
++
++   result =
++      pvr_arch_cmd_buffer_upload_general(cmd_buffer, table, sizeof(table), &bo);
++   if (result != VK_SUCCESS)
++      return result;
++
++   *addr_out = bo->dev_addr;
++
++   return VK_SUCCESS;
++}
++
+ static VkResult pvr_setup_descriptor_mappings(
+    struct pvr_cmd_buffer *const cmd_buffer,
+    enum pvr_stage_allocation stage,
+@@ -6122,6 +6314,22 @@ static VkResult pvr_setup_descriptor_mappings(
+       buffer++;
+    }
+ 
++   if (data->common.uses.viewports) {
++      const pco_range *const range =
++         stage == PVR_STAGE_ALLOCATION_VERTEX_GEOMETRY ? &data->vs.viewports
++                                                       : &data->fs.viewports;
++      pvr_dev_addr_t table_addr;
++
++      result = pvr_upload_viewport_table(cmd_buffer, stage, &table_addr);
++      if (result != VK_SUCCESS)
++         return result;
++
++      args.buffer[buffer].addr = table_addr.addr;
++      args.buffer[buffer].start = range->start;
++      args.buffer[buffer].count = range->count;
++      buffer++;
++   }
++
+    if (data->common.point_sampler.count) {
+       uint64_t point_sampler_words[ROGUE_NUM_TEXSTATE_SAMPLER_WORDS];
+       pvr_csb_pack (&point_sampler_words[0], TEXSTATE_SAMPLER_WORD0, sampler) {
+@@ -6329,28 +6537,36 @@ static VkResult pvr_setup_descriptor_mappings(
+    }
+ 
+    if (stage == PVR_STAGE_ALLOCATION_FRAGMENT && data->fs.uses.depth_clamp) {
+-      /* Clamp to 0..1 by default. */
+-      float depth_clamp_range[2] = { 0.0f, 1.0f };
++      const struct vk_viewport_state *vp =
++         &cmd_buffer->vk.dynamic_graphics_state.vp;
++      const bool clamp_enable =
++         cmd_buffer->vk.dynamic_graphics_state.rs.depth_clamp_enable;
++      const uint32_t range_count = data->fs.depth_clamp.count / 2;
++      float depth_clamp_range[PVR_MAX_VIEWPORTS][2];
++
++      for (uint32_t i = 0; i < range_count; i++) {
++         float *const range = depth_clamp_range[i];
+ 
+-      if (cmd_buffer->vk.dynamic_graphics_state.rs.depth_clamp_enable) {
+-         const struct vk_viewport_state *vp =
+-            &cmd_buffer->vk.dynamic_graphics_state.vp;
+-         assert(vp->viewport_count == 1);
+-         const VkViewport *viewport = &vp->viewports[0];
++         /* Clamp to 0..1 by default. */
++         range[0] = 0.0f;
++         range[1] = 1.0f;
++
++         if (!clamp_enable || i >= vp->viewport_count)
++            continue;
+ 
+          switch (vp->depth_clamp_mode) {
+          case VK_DEPTH_CLAMP_MODE_VIEWPORT_RANGE_EXT:
+-            depth_clamp_range[0] = MIN2(viewport->minDepth, viewport->maxDepth);
+-            depth_clamp_range[1] = MAX2(viewport->minDepth, viewport->maxDepth);
++            range[0] =
++               MIN2(vp->viewports[i].minDepth, vp->viewports[i].maxDepth);
++            range[1] =
++               MAX2(vp->viewports[i].minDepth, vp->viewports[i].maxDepth);
+             break;
+ 
+          case VK_DEPTH_CLAMP_MODE_USER_DEFINED_RANGE_EXT:
+-            depth_clamp_range[0] =
+-               MIN2(vp->depth_clamp_range.minDepthClamp,
+-                    vp->depth_clamp_range.maxDepthClamp);
+-            depth_clamp_range[1] =
+-               MAX2(vp->depth_clamp_range.minDepthClamp,
+-                    vp->depth_clamp_range.maxDepthClamp);
++            range[0] = MIN2(vp->depth_clamp_range.minDepthClamp,
++                            vp->depth_clamp_range.maxDepthClamp);
++            range[1] = MAX2(vp->depth_clamp_range.minDepthClamp,
++                            vp->depth_clamp_range.maxDepthClamp);
+             break;
+ 
+          default:
+@@ -6361,7 +6577,8 @@ static VkResult pvr_setup_descriptor_mappings(
+       struct pvr_suballoc_bo *depth_clamp_bo;
+       result = pvr_arch_cmd_buffer_upload_general(cmd_buffer,
+                                                   depth_clamp_range,
+-                                                  sizeof(depth_clamp_range),
++                                                  range_count *
++                                                     sizeof(*depth_clamp_range),
+                                                   &depth_clamp_bo);
+       if (result != VK_SUCCESS)
+          return result;
+@@ -7093,8 +7310,6 @@ static void pvr_setup_output_select(struct pvr_cmd_buffer *const cmd_buffer)
+ 
+    const bool has_point_size = varyings[VARYING_SLOT_PSIZ].count > 0;
+ 
+-   const bool has_viewport = varyings[VARYING_SLOT_VIEWPORT].count > 0;
+-
+    const bool has_layer = varyings[VARYING_SLOT_LAYER].count > 0;
+ 
+    const unsigned clip_count = vs_data->vs.clip_count;
+@@ -7107,7 +7322,6 @@ static void pvr_setup_output_select(struct pvr_cmd_buffer *const cmd_buffer)
+ 
+       state.vtxsize = vs_data->vs.vtxouts;
+       state.psprite_size_pres = has_point_size;
+-      state.vpt_tgt_pres = has_viewport;
+       state.render_tgt_pres = has_layer;
+ 
+       state.plane0 = clip_cull > 0;
+@@ -7504,65 +7718,6 @@ pvr_calculate_final_depth_bias_contant_factor(struct pvr_device_info *dev_info,
+    return depth_bias;
+ }
+ 
+-static void pvr_get_viewport_scissor_overlap(const VkViewport *const viewport,
+-                                             const VkRect2D *const scissor,
+-                                             VkRect2D *const rect_out)
+-{
+-   /* TODO: See if we can remove this struct. */
+-   struct pvr_rect {
+-      int32_t x0, y0;
+-      int32_t x1, y1;
+-   };
+-
+-   /* TODO: Worry about overflow? */
+-   const struct pvr_rect scissor_rect = {
+-      .x0 = scissor->offset.x,
+-      .y0 = scissor->offset.y,
+-      .x1 = scissor->offset.x + scissor->extent.width,
+-      .y1 = scissor->offset.y + scissor->extent.height
+-   };
+-   struct pvr_rect viewport_rect = { 0 };
+-
+-   assert(viewport->width >= 0.0f);
+-   assert(scissor_rect.x0 >= 0);
+-   assert(scissor_rect.y0 >= 0);
+-
+-   if (scissor->extent.width == 0 || scissor->extent.height == 0) {
+-      *rect_out = (VkRect2D){ 0 };
+-      return;
+-   }
+-
+-   viewport_rect.x0 = (int32_t)viewport->x;
+-   viewport_rect.x1 = (int32_t)viewport->x + (int32_t)viewport->width;
+-
+-   /* TODO: Is there a mathematical way of doing all this and then clamp at
+-    * the end?
+-    */
+-   /* We flip the y0 and y1 when height is negative. */
+-   viewport_rect.y0 = (int32_t)viewport->y + MIN2(0, (int32_t)viewport->height);
+-   viewport_rect.y1 = (int32_t)viewport->y + MAX2(0, (int32_t)viewport->height);
+-
+-   if (scissor_rect.x1 <= viewport_rect.x0 ||
+-       scissor_rect.y1 <= viewport_rect.y0 ||
+-       scissor_rect.x0 >= viewport_rect.x1 ||
+-       scissor_rect.y0 >= viewport_rect.y1) {
+-      *rect_out = (VkRect2D){ 0 };
+-      return;
+-   }
+-
+-   /* Determine the overlapping rectangle. */
+-   viewport_rect.x0 = MAX2(viewport_rect.x0, scissor_rect.x0);
+-   viewport_rect.y0 = MAX2(viewport_rect.y0, scissor_rect.y0);
+-   viewport_rect.x1 = MIN2(viewport_rect.x1, scissor_rect.x1);
+-   viewport_rect.y1 = MIN2(viewport_rect.y1, scissor_rect.y1);
+-
+-   /* TODO: Is this conversion safe? Is this logic right? */
+-   rect_out->offset.x = (uint32_t)viewport_rect.x0;
+-   rect_out->offset.y = (uint32_t)viewport_rect.y0;
+-   rect_out->extent.height = (uint32_t)(viewport_rect.y1 - viewport_rect.y0);
+-   rect_out->extent.width = (uint32_t)(viewport_rect.x1 - viewport_rect.x0);
+-}
+-
+ static inline uint32_t
+ pvr_get_geom_region_clip_align_size(struct pvr_device_info *const dev_info)
+ {
+@@ -7607,14 +7762,18 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+    if (ispctl->scenable) {
+       const uint32_t region_clip_align_size =
+          pvr_get_geom_region_clip_align_size(dev_info);
+-      const VkViewport *const viewport = &dynamic_state->vp.viewports[0];
+-      const VkRect2D *const scissor = &dynamic_state->vp.scissors[0];
++      const uint32_t count = pvr_uses_viewport_table(cmd_buffer)
++                                ? dynamic_state->vp.viewport_count
++                                : 1U;
+       struct pvr_scissor_words scissor_words;
+-      VkRect2D overlap_rect;
+-      uint32_t height;
+-      uint32_t width;
+-      uint32_t x;
+-      uint32_t y;
++
++      /* The fragment shader does the scissor test of each viewport, so this
++       * only has to contain all of them.
++       */
++      uint32_t x_max = 0;
++      uint32_t y_max = 0;
++      uint32_t x = UINT32_MAX;
++      uint32_t y = UINT32_MAX;
+ 
+       /* For region clip. */
+       uint32_t bottom;
+@@ -7622,25 +7781,35 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+       uint32_t left;
+       uint32_t top;
+ 
+-      /* We don't support multiple viewport calculations. */
+-      assert(dynamic_state->vp.viewport_count == 1);
+-      /* We don't support multiple scissor calculations. */
+-      assert(dynamic_state->vp.scissor_count == 1);
++      for (uint32_t i = 0; i < count; i++) {
++         VkRect2D rect;
+ 
+-      pvr_get_viewport_scissor_overlap(viewport, scissor, &overlap_rect);
++         pvr_get_viewport_scissor_overlap(&dynamic_state->vp.viewports[i],
++                                          &dynamic_state->vp.scissors[i],
++                                          &rect);
+ 
+-      x = overlap_rect.offset.x;
+-      y = overlap_rect.offset.y;
+-      width = overlap_rect.extent.width;
+-      height = overlap_rect.extent.height;
++         if (!rect.extent.width || !rect.extent.height)
++            continue;
++
++         x = MIN2(x, (uint32_t)rect.offset.x);
++         y = MIN2(y, (uint32_t)rect.offset.y);
++         x_max = MAX2(x_max, rect.offset.x + rect.extent.width);
++         y_max = MAX2(y_max, rect.offset.y + rect.extent.height);
++      }
++
++      /* Everything is clipped. */
++      if (x == UINT32_MAX) {
++         x = 0;
++         y = 0;
++      }
+ 
+       pvr_csb_pack (&scissor_words.w0, IPF_SCISSOR_WORD_0, word0) {
+-         word0.scw0_xmax = x + width;
++         word0.scw0_xmax = x_max;
+          word0.scw0_xmin = x;
+       }
+ 
+       pvr_csb_pack (&scissor_words.w1, IPF_SCISSOR_WORD_1, word1) {
+-         word1.scw1_ymax = y + height;
++         word1.scw1_ymax = y_max;
+          word1.scw1_ymin = y;
+       }
+ 
+@@ -7659,13 +7828,13 @@ pvr_setup_isp_depth_bias_scissor_state(struct pvr_cmd_buffer *const cmd_buffer)
+ 
+       /* We prevent right=-1 with the multiplication. */
+       /* TODO: Is there a better way of doing this? */
+-      if ((x + width) != 0U)
+-         right = DIV_ROUND_UP(x + width, region_clip_align_size) - 1;
++      if (x_max != 0U)
++         right = DIV_ROUND_UP(x_max, region_clip_align_size) - 1;
+       else
+          right = 0;
+ 
+-      if ((y + height) != 0U)
+-         bottom = DIV_ROUND_UP(y + height, region_clip_align_size) - 1;
++      if (y_max != 0U)
++         bottom = DIV_ROUND_UP(y_max, region_clip_align_size) - 1;
+       else
+          bottom = 0U;
+ 
+@@ -8024,7 +8193,7 @@ static void pvr_setup_viewport(struct pvr_cmd_buffer *const cmd_buffer)
+ {
+    struct pvr_cmd_buffer_state *const state = &cmd_buffer->state;
+    struct ROGUE_TA_STATE_HEADER *const header = &state->emit_header;
+-   struct vk_dynamic_graphics_state *const dynamic_state =
++   const struct vk_dynamic_graphics_state *const dynamic_state =
+       &cmd_buffer->vk.dynamic_graphics_state;
+    struct pvr_ppp_state *const ppp_state = &state->ppp_state;
+ 
+@@ -8043,30 +8212,36 @@ static void pvr_setup_viewport(struct pvr_cmd_buffer *const cmd_buffer)
+       return;
+    }
+ 
+-   for (uint32_t i = 0; i < ppp_state->viewport_count; i++) {
+-      VkViewport *viewport = &dynamic_state->vp.viewports[i];
+-      uint32_t x_scale = fui(viewport->width * 0.5f);
+-      uint32_t y_scale = fui(viewport->height * 0.5f);
+-      uint32_t z_scale = fui(viewport->maxDepth - viewport->minDepth);
+-      uint32_t x_center = fui(viewport->x + viewport->width * 0.5f);
+-      uint32_t y_center = fui(viewport->y + viewport->height * 0.5f);
+-      uint32_t z_center = fui(viewport->minDepth);
++   if (!ppp_state->viewport_count)
++      return;
+ 
+-      if (ppp_state->viewports[i].a0 != x_center ||
+-          ppp_state->viewports[i].m0 != x_scale ||
+-          ppp_state->viewports[i].a1 != y_center ||
+-          ppp_state->viewports[i].m1 != y_scale ||
+-          ppp_state->viewports[i].a2 != z_center ||
+-          ppp_state->viewports[i].m2 != z_scale) {
+-         ppp_state->viewports[i].a0 = x_center;
+-         ppp_state->viewports[i].m0 = x_scale;
+-         ppp_state->viewports[i].a1 = y_center;
+-         ppp_state->viewports[i].m1 = y_scale;
+-         ppp_state->viewports[i].a2 = z_center;
+-         ppp_state->viewports[i].m2 = z_scale;
++   struct pvr_viewport_transform transform;
++   if (pvr_uses_viewport_table(cmd_buffer))
++      transform = pvr_get_shared_viewport_transform(&dynamic_state->vp);
++   else
++      transform = pvr_get_viewport_transform(&dynamic_state->vp.viewports[0]);
++
++   const uint32_t x_scale = fui(transform.scale[0]);
++   const uint32_t y_scale = fui(transform.scale[1]);
++   const uint32_t z_scale = fui(transform.scale[2]);
++   const uint32_t x_center = fui(transform.offset[0]);
++   const uint32_t y_center = fui(transform.offset[1]);
++   const uint32_t z_center = fui(transform.offset[2]);
++
++   if (ppp_state->viewport.a0 != x_center ||
++       ppp_state->viewport.m0 != x_scale ||
++       ppp_state->viewport.a1 != y_center ||
++       ppp_state->viewport.m1 != y_scale ||
++       ppp_state->viewport.a2 != z_center ||
++       ppp_state->viewport.m2 != z_scale) {
++      ppp_state->viewport.a0 = x_center;
++      ppp_state->viewport.m0 = x_scale;
++      ppp_state->viewport.a1 = y_center;
++      ppp_state->viewport.m1 = y_scale;
++      ppp_state->viewport.a2 = z_center;
++      ppp_state->viewport.m2 = z_scale;
+ 
+-         header->pres_viewport = true;
+-      }
++      header->pres_viewport = true;
+    }
+ }
+ 
+@@ -8209,8 +8384,8 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+ #   define EMIT_MASK_SET(field, value)
+ #endif
+ 
+-   header->view_port_count =
+-      (ppp_state->viewport_count == 0) ? 0U : (ppp_state->viewport_count - 1);
++   /* These GPUs always read a single viewport. */
++   header->view_port_count = 0U;
+    header->pres_ispctl_fa = header->pres_ispctl;
+ 
+    /* If deferred_secondary is true then we do a separate state update
+@@ -8324,22 +8499,15 @@ static VkResult pvr_emit_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+    }
+ 
+    if (header->pres_viewport) {
+-      const uint32_t viewports = MAX2(1, ppp_state->viewport_count);
+-      EMIT_MASK_SET(view_port_count, viewports);
+-
+-      for (uint32_t i = 0; i < viewports; i++) {
+-         /* These don't have any definitions in the csbgen xml files and none
+-          * will be added.
+-          */
+-         *buffer_ptr++ = ppp_state->viewports[i].a0;
+-         *buffer_ptr++ = ppp_state->viewports[i].m0;
+-         *buffer_ptr++ = ppp_state->viewports[i].a1;
+-         *buffer_ptr++ = ppp_state->viewports[i].m1;
+-         *buffer_ptr++ = ppp_state->viewports[i].a2;
+-         *buffer_ptr++ = ppp_state->viewports[i].m2;
+-
+-         EMIT_MASK_SET(view_port_count, EMIT_MASK_GET(view_port_count) - 1);
+-      }
++      /* These don't have any definitions in the csbgen xml files and none will
++       * be added.
++       */
++      *buffer_ptr++ = ppp_state->viewport.a0;
++      *buffer_ptr++ = ppp_state->viewport.m0;
++      *buffer_ptr++ = ppp_state->viewport.a1;
++      *buffer_ptr++ = ppp_state->viewport.m1;
++      *buffer_ptr++ = ppp_state->viewport.a2;
++      *buffer_ptr++ = ppp_state->viewport.m2;
+ 
+       EMIT_MASK_SET(pres_viewport, false);
+    }
+@@ -8666,7 +8834,8 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+        BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORT_COUNT) ||
+        BITSET_TEST(dynamic_state->dirty,
+                    MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) ||
+-       BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE)) {
++       BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE) ||
++       state->dirty.gfx_pipeline_binding) {
+       pvr_setup_viewport(cmd_buffer);
+    }
+ 
+@@ -8685,14 +8854,12 @@ pvr_emit_dirty_ppp_state(struct pvr_cmd_buffer *const cmd_buffer,
+          /* Shift the viewport out of the guard-band culling everything. */
+          const uint32_t negative_vp_val = fui(-2.0f);
+ 
+-         state->ppp_state.viewports[0].a0 = negative_vp_val;
+-         state->ppp_state.viewports[0].m0 = 0;
+-         state->ppp_state.viewports[0].a1 = negative_vp_val;
+-         state->ppp_state.viewports[0].m1 = 0;
+-         state->ppp_state.viewports[0].a2 = negative_vp_val;
+-         state->ppp_state.viewports[0].m2 = 0;
+-
+-         state->ppp_state.viewport_count = 1;
++         state->ppp_state.viewport.a0 = negative_vp_val;
++         state->ppp_state.viewport.m0 = 0;
++         state->ppp_state.viewport.a1 = negative_vp_val;
++         state->ppp_state.viewport.m1 = 0;
++         state->ppp_state.viewport.a2 = negative_vp_val;
++         state->ppp_state.viewport.m2 = 0;
+ 
+          state->emit_header.pres_viewport = true;
+       }
+@@ -9080,6 +9247,25 @@ static VkResult pvr_validate_draw_state(struct pvr_cmd_buffer *cmd_buffer)
+       state->dirty.fragment_descriptors = true;
+    }
+ 
++   if (BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++       BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORT_COUNT)) {
++      state->dirty.vertex_descriptors |= pvr_uses_viewport_table(cmd_buffer);
++      state->dirty.fragment_descriptors |=
++         gfx_pipeline->fs_data.fs.uses.depth_clamp;
++   }
++
++   if (pvr_uses_viewport_table(cmd_buffer) &&
++       (BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++        BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_VIEWPORT_COUNT) ||
++        BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_SCISSORS) ||
++        BITSET_TEST(dynamic_state->dirty, MESA_VK_DYNAMIC_VP_SCISSOR_COUNT) ||
++        BITSET_TEST(dynamic_state->dirty,
++                    MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE) ||
++        BITSET_TEST(dynamic_state->dirty,
++                    MESA_VK_DYNAMIC_RS_DEPTH_CLIP_ENABLE))) {
++      state->dirty.fragment_descriptors = true;
++   }
++
+    const struct pvr_fragment_shader_state *const fragment_shader_state =
+       &gfx_pipeline->shader_state.fragment;
+    bool skip_fs = fragment_shader_state->is_passthrough &&
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 12acf7f4a02..ae946599a56 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -1361,8 +1361,10 @@ static void pvr_alloc_vs_varyings(pco_data *data, nir_shader *nir)
+    assert(!vars_mask);
+ 
+    const gl_varying_slot last_slots[] = {
+-      VARYING_SLOT_PSIZ,       VARYING_SLOT_VIEWPORT,   VARYING_SLOT_LAYER,
+-      VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
++      VARYING_SLOT_PSIZ,
++      VARYING_SLOT_LAYER,
++      VARYING_SLOT_CLIP_DIST0,
++      VARYING_SLOT_CLIP_DIST1,
+    };
+ 
+    for (unsigned u = 0; u < ARRAY_SIZE(last_slots); ++u) {
+@@ -1430,10 +1432,10 @@ static void pvr_alloc_fs_sysvals(pco_data *data, nir_shader *nir)
+    if (data->fs.uses.depth_clamp) {
+       data->fs.depth_clamp = (pco_range){
+          .start = data->common.shareds,
+-         .count = 2,
++         .count = data->fs.viewport_index_slot ? PVR_MAX_VIEWPORTS * 2 : 2,
+       };
+ 
+-      data->common.shareds += 2;
++      data->common.shareds += data->fs.depth_clamp.count;
+    }
+ }
+ 
+@@ -2194,6 +2196,20 @@ static void pvr_setup_descriptors(pco_data *data,
+       data->common.shareds += ROGUE_NUM_TEXSTATE_DWORDS;
+    }
+ 
++   if (data->common.uses.viewports) {
++      const pco_range viewports = {
++         .start = data->common.shareds,
++         .count = PVR_MAX_VIEWPORTS * PCO_VIEWPORT_DWORDS,
++      };
++
++      if (stage == MESA_SHADER_VERTEX)
++         data->vs.viewports = viewports;
++      else
++         data->fs.viewports = viewports;
++
++      data->common.shareds += viewports.count;
++   }
++
+    if (data->common.uses.smp_state) {
+       data->common.shareds = ALIGN_POT(data->common.shareds, 4);
+       data->common.smp_state = (pco_range){
+@@ -2853,6 +2869,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       nir_shader *fs_pass = pvr_usc_fs_pfo_passthrough_nir(pco_ctx);
+       ralloc_steal(shader_mem_ctx, fs_pass);
+       nir_shaders[MESA_SHADER_FRAGMENT] = fs_pass;
++
++      pco_nir_link_viewport_index(nir_shaders[MESA_SHADER_VERTEX],
++                                  fs_pass,
++                                  &shader_data[MESA_SHADER_FRAGMENT]);
+    }
+ 
+    for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
+@@ -2957,7 +2977,10 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+ 
+    if (*fs) {
+       pvr_fragment_state_save(gfx_pipeline, *fs);
+-      fragment_state->is_passthrough = build_fs_passthrough;
++      /* The fragment shader is always needed when it does the scissor test. */
++      fragment_state->is_passthrough =
++         build_fs_passthrough &&
++         !shader_data[MESA_SHADER_FRAGMENT].fs.viewport_index_slot;
+ 
+       if (pCreateInfo->flags & VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR ||
+           gfx_pipeline->base.pipeline_flags &
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 05addadb8e0..f08737b5338 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -404,7 +404,7 @@ struct pvr_ppp_state {
+       uint32_t m1;
+       uint32_t a2;
+       uint32_t m2;
+-   } viewports[PVR_MAX_VIEWPORTS];
++   } viewport;
+ 
+    uint32_t viewport_count;
+ 
+-- 
+2.47.3
+

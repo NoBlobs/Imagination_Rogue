@@ -42,10 +42,11 @@ Source files (``src/``)
      - ``KCCB_POW`` handling and the power-sync word
        (:doc:`power-hwr-and-stats`).
    * - ``src/mmu.c``
-     - ``KCCB_MMUCACHE``: SLC flush/inval, BIF invalidation, PM TLB and
+     - ``KCCB_MMUCACHE``: wait for the running tasks (BXM-4-64 only, see
+       :doc:`scheduler-and-kicks`), SLC flush/inval, BIF invalidation, PM TLB and
        dynamic MIPS TLB flush.
    * - ``src/sched.c``
-     - Context table (``ctxs[64]``), client CCB walk (fences, updates,
+     - Context table (``ctxs[256]``), client CCB walk (fences, updates,
        tasks), retirement, cleanup and power-state tracking
        (:doc:`scheduler-and-kicks`).
    * - ``src/kick.c``
@@ -146,7 +147,7 @@ All firmware state lives in ``.bss`` at ``0xC0ED0000`` and is zeroed on
      - Pointers to ``sysinit``, ``osinit``, ``sysdata``, ``osdata``,
        ``runtime_cfg``, trace buffer, KCCB and FWCCB; clocks, power state,
        config flags and interrupt counters.
-   * - ``ctxs[64]``
+   * - ``ctxs[256]``
      - ``sched.c``
      - Contexts seen in ``KCCB_KICK``: firmware address, DM, pending/dead
        flags, and a FIFO of up to 8 kicks' cleanup control blocks.

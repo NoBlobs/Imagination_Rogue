@@ -1,0 +1,938 @@
+From 17f7e715ff94f93ee1d38571d1d308760b011ac8 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 00:17:14 -0300
+Subject: [PATCH 2/3] pco, nir: compile shaders in parts
+
+A part doesn't need the state of the others, so it can be compiled before they
+are known, and then the binaries are joined, one after the other:
+
+ - The prolog of a vertex shader converts an attribute, in the registers where
+   the hardware leaves it.
+ - The main part of a vertex shader reads attributes that are already converted.
+   The compiler says where the numbers of its output registers are in the
+   binary, because their order depends on the fragment shader.
+ - The main part of a fragment shader leaves the color outputs in the first
+   temps.
+ - The epilog of a fragment shader does the blending and writes the
+   attachments.
+
+Whole shaders don't change.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_intrinsics.py  |   7 +
+ src/imagination/pco/meson.build     |   1 +
+ src/imagination/pco/pco.h           |  11 ++
+ src/imagination/pco/pco_binary.c    |  37 +++-
+ src/imagination/pco/pco_data.h      |  43 +++++
+ src/imagination/pco/pco_end.c       |  15 ++
+ src/imagination/pco/pco_internal.h  |   9 +-
+ src/imagination/pco/pco_nir.c       |  59 ++++--
+ src/imagination/pco/pco_nir_pvfio.c |  40 +++-
+ src/imagination/pco/pco_part.c      | 281 ++++++++++++++++++++++++++++
+ src/imagination/pco/pco_ra.c        |  50 +++--
+ src/imagination/pco/pco_trans_nir.c |  26 +++
+ 12 files changed, 539 insertions(+), 40 deletions(-)
+ create mode 100644 src/imagination/pco/pco_part.c
+
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index 74e2a9c..3d734a7 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3444,6 +3444,13 @@ intrinsic("uvsw_write_pco", src_comp=[1, 0], bit_sizes=[32])
+ # load_vtxin_pco(offset)
+ intrinsic("load_vtxin_pco", src_comp=[1], dest_comp=0, bit_sizes=[32])
+ 
++# store_vtxin_pco(data)
++intrinsic("store_vtxin_pco", src_comp=[0], indices=[BASE], bit_sizes=[32])
++
++# Temps that pass the color outputs between the parts of a fragment shader.
++intrinsic("load_temp_pco", dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[BASE], bit_sizes=[32])
++intrinsic("store_temp_pco", src_comp=[1], indices=[BASE], bit_sizes=[32])
++
+ # load_coeff_pco(offset)
+ intrinsic("load_coeff_pco", src_comp=[1], dest_comp=0, bit_sizes=[32])
+ 
+diff --git a/src/imagination/pco/meson.build b/src/imagination/pco/meson.build
+index 49879d7..f858be9 100644
+--- a/src/imagination/pco/meson.build
++++ b/src/imagination/pco/meson.build
+@@ -28,6 +28,7 @@ libpowervr_compiler_files = files(
+   'pco_nir_tex.c',
+   'pco_nir_vk.c',
+   'pco_opt.c',
++  'pco_part.c',
+   'pco_print.c',
+   'pco_ra.c',
+   'pco_schedule.c',
+diff --git a/src/imagination/pco/pco.h b/src/imagination/pco/pco.h
+index 6cdbca6..5bfe2dd 100644
+--- a/src/imagination/pco/pco.h
++++ b/src/imagination/pco/pco.h
+@@ -26,6 +26,7 @@ struct pvr_device_runtime_info;
+ typedef struct _pco_shader pco_shader;
+ typedef struct _pco_ctx pco_ctx;
+ typedef struct _pco_data pco_data;
++typedef struct _pco_fs_part_outputs pco_fs_part_outputs;
+ 
+ pco_ctx *pco_ctx_create(const struct pvr_device_info *dev_info,
+                         const struct pvr_device_runtime_info *dev_runtime_info,
+@@ -55,6 +56,8 @@ bool pco_nir_link_prim(nir_shader *producer,
+                        pco_data *producer_data,
+                        pco_data *consumer_data);
+ 
++void pco_set_fs_interpolation(nir_shader *nir);
++
+ void pco_rev_link_nir(pco_ctx *ctx,
+                       nir_shader *producer,
+                       nir_shader *consumer,
+@@ -70,6 +73,14 @@ void pco_encode_ir(pco_ctx *ctx, pco_shader *shader);
+ 
+ pco_data *pco_shader_data(pco_shader *shader);
+ 
++unsigned pco_fs_part_temps(const pco_fs_part_outputs *outputs);
++bool pco_format_needs_vs_prolog(enum pipe_format format, unsigned comps);
++nir_shader *
++pco_nir_vs_prolog(enum pipe_format format, unsigned base, unsigned comps);
++nir_shader *pco_nir_fs_epilog(const pco_fs_part_outputs *outputs,
++                              const enum pipe_format formats[static 8]);
++const uint32_t *pco_shader_uvsw_relocs(pco_shader *shader, unsigned *count);
++
+ unsigned pco_shader_binary_size(pco_shader *shader);
+ const void *pco_shader_binary_data(pco_shader *shader);
+ 
+diff --git a/src/imagination/pco/pco_binary.c b/src/imagination/pco/pco_binary.c
+index 52521f1..d152449 100644
+--- a/src/imagination/pco/pco_binary.c
++++ b/src/imagination/pco/pco_binary.c
+@@ -57,10 +57,13 @@ static inline unsigned pco_encode_align(struct util_dynarray *buf,
+  * \brief Encodes a PCO instruction group into binary.
+  *
+  * \param[in,out] buf Binary buffer.
++ * \param[in,out] uvsw_relocs Offsets of the vertex output registers, or NULL.
+  * \param[in] igrp PCO instruction group.
+  * \return The number of bytes encoded.
+  */
+-static unsigned pco_encode_igrp(struct util_dynarray *buf, pco_igrp *igrp)
++static unsigned pco_encode_igrp(struct util_dynarray *buf,
++                                struct util_dynarray *uvsw_relocs,
++                                pco_igrp *igrp)
+ {
+    uint8_t *ptr;
+    unsigned bytes_encoded = 0;
+@@ -73,6 +76,17 @@ static unsigned pco_encode_igrp(struct util_dynarray *buf, pco_igrp *igrp)
+    pco_foreach_phase_in_igrp_rev (igrp, p) {
+       ptr = util_dynarray_grow(buf, uint8_t, igrp->enc.len.instrs[p]);
+       bytes_encoded += pco_instr_map_encode(ptr, igrp, p);
++
++      const enum pco_op op = igrp->instrs[p]->op;
++      if (uvsw_relocs && (op == PCO_OP_UVSW_WRITE ||
++                          op == PCO_OP_UVSW_WRITE_EMIT_ENDTASK)) {
++         /* The register is the second byte of the instruction. */
++         const uint32_t offset =
++            ptr + 1 - (const uint8_t *)util_dynarray_begin(buf);
++
++         assert(ptr[1] == pco_ref_get_imm(igrp->instrs[p]->src[1]));
++         util_dynarray_append(uvsw_relocs, offset);
++      }
+    }
+ 
+    /* I/O. */
+@@ -117,6 +131,10 @@ void pco_encode_ir(pco_ctx *ctx, pco_shader *shader)
+    assert(shader->is_grouped);
+ 
+    util_dynarray_init(&shader->binary, shader);
++   util_dynarray_init(&shader->uvsw_relocs, shader);
++
++   struct util_dynarray *const uvsw_relocs =
++      shader->data.common.part == PCO_PART_VS ? &shader->uvsw_relocs : NULL;
+ 
+    unsigned bytes_encoded = 0;
+    pco_foreach_func_in_shader (func, shader) {
+@@ -128,7 +146,7 @@ void pco_encode_ir(pco_ctx *ctx, pco_shader *shader)
+       func->enc_offset = bytes_encoded;
+       pco_foreach_block_in_func (block, func) {
+          pco_foreach_igrp_in_block (igrp, block) {
+-            bytes_encoded += pco_encode_igrp(&shader->binary, igrp);
++            bytes_encoded += pco_encode_igrp(&shader->binary, uvsw_relocs, igrp);
+          }
+       }
+    }
+@@ -169,3 +187,18 @@ const void *pco_shader_binary_data(pco_shader *shader)
+       return NULL;
+    return shader->binary.data;
+ }
++
++/**
++ * \brief Returns where the registers that a PCO_PART_VS writes to are.
++ *
++ * Each one is a byte of the binary with the register that the compilation chose.
++ *
++ * \param[in] shader PCO shader.
++ * \param[out] count The number of offsets.
++ * \return The offsets in the binary, in bytes.
++ */
++const uint32_t *pco_shader_uvsw_relocs(pco_shader *shader, unsigned *count)
++{
++   *count = util_dynarray_num_elements(&shader->uvsw_relocs, uint32_t);
++   return shader->uvsw_relocs.data;
++}
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 6cdb41b..1ae0d00 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -130,6 +130,41 @@ typedef struct _pco_prim_data {
+    gl_varying_slot slot;
+ } pco_prim_data;
+ 
++/** Parts of the shaders that are compiled alone, to be joined afterwards. Their
++ * code runs one after the other: only the last one has the end of the shader.
++ */
++enum pco_part {
++   PCO_PART_NONE, /** The whole shader. */
++
++   /** Converts an attribute, in the registers that it is read from. */
++   PCO_PART_VS_PROLOG,
++
++   /** Reads the attributes that the prologs converted. The registers of its
++    * outputs can be changed, see pco_shader_uvsw_relocs().
++    */
++   PCO_PART_VS,
++
++   /** Leaves the color outputs in the first temps. */
++   PCO_PART_FS,
++
++   /** Blends and writes the color outputs that are in the first temps. */
++   PCO_PART_FS_EPILOG,
++};
++
++/** Color outputs of a fragment shader that is compiled in parts. Each one has
++ * four temps, in the order of the locations, then the second source of the
++ * blending, and then whether the fragment was discarded.
++ */
++typedef struct _pco_fs_part_outputs {
++   uint8_t locations; /** Mask of the locations. */
++   bool dual_src; /** Whether there is a second source. */
++
++   /** Whether the discarded fragments have to keep the color of the
++    * framebuffer, because of the early fragment tests.
++    */
++   bool discard;
++} pco_fs_part_outputs;
++
+ /** PCO vertex shader-specific data. */
+ typedef struct _pco_vs_data {
+    /** Attributes/input mappings. */
+@@ -137,6 +172,9 @@ typedef struct _pco_vs_data {
+ 
+    enum pipe_format attrib_formats[VERT_ATTRIB_MAX];
+ 
++   /** How many components of each attribute are used. */
++   uint8_t attrib_comps[VERT_ATTRIB_MAX];
++
+    /** Varyings/output mappings. */
+    pco_range varyings[VARYING_SLOT_MAX];
+ 
+@@ -205,6 +243,8 @@ typedef struct _pco_fs_data {
+ 
+    pco_range meta;
+ 
++   pco_fs_part_outputs part_outputs;
++
+    gl_frag_result z_replicate;
+ 
+    /** Color attachment that each output location is written to. */
+@@ -366,6 +406,9 @@ typedef struct _pco_common_data {
+    /** Texture and sampler state of the descriptor sets in memory. */
+    pco_range smp_state;
+ 
++   /** Which part of the shader this is. */
++   enum pco_part part;
++
+    /** Shader compile times in microseconds. */
+    int64_t compile_times[_PCO_PROF_TIME_COUNT];
+ 
+diff --git a/src/imagination/pco/pco_end.c b/src/imagination/pco/pco_end.c
+index cab9fa8..7468fef 100644
+--- a/src/imagination/pco/pco_end.c
++++ b/src/imagination/pco/pco_end.c
+@@ -102,6 +102,21 @@ bool pco_end(pco_shader *shader)
+       pco_block *last_block = pco_func_last_block(func);
+       pco_instr *last_instr = pco_last_instr(last_block);
+ 
++      if (func->type == PCO_FUNC_TYPE_ENTRYPOINT &&
++          (shader->data.common.part == PCO_PART_VS_PROLOG ||
++           shader->data.common.part == PCO_PART_FS)) {
++         /* The next part runs after this one. The branches to the last block
++          * need something in it.
++          */
++         if (!last_instr) {
++            pco_builder b =
++               pco_builder_create(func, pco_cursor_after_block(last_block));
++            pco_nop(&b);
++            progress = true;
++         }
++         continue;
++      }
++
+       if (shader->stage == MESA_SHADER_VERTEX &&
+           func->type == PCO_FUNC_TYPE_ENTRYPOINT) {
+          progress |= pco_insert_uvsw_endtask(func, &last_instr);
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 8385fe8..d208ec7 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -391,6 +391,9 @@ typedef struct _pco_shader {
+ 
+    pco_data data; /** Shader data. */
+    struct util_dynarray binary; /** Shader binary. */
++
++   /** Offsets in the binary of the registers that PCO_PART_VS writes to. */
++   struct util_dynarray uvsw_relocs;
+ } pco_shader;
+ 
+ /** Op info. */
+@@ -1835,6 +1838,9 @@ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+ bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
+ bool pco_nir_merge_fs_outputs(nir_shader *shader);
+ bool pco_nir_remap_fs_outputs(nir_shader *shader, pco_fs_data *fs);
++bool pco_nir_lower_fs_part_outputs(nir_shader *shader, pco_fs_data *fs);
++/** Temp that says if a fragment was discarded, see pco_fs_part_outputs. */
++#define PCO_FS_PART_DISCARD_TEMP 0
+ bool pco_nir_lower_alu(nir_shader *shader);
+ bool pco_nir_lower_atomics(nir_shader *shader, pco_data *data);
+ bool pco_nir_lower_barriers(nir_shader *shader, pco_data *data);
+@@ -1866,7 +1872,8 @@ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
+ bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data);
+ bool pco_nir_pfo(nir_shader *shader,
+                  pco_fs_data *fs,
+-                 const pco_prim_data *prim);
++                 const pco_prim_data *prim,
++                 enum pco_part part);
+ bool pco_nir_point_size(nir_shader *shader);
+ bool pco_nir_16bit_xfb(nir_shader *shader);
+ bool pco_nir_point_size_xfb(nir_shader *shader);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 56c61e9..ffe5641 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -916,6 +916,25 @@ void pco_link_nir(pco_ctx *ctx,
+    }
+ }
+ 
++/**
++ * \brief Adjusts the interpolation qualifiers of a fragment shader.
++ *
++ * pco_rev_link_nir() already does it.
++ *
++ * \param[in,out] nir NIR fragment shader.
++ */
++void pco_set_fs_interpolation(nir_shader *nir)
++{
++   nir_foreach_shader_in_variable (var, nir) {
++      if (var->data.location == VARYING_SLOT_POS ||
++          var->data.location == VARYING_SLOT_PNTC) {
++         var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
++      } else if (var->data.interpolation == INTERP_MODE_NONE) {
++         var->data.interpolation = INTERP_MODE_SMOOTH;
++      }
++   }
++}
++
+ /**
+  * \brief Performs reverse linking optimizations on consecutive NIR shader
+  * stages.
+@@ -934,15 +953,10 @@ void pco_rev_link_nir(pco_ctx *ctx,
+ {
+    const int64_t start_time = os_time_get();
+ 
+-   /* Propagate back/adjust the interpolation qualifiers. */
+-   nir_foreach_shader_in_variable (in_var, consumer) {
+-      if (in_var->data.location == VARYING_SLOT_POS ||
+-          in_var->data.location == VARYING_SLOT_PNTC) {
+-         in_var->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
+-      } else if (in_var->data.interpolation == INTERP_MODE_NONE) {
+-         in_var->data.interpolation = INTERP_MODE_SMOOTH;
+-      }
++   pco_set_fs_interpolation(consumer);
+ 
++   /* Propagate back the interpolation qualifiers. */
++   nir_foreach_shader_in_variable (in_var, consumer) {
+       nir_foreach_shader_out_variable (out_var, producer) {
+          if (!varyings_match(out_var, in_var))
+             continue;
+@@ -1222,17 +1236,24 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    NIR_PASS(_, nir, pco_nir_lower_mem_image_descs, data);
+ 
+    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+-      if (!internal)
+-         NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
++      const enum pco_part part = data->common.part;
+ 
+-      /* Alpha to coverage uses the locations of the shader, everything after
+-       * this uses the indices of the attachments.
+-       */
+-      if (data->fs.remap_outputs)
+-         NIR_PASS(_, nir, pco_nir_remap_fs_outputs, &data->fs);
++      if (!internal && part != PCO_PART_FS_EPILOG)
++         NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
+ 
+-      NIR_PASS(_, nir, pco_nir_merge_fs_outputs);
+-      NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
++      if (part == PCO_PART_FS) {
++         /* The epilog does the rest. */
++         NIR_PASS(_, nir, pco_nir_lower_fs_part_outputs, &data->fs);
++      } else {
++         /* Alpha to coverage uses the locations of the shader, everything after
++          * this uses the indices of the attachments.
++          */
++         if (data->fs.remap_outputs)
++            NIR_PASS(_, nir, pco_nir_remap_fs_outputs, &data->fs);
++
++         NIR_PASS(_, nir, pco_nir_merge_fs_outputs);
++         NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
++      }
+ 
+       /* The second source is only used by the blending. */
+       nir_foreach_shader_out_variable_safe(var, nir)
+@@ -1247,9 +1268,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+       };
+       NIR_PASS(_, nir, nir_opt_peephole_select, &peep_opts);
+       NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
+-      if (!internal)
++      if (!internal && part != PCO_PART_FS_EPILOG)
+          NIR_PASS(_, nir, pco_nir_lower_sample_mask_out);
+-      NIR_PASS(_, nir, pco_nir_pfo, &data->fs, &data->common.prim);
++      NIR_PASS(_, nir, pco_nir_pfo, &data->fs, &data->common.prim, part);
+       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
+       NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
+    } else if (nir->info.stage == MESA_SHADER_VERTEX) {
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index d34cec1..d535cbf 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -37,6 +37,7 @@ struct pfo_state {
+ 
+    pco_fs_data *fs; /** Fragment-specific data. */
+    const pco_prim_data *prim; /** How the primitives are assembled. */
++   enum pco_part part; /** Which part of the shader this is. */
+ };
+ 
+ /** Per-vertex input pass state. */
+@@ -728,7 +729,18 @@ static bool handle_early_frag(nir_shader *shader, struct pfo_state *state)
+     * after the first one? is_helper_invocation result is position-dependent (on
+     * discards)!
+     */
+-   nir_def *is_helper = nir_is_helper_invocation(&b, 1);
++   nir_def *is_helper;
++   if (state->part == PCO_PART_FS_EPILOG) {
++      /* Only the other part knows it. */
++      is_helper = nir_ine_imm(
++         &b,
++         nir_load_temp_pco(
++            &b,
++            .base = PCO_FS_PART_DISCARD_TEMP),
++         0);
++   } else {
++      is_helper = nir_is_helper_invocation(&b, 1);
++   }
+ 
+    util_dynarray_foreach (&state->stores, nir_intrinsic_instr *, store) {
+       cond_disable_frag_store(&b, *store, is_helper);
+@@ -1038,9 +1050,13 @@ static bool lower_color_write_enable(nir_builder *b,
+  * \param[in,out] shader NIR shader.
+  * \param[in,out] fs Fragment shader-specific data.
+  * \param[in] prim How the primitives are assembled.
++ * \param[in] part Which part of the shader this is.
+  * \return True if the pass made progress.
+  */
+-bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
++bool pco_nir_pfo(nir_shader *shader,
++                 pco_fs_data *fs,
++                 const pco_prim_data *prim,
++                 enum pco_part part)
+ {
+    assert(shader->info.stage == MESA_SHADER_FRAGMENT);
+ 
+@@ -1051,6 +1067,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
+    struct pfo_state state = {
+       .fs = fs,
+       .prim = prim,
++      .part = part,
+    };
+ 
+    state.loads = UTIL_DYNARRAY_INIT;
+@@ -1083,10 +1100,20 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
+    /* TODO: Move this check and others to outside the pass to align with
+     * rest of the codebase.
+     */
+-   if (!shader->info.internal)
++   if (!shader->info.internal && part != PCO_PART_FS_EPILOG)
+       progress |= lower_isp_fb(&b, &state);
+ 
+-   if (shader->info.fs.early_fragment_tests)
++   if (part == PCO_PART_FS && fs->part_outputs.discard) {
++      b.cursor = nir_after_block(
++         nir_impl_last_block(nir_shader_get_entrypoint(shader)));
++      nir_store_temp_pco(&b,
++                         nir_b2i32(&b, nir_is_helper_invocation(&b, 1)),
++                         .base = PCO_FS_PART_DISCARD_TEMP);
++      progress = true;
++   }
++
++   if (part == PCO_PART_FS_EPILOG ? fs->part_outputs.discard
++                                  : shader->info.fs.early_fragment_tests)
+       progress |= handle_early_frag(shader, &state);
+ 
+    progress |= sink_outputs(shader, &state);
+@@ -1113,7 +1140,7 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+    unsigned start_comp = nir_intrinsic_component(intr);
+    unsigned num_comps = intr->def.num_components;
+ 
+-   ASSERTED gl_vert_attrib location = nir_intrinsic_io_semantics(intr).location;
++   gl_vert_attrib location = nir_intrinsic_io_semantics(intr).location;
+    assert(location >= VERT_ATTRIB_GENERIC0 &&
+           location <= VERT_ATTRIB_GENERIC15);
+ 
+@@ -1123,6 +1150,9 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+    nir_def *attrib = state->attribs[location - VERT_ATTRIB_GENERIC0];
+    assert(attrib);
+ 
++   state->vs->attrib_comps[location] =
++      MAX2(state->vs->attrib_comps[location], start_comp + num_comps);
++
+    b->cursor = nir_before_instr(&intr->instr);
+    attrib = nir_channels(b, attrib, BITFIELD_RANGE(start_comp, num_comps));
+    nir_def_rewrite_uses(&intr->def, attrib);
+diff --git a/src/imagination/pco/pco_part.c b/src/imagination/pco/pco_part.c
+new file mode 100644
+index 0000000..ca3e18f
+--- /dev/null
++++ b/src/imagination/pco/pco_part.c
+@@ -0,0 +1,281 @@
++/*
++ * Copyright © 2026 Thalles Campagnani
++ *
++ * SPDX-License-Identifier: MIT
++ */
++
++/**
++ * \file pco_part.c
++ *
++ * \brief Shaders that are compiled in parts, to link pipelines quickly.
++ */
++
++#include "compiler/nir/nir_builder.h"
++#include "pco.h"
++#include "pco_internal.h"
++#include "util/format/u_format.h"
++
++#include <assert.h>
++#include <stdbool.h>
++
++/**
++ * \brief Returns how many temps pass the color outputs to the epilog.
++ *
++ * \param[in] outputs Color outputs.
++ * \return The number of temps.
++ */
++unsigned pco_fs_part_temps(const pco_fs_part_outputs *outputs)
++{
++   return outputs->discard +
++          (util_last_bit(outputs->locations) + outputs->dual_src) * 4;
++}
++
++/* The temps of a location don't depend on the other ones, so that the epilog can
++ * ignore some of the outputs. The first one is for the discarded fragments, if
++ * the epilog needs them.
++ */
++static unsigned output_temp(const pco_fs_part_outputs *outputs,
++                            unsigned location,
++                            bool dual_src)
++{
++   /* Only the first location can have a second source. */
++   assert(!dual_src || !location);
++   return outputs->discard +
++          (dual_src ? util_last_bit(outputs->locations) : location) * 4;
++}
++
++struct fs_part_state {
++   pco_fs_part_outputs *outputs;
++
++   nir_variable *vars[8][2];
++   uint8_t comps[8][2];
++};
++
++static bool
++lower_fs_part_output(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   struct fs_part_state *state = cb_data;
++
++   if (intr->intrinsic != nir_intrinsic_store_output)
++      return false;
++
++   const nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++   if (sem.location < FRAG_RESULT_DATA0)
++      return false;
++
++   const unsigned location = sem.location - FRAG_RESULT_DATA0;
++   const unsigned dual_src = sem.dual_source_blend_index;
++   assert(location < ARRAY_SIZE(state->vars));
++   assert(nir_src_as_uint(intr->src[1]) == 0);
++   assert(intr->src[0].ssa->bit_size == 32);
++
++   nir_variable **const var = &state->vars[location][dual_src];
++   if (!*var)
++      *var = nir_local_variable_create(b->impl, glsl_uvec4_type(), NULL);
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   const unsigned component = nir_intrinsic_component(intr);
++   nir_def *comps[4];
++   for (unsigned c = 0; c < ARRAY_SIZE(comps); ++c)
++      comps[c] = nir_undef(b, 1, 32);
++
++   unsigned mask = 0;
++   u_foreach_bit (c, nir_intrinsic_write_mask(intr)) {
++      comps[component + c] = nir_channel(b, intr->src[0].ssa, c);
++      mask |= BITFIELD_BIT(component + c);
++   }
++
++   nir_store_var(b, *var, nir_vec(b, comps, ARRAY_SIZE(comps)), mask);
++   state->comps[location][dual_src] |= mask;
++
++   nir_instr_remove(&intr->instr);
++
++   return true;
++}
++
++/**
++ * \brief Leaves the color outputs in the first temps, for the epilog.
++ *
++ * Each temp is written once, at the end of the shader.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in,out] fs Fragment shader-specific data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_fs_part_outputs(nir_shader *shader, pco_fs_data *fs)
++{
++   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
++   pco_fs_part_outputs *const outputs = &fs->part_outputs;
++   struct fs_part_state state = { .outputs = outputs };
++
++   *outputs = (pco_fs_part_outputs){ 0 };
++
++   bool progress = nir_shader_intrinsics_pass(shader,
++                                              lower_fs_part_output,
++                                              nir_metadata_control_flow,
++                                              &state);
++
++   for (unsigned location = 0; location < ARRAY_SIZE(state.vars); ++location) {
++      if (state.vars[location][0])
++         outputs->locations |= BITFIELD_BIT(location);
++      if (state.vars[location][1])
++         outputs->dual_src = true;
++   }
++
++   /* Nothing else needs to know about the discarded fragments. */
++   outputs->discard = shader->info.fs.early_fragment_tests &&
++                      shader->info.fs.uses_discard && outputs->locations;
++
++   nir_builder b = nir_builder_at(nir_after_impl(impl));
++   for (unsigned location = 0; location < ARRAY_SIZE(state.vars); ++location) {
++      for (unsigned dual_src = 0; dual_src < 2; ++dual_src) {
++         nir_variable *const var = state.vars[location][dual_src];
++         if (!var)
++            continue;
++
++         const unsigned temp = output_temp(outputs, location, dual_src);
++         nir_def *value = nir_load_var(&b, var);
++
++         u_foreach_bit (c, state.comps[location][dual_src]) {
++            nir_store_temp_pco(&b, nir_channel(&b, value, c), .base = temp + c);
++         }
++      }
++   }
++
++   nir_foreach_shader_out_variable_safe(var, shader)
++   {
++      if (var->data.location >= FRAG_RESULT_DATA0)
++         exec_node_remove(&var->node);
++   }
++
++   return nir_progress(progress, impl, nir_metadata_control_flow);
++}
++
++/**
++ * \brief Creates a shader that writes the color outputs of another one.
++ *
++ * It has to be compiled as a PCO_PART_FS_EPILOG.
++ *
++ * \param[in] outputs Color outputs.
++ * \param[in] formats Format of what each of the locations is written to.
++ * \return The NIR shader.
++ */
++nir_shader *pco_nir_fs_epilog(const pco_fs_part_outputs *outputs,
++                              const enum pipe_format formats[static 8])
++{
++   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
++                                                  pco_nir_options(),
++                                                  "fs_epilog");
++   b.shader->info.internal = false;
++
++   u_foreach_bit (location, outputs->locations) {
++      const bool dual_src = !location && outputs->dual_src;
++
++      for (unsigned index = 0; index <= dual_src; ++index) {
++         const enum pipe_format format = formats[location];
++         enum glsl_base_type type = GLSL_TYPE_FLOAT;
++
++         if (util_format_is_pure_uint(format))
++            type = GLSL_TYPE_UINT;
++         else if (util_format_is_pure_integer(format))
++            type = GLSL_TYPE_INT;
++
++         const unsigned temp = output_temp(outputs, location, index);
++         nir_def *comps[4];
++         for (unsigned c = 0; c < ARRAY_SIZE(comps); ++c)
++            comps[c] = nir_load_temp_pco(&b, .base = temp + c);
++
++         nir_variable *var = nir_variable_create(b.shader,
++                                                 nir_var_shader_out,
++                                                 glsl_vector_type(type, 4),
++                                                 NULL);
++         var->data.location = FRAG_RESULT_DATA0 + location;
++         var->data.index = index;
++
++         nir_store_var(&b, var, nir_vec(&b, comps, ARRAY_SIZE(comps)), 0xf);
++      }
++   }
++
++   nir_shader_gather_info(b.shader, b.impl);
++
++   return b.shader;
++}
++
++/* Whether the registers already have the first components of the attribute. */
++static bool format_is_raw(enum pipe_format format)
++{
++   const struct util_format_description *desc = util_format_description(format);
++
++   if (util_format_get_max_channel_size(format) != 32)
++      return false;
++
++   for (unsigned u = 0; u < desc->nr_channels; ++u) {
++      if (desc->channel[u].size != 32 || desc->swizzle[u] != PIPE_SWIZZLE_X + u)
++         return false;
++   }
++
++   return true;
++}
++
++/**
++ * \brief Checks if an attribute has to be converted.
++ *
++ * \param[in] format Format of the attribute.
++ * \param[in] comps The number of components that the shader uses.
++ * \return True if a prolog is needed.
++ */
++bool pco_format_needs_vs_prolog(enum pipe_format format, unsigned comps)
++{
++   return !format_is_raw(format) ||
++          comps > util_format_description(format)->nr_channels;
++}
++
++/**
++ * \brief Creates a shader that converts an attribute.
++ *
++ * It has to be compiled as a PCO_PART_VS_PROLOG.
++ *
++ * \param[in] format Format of the attribute.
++ * \param[in] base First register of the attribute.
++ * \param[in] comps The number of components that have to be converted.
++ * \return The NIR shader.
++ */
++nir_shader *
++pco_nir_vs_prolog(enum pipe_format format, unsigned base, unsigned comps)
++{
++   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX,
++                                                  pco_nir_options(),
++                                                  "vs_prolog");
++   const nir_alu_type type = util_format_is_pure_integer(format)
++                                ? nir_type_uint32
++                                : nir_type_float32;
++   const unsigned dwords =
++      DIV_ROUND_UP(util_format_get_blocksize(format), sizeof(uint32_t));
++   nir_def *packed[4];
++
++   assert(dwords <= ARRAY_SIZE(packed));
++   assert(comps > 0 && comps <= 4);
++
++   for (unsigned u = 0; u < ARRAY_SIZE(packed); ++u) {
++      packed[u] = u < dwords ? nir_load_vtxin_pco(&b, 1, nir_imm_int(&b, base + u))
++                             : nir_imm_int(&b, 0);
++   }
++
++   nir_def *value = pco_nir_unpack_format(&b, packed, type, format, 4);
++
++   /* Only what isn't there yet. A single instruction writes all of it, after
++    * everything has been read.
++    */
++   const unsigned first =
++      format_is_raw(format) ? util_format_description(format)->nr_channels : 0;
++   assert(first < comps);
++
++   nir_store_vtxin_pco(&b,
++                       nir_channels(&b,
++                                    value,
++                                    BITFIELD_RANGE(first, comps - first)),
++                       .base = base + first);
++
++   return b.shader;
++}
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index 815c88c..58a3dfd 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -58,6 +58,10 @@ typedef struct _pco_ra_ctx {
+    unsigned allocable_interns;
+ 
+    unsigned temp_alloc_offset;
++
++   /** First temps, that the parts of a fragment shader use between them. */
++   unsigned reserved_temps;
++
+    unsigned spilled_temps;
+ 
+    pco_ref spill_inst_addr_comps[2];
+@@ -832,20 +836,26 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+       return false;
+    }
+    if (!allocated || force_spill) {
+-      if (ctx->state < PCO_RA_CTX_STATE_SPILLING && !ctx->temp_alloc_offset) {
+-         ctx->spill_inst_addr_comps[0] = pco_ref_hwreg(0, PCO_REG_CLASS_TEMP);
+-         ctx->spill_inst_addr_comps[1] = pco_ref_hwreg(1, PCO_REG_CLASS_TEMP);
++      if (ctx->state < PCO_RA_CTX_STATE_SPILLING &&
++          ctx->temp_alloc_offset == ctx->reserved_temps) {
++         const unsigned base = ctx->reserved_temps;
++
++         ctx->spill_inst_addr_comps[0] =
++            pco_ref_hwreg(base, PCO_REG_CLASS_TEMP);
++         ctx->spill_inst_addr_comps[1] =
++            pco_ref_hwreg(base + 1, PCO_REG_CLASS_TEMP);
+ 
+-         ctx->spill_addr_comps[0] = pco_ref_hwreg(2, PCO_REG_CLASS_TEMP);
+-         ctx->spill_addr_comps[1] = pco_ref_hwreg(3, PCO_REG_CLASS_TEMP);
++         ctx->spill_addr_comps[0] = pco_ref_hwreg(base + 2, PCO_REG_CLASS_TEMP);
++         ctx->spill_addr_comps[1] = pco_ref_hwreg(base + 3, PCO_REG_CLASS_TEMP);
+ 
+-         ctx->spill_data = pco_ref_hwreg(4, PCO_REG_CLASS_TEMP);
++         ctx->spill_data = pco_ref_hwreg(base + 4, PCO_REG_CLASS_TEMP);
+ 
+-         ctx->spill_addr = pco_ref_hwreg_vec(2, PCO_REG_CLASS_TEMP, 2);
+-         ctx->spill_addr_data = pco_ref_hwreg_vec(2, PCO_REG_CLASS_TEMP, 3);
++         ctx->spill_addr = pco_ref_hwreg_vec(base + 2, PCO_REG_CLASS_TEMP, 2);
++         ctx->spill_addr_data =
++            pco_ref_hwreg_vec(base + 2, PCO_REG_CLASS_TEMP, 3);
+ 
+          ctx->allocable_temps -= 5;
+-         ctx->temp_alloc_offset = 5;
++         ctx->temp_alloc_offset += 5;
+ 
+          setup_spill_base(func->parent_shader, ctx->spill_inst_addr_comps);
+          ctx->state = PCO_RA_CTX_STATE_SPILLING;
+@@ -1180,12 +1190,25 @@ bool pco_ra(pco_shader *shader)
+    /* FIXME: Temporarily disable vtxin allocation due to vec handling bug. */
+    hw_vtxins = 0;
+ 
++   const unsigned reserved_temps =
++      shader->stage == MESA_SHADER_FRAGMENT &&
++            (shader->data.common.part == PCO_PART_FS ||
++             shader->data.common.part == PCO_PART_FS_EPILOG)
++         ? pco_fs_part_temps(&shader->data.fs.part_outputs)
++         : 0;
++
++   /* A few temps are always needed. */
++   if (reserved_temps + 8 > opt_temps)
++      alloc_max = true;
++
+    /* TODO: different number of temps available if preamble/phase change. */
+    /* TODO: different number of temps available if barriers are in use. */
+    /* TODO: support for internal registers. */
+    pco_ra_ctx ctx = {
+       .allocable_vtxins = hw_vtxins,
+       .allocable_interns = 0,
++      .temp_alloc_offset = reserved_temps,
++      .reserved_temps = reserved_temps,
+    };
+ 
+    if (shader->stage == MESA_SHADER_COMPUTE) {
+@@ -1229,10 +1252,10 @@ bool pco_ra(pco_shader *shader)
+          continue;
+ 
+       ctx.state = PCO_RA_CTX_STATE_OPTIMAL;
+-      ctx.allocable_temps = opt_temps;
++      ctx.allocable_temps = opt_temps - MIN2(opt_temps, reserved_temps);
+       if (alloc_max) {
+          ctx.state = PCO_RA_CTX_STATE_MAXIMUM;
+-         ctx.allocable_temps = max_temps;
++         ctx.allocable_temps = max_temps - reserved_temps;
+       }
+       progress |= preproc_vecs(func);
+       while (ctx.state != PCO_RA_CTX_STATE_DONE) {
+@@ -1241,11 +1264,12 @@ bool pco_ra(pco_shader *shader)
+             /* Fallback to maximum temp allocation in case optimal allocation
+              * fails
+              */
+-            ctx.allocable_temps = max_temps;
++            ctx.allocable_temps = max_temps - reserved_temps;
+             ctx.state = PCO_RA_CTX_STATE_MAXIMUM;
+          }
+       }
+-      shader->data.common.temps = MAX2(shader->data.common.temps, func->temps);
++      shader->data.common.temps =
++         MAX3(shader->data.common.temps, func->temps, reserved_temps);
+       shader->data.common.vtxins =
+          MAX2(shader->data.common.vtxins, func->vtxins);
+    }
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index 8a582b5..3460548 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -2662,6 +2662,32 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+       instr = trans_load_reg(tctx, intr, dest, src[0], PCO_REG_CLASS_VTXIN);
+       break;
+ 
++   case nir_intrinsic_store_vtxin_pco: {
++      const unsigned chans = pco_ref_get_chans(src[0]);
++
++      instr = pco_mov(&tctx->b,
++                      pco_ref_hwreg_vec(nir_intrinsic_base(intr),
++                                        PCO_REG_CLASS_VTXIN,
++                                        chans),
++                      src[0],
++                      .rpt = chans);
++      break;
++   }
++
++   case nir_intrinsic_load_temp_pco:
++      instr =
++         pco_mov(&tctx->b,
++                 dest,
++                 pco_ref_hwreg(nir_intrinsic_base(intr), PCO_REG_CLASS_TEMP));
++      break;
++
++   case nir_intrinsic_store_temp_pco:
++      instr =
++         pco_mov(&tctx->b,
++                 pco_ref_hwreg(nir_intrinsic_base(intr), PCO_REG_CLASS_TEMP),
++                 src[0]);
++      break;
++
+    case nir_intrinsic_load_coeff_pco:
+       instr = trans_load_reg(tctx, intr, dest, src[0], PCO_REG_CLASS_COEFF);
+       break;
+-- 
+2.47.3
+
