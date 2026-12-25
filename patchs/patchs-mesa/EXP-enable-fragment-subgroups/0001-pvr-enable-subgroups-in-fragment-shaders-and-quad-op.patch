@@ -1,0 +1,38 @@
+From 7b09613a6c1dd32e2b0636d31660752bb9595530 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 04:51:06 -0300
+Subject: [PATCH] pvr: enable subgroups in fragment shaders, and quad
+ operations
+
+The Roadmap 2022 profile requires both.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 7385b97..6ecfe2c 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -968,7 +968,8 @@ static bool pvr_physical_device_get_properties(
+ 
+       /* Vulkan 1.1 */
+       .subgroupSize = ROGUE_MAX_INSTANCES_PER_TASK,
+-      .subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT,
++      .subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT |
++                                 VK_SHADER_STAGE_FRAGMENT_BIT,
+       .subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT |
+                                      VK_SUBGROUP_FEATURE_VOTE_BIT |
+                                      VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+@@ -976,6 +977,7 @@ static bool pvr_physical_device_get_properties(
+                                      VK_SUBGROUP_FEATURE_SHUFFLE_BIT |
+                                      VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
+                                      VK_SUBGROUP_FEATURE_CLUSTERED_BIT |
++                                     VK_SUBGROUP_FEATURE_QUAD_BIT |
+                                      VK_SUBGROUP_FEATURE_ROTATE_BIT |
+                                      VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT,
+       .subgroupQuadOperationsInAllStages = false,
+-- 
+2.47.3
+

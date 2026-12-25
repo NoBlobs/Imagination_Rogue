@@ -1,0 +1,494 @@
+From f446b977f44127a8cdd7ea84a7728f93c12ccc7c Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 04:51:06 -0300
+Subject: [PATCH] pco, nir: support subgroups in fragment shaders, and quad
+ operations
+
+The subgroup operations use the shared memory, which fragment shaders don't
+have. The link register is common to the instances of a task, and only the first
+instance that runs setl writes it. So a loop over the active instances can give
+the value of each one to all of the others.
+
+The operations with the other fragments of a quad use the fine derivatives of
+the two halves of the value, which are exact. In compute shaders they are
+shuffles.
+
+Not advertised yet.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/compiler/nir/nir_divergence_analysis.c |   1 +
+ src/compiler/nir/nir_intrinsics.py         |   5 +
+ src/imagination/pco/pco_nir.c              |   5 +-
+ src/imagination/pco/pco_nir_io.c           |   4 +
+ src/imagination/pco/pco_nir_sync.c         | 366 +++++++++++++++++++++
+ src/imagination/pco/pco_trans_nir.c        |   8 +
+ 6 files changed, 388 insertions(+), 1 deletion(-)
+
+diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
+index 64f0969..c413562 100644
+--- a/src/compiler/nir/nir_divergence_analysis.c
++++ b/src/compiler/nir/nir_divergence_analysis.c
+@@ -1227,6 +1227,7 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
+    case nir_intrinsic_trace_ray_intel:
+    case nir_intrinsic_smp_write_pco:
+    case nir_intrinsic_load_instance_num_pco:
++   case nir_intrinsic_load_link_pco:
+    case nir_intrinsic_load_savmsk_vm_pco:
+       is_divergent = true;
+       break;
+diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
+index 3d734a7..be1b916 100644
+--- a/src/compiler/nir/nir_intrinsics.py
++++ b/src/compiler/nir/nir_intrinsics.py
+@@ -3480,6 +3480,11 @@ intrinsic("dma_ld_shregs_pco", src_comp=[2, 1, 1], bit_sizes=[32])
+ # dma_st_shregs_pco(address, burst_len, shreg_offset, emit_idf)
+ intrinsic("dma_st_shregs_pco", src_comp=[2, 1, 1], indices=[FLAGS], bit_sizes=[32])
+ 
++# The link register is common to the instances of a task. Only the first instance
++# that runs store_link_pco writes it. It holds 31 bits.
++intrinsic("store_link_pco", src_comp=[1], bit_sizes=[32])
++intrinsic("load_link_pco", dest_comp=1, bit_sizes=[32])
++
+ intrinsic("load_tile_coord_pco", dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[COMPONENT], bit_sizes=[32])
+ 
+ intrinsic("load_fs_coeffs_pco", dest_comp=3, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[COMPONENT, IO_SEMANTICS], bit_sizes=[32])
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index ffe5641..f686018 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -666,9 +666,12 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+          .lower_vote_feq = true,
+          .lower_vote_ieq = true,
+          .lower_vote_bool_eq = true,
+-         .lower_read_first_invocation = true,
++         .lower_read_first_invocation =
++            nir->info.stage != MESA_SHADER_FRAGMENT,
+          .lower_subgroup_masks = true,
+          .lower_relative_shuffle = true,
++         /* The fragment shaders use the derivatives. */
++         .lower_quad = nir->info.stage != MESA_SHADER_FRAGMENT,
+          .lower_quad_vote = true,
+          .lower_elect = true,
+          .lower_rotate_to_shuffle = true,
+diff --git a/src/imagination/pco/pco_nir_io.c b/src/imagination/pco/pco_nir_io.c
+index 4346827..8f09135 100644
+--- a/src/imagination/pco/pco_nir_io.c
++++ b/src/imagination/pco/pco_nir_io.c
+@@ -386,6 +386,10 @@ static unsigned small_int_bit_size(const nir_instr *instr, UNUSED void *cb_data)
+       case nir_intrinsic_read_invocation:
+       case nir_intrinsic_read_first_invocation:
+       case nir_intrinsic_shuffle:
++      case nir_intrinsic_quad_broadcast:
++      case nir_intrinsic_quad_swap_horizontal:
++      case nir_intrinsic_quad_swap_vertical:
++      case nir_intrinsic_quad_swap_diagonal:
+       case nir_intrinsic_reduce:
+       case nir_intrinsic_inclusive_scan:
+       case nir_intrinsic_exclusive_scan:
+diff --git a/src/imagination/pco/pco_nir_sync.c b/src/imagination/pco/pco_nir_sync.c
+index e94bf80..baaf13f 100644
+--- a/src/imagination/pco/pco_nir_sync.c
++++ b/src/imagination/pco/pco_nir_sync.c
+@@ -702,6 +702,365 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
+    return true;
+ }
+ 
++/**
++ * \brief Gives the value of one instance to all of the active ones.
++ *
++ * Fragment shaders have no shared memory, so this uses the link register, which
++ * is common to the instances of the task.
++ *
++ * \param[in] b NIR builder.
++ * \param[in] value The value, of 32 or 64 bits.
++ * \param[in] owner True in the instance that has the value, or NULL for the
++ *                  first active one.
++ * \return The value.
++ */
++static nir_def *link_broadcast(nir_builder *b, nir_def *value, nir_def *owner)
++{
++   if (value->bit_size == 64) {
++      nir_def *lo = nir_unpack_64_2x32_split_x(b, value);
++      nir_def *hi = nir_unpack_64_2x32_split_y(b, value);
++
++      lo = link_broadcast(b, lo, owner);
++      hi = link_broadcast(b, hi, owner);
++
++      return nir_pack_64_2x32_split(b, lo, hi);
++   }
++
++   assert(value->bit_size == 32);
++
++   /* The register doesn't hold 32 bits. */
++   nir_def *halves[] = {
++      nir_iand_imm(b, value, 0xffff),
++      nir_ushr_imm(b, value, 16),
++   };
++
++   for (unsigned h = 0; h < ARRAY_SIZE(halves); ++h) {
++      nir_if *nif = owner ? nir_push_if(b, owner) : NULL;
++      nir_store_link_pco(b, halves[h]);
++      if (nif)
++         nir_pop_if(b, nif);
++
++      halves[h] = nir_load_link_pco(b);
++   }
++
++   return nir_ior(b, halves[0], nir_ishl_imm(b, halves[1], 16));
++}
++
++/** Loop over the active instances of the task. */
++struct instance_loop {
++   nir_loop *loop;
++   nir_variable *pending;
++   nir_def *num; /** Number of the current instance, the same in all of them. */
++   nir_def *is_current; /** True in the current instance. */
++};
++
++/**
++ * \brief Starts a loop over the active instances.
++ *
++ * \param[in] b NIR builder.
++ * \param[in] filter True in the instances to visit, or NULL for all of them.
++ * \return The loop.
++ */
++static struct instance_loop push_instance_loop(nir_builder *b, nir_def *filter)
++{
++   struct instance_loop l;
++
++   l.pending =
++      nir_local_variable_create(b->impl, glsl_bool_type(), "instance_pending");
++   nir_variable *count_var =
++      nir_local_variable_create(b->impl, glsl_uint_type(), "instance_count");
++
++   nir_store_var(b, l.pending, filter ? filter : nir_imm_true(b), 1);
++   nir_store_var(b, count_var, nir_imm_int(b, 0), 1);
++
++   nir_def *instance_num = nir_load_instance_num_pco(b);
++
++   l.loop = nir_push_loop(b);
++
++   /* This number stays if no instance is pending. */
++   nir_store_link_pco(b, nir_imm_int(b, ROGUE_MAX_INSTANCES_PER_TASK));
++
++   nir_if *nif = nir_push_if(b, nir_load_var(b, l.pending));
++   {
++      nir_store_link_pco(b, instance_num);
++   }
++   nir_pop_if(b, nif);
++
++   l.num = nir_load_link_pco(b);
++
++   /* The count ends the loop if the hardware ignored the writes, e.g. because
++    * there are only helper invocations.
++    */
++   nir_def *count = nir_load_var(b, count_var);
++   nir_break_if(b,
++                nir_ior(b,
++                        nir_uge_imm(b, l.num, ROGUE_MAX_INSTANCES_PER_TASK),
++                        nir_uge_imm(b, count, ROGUE_MAX_INSTANCES_PER_TASK)));
++   nir_store_var(b, count_var, nir_iadd_imm(b, count, 1), 1);
++
++   l.is_current = nir_ieq(b, instance_num, l.num);
++
++   return l;
++}
++
++static void pop_instance_loop(nir_builder *b, struct instance_loop *l)
++{
++   nir_store_var(b,
++                 l->pending,
++                 nir_iand(b,
++                          nir_load_var(b, l->pending),
++                          nir_inot(b, l->is_current)),
++                 1);
++   nir_pop_loop(b, l->loop);
++}
++
++static nir_def *lower_fs_ballot(nir_builder *b, nir_def *value)
++{
++   nir_variable *ballot =
++      nir_local_variable_create(b->impl, glsl_uint_type(), "ballot");
++   nir_store_var(b, ballot, nir_imm_int(b, 0), 1);
++
++   struct instance_loop l = push_instance_loop(b, value);
++   {
++      nir_def *bit = nir_ishl(b, nir_imm_int(b, 1), l.num);
++      nir_store_var(b, ballot, nir_ior(b, nir_load_var(b, ballot), bit), 1);
++   }
++   pop_instance_loop(b, &l);
++
++   return nir_load_var(b, ballot);
++}
++
++static nir_def *lower_fs_shuffle(nir_builder *b, nir_def *value, nir_def *index)
++{
++   nir_variable *result =
++      nir_local_variable_create(b->impl,
++                                glsl_uintN_t_type(value->bit_size),
++                                "shuffle_result");
++   nir_store_var(b, result, nir_imm_intN_t(b, 0, value->bit_size), 1);
++
++   struct instance_loop l = push_instance_loop(b, NULL);
++   {
++      nir_def *current = link_broadcast(b, value, l.is_current);
++
++      nir_store_var(b,
++                    result,
++                    nir_bcsel(b,
++                              nir_ieq(b, index, l.num),
++                              current,
++                              nir_load_var(b, result)),
++                    1);
++   }
++   pop_instance_loop(b, &l);
++
++   return nir_load_var(b, result);
++}
++
++static nir_def *lower_fs_reduction(nir_builder *b, nir_intrinsic_instr *intr)
++{
++   nir_def *value = intr->src[0].ssa;
++   const unsigned bit_size = value->bit_size;
++   const nir_op reduction_op = nir_intrinsic_reduction_op(intr);
++   nir_def *instance_num = nir_load_instance_num_pco(b);
++
++   nir_variable *accum_var =
++      nir_local_variable_create(b->impl,
++                                glsl_uintN_t_type(bit_size),
++                                "reduction_accum");
++   nir_store_var(b,
++                 accum_var,
++                 reduction_op_init_val(reduction_op, b, bit_size),
++                 1);
++
++   struct instance_loop l = push_instance_loop(b, NULL);
++   {
++      nir_def *current = link_broadcast(b, value, l.is_current);
++      nir_def *accum = nir_load_var(b, accum_var);
++      nir_def *included;
++
++      switch (intr->intrinsic) {
++      case nir_intrinsic_reduce: {
++         const unsigned cluster_size = nir_intrinsic_cluster_size(intr);
++
++         included = cluster_size ? nir_ieq(b,
++                                           nir_udiv_imm(b, l.num, cluster_size),
++                                           nir_udiv_imm(b,
++                                                        instance_num,
++                                                        cluster_size))
++                                 : nir_imm_true(b);
++         break;
++      }
++
++      case nir_intrinsic_inclusive_scan:
++         included = nir_uge(b, instance_num, l.num);
++         break;
++
++      case nir_intrinsic_exclusive_scan:
++         included = nir_ult(b, l.num, instance_num);
++         break;
++
++      default:
++         UNREACHABLE("Unexpected intrinsic.");
++      }
++
++      nir_store_var(
++         b,
++         accum_var,
++         nir_bcsel(b,
++                   included,
++                   do_reduction_op(b, reduction_op, accum, current),
++                   accum),
++         1);
++   }
++   pop_instance_loop(b, &l);
++
++   return nir_load_var(b, accum_var);
++}
++
++/**
++ * \brief Reads the value of the other fragment of the row or column.
++ *
++ * The difference between the two fragments of the quad is a fine derivative,
++ * which is exact for integers of 16 bits.
++ *
++ * \param[in] b NIR builder.
++ * \param[in] value The value, of 32 bits.
++ * \param[in] coord_bit Position of this fragment in the row or column, 0 or 1.
++ * \param[in] is_y True for the column.
++ * \return The value of the other fragment.
++ */
++static nir_def *
++quad_neighbor(nir_builder *b, nir_def *value, nir_def *coord_bit, bool is_y)
++{
++   nir_def *halves[] = {
++      nir_iand_imm(b, value, 0xffff),
++      nir_ushr_imm(b, value, 16),
++   };
++
++   for (unsigned h = 0; h < ARRAY_SIZE(halves); ++h) {
++      nir_def *half = nir_u2f32(b, halves[h]);
++      nir_def *diff = is_y ? nir_ddy_fine(b, half) : nir_ddx_fine(b, half);
++
++      diff =
++         nir_bcsel(b, nir_ine_imm(b, coord_bit, 0), nir_fneg(b, diff), diff);
++      halves[h] = nir_f2u32(b, nir_fadd(b, half, diff));
++   }
++
++   return nir_ior(b, halves[0], nir_ishl_imm(b, halves[1], 16));
++}
++
++static nir_def *lower_fs_quad(nir_builder *b, nir_intrinsic_instr *intr)
++{
++   nir_def *value = intr->src[0].ssa;
++
++   /* The tiles have an even size. */
++   nir_def *coord =
++      nir_iand_imm(b, nir_f2u32(b, nir_load_tile_coord_pco(b, 2)), 1);
++   nir_def *x = nir_channel(b, coord, 0);
++   nir_def *y = nir_channel(b, coord, 1);
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_quad_swap_horizontal:
++      return quad_neighbor(b, value, x, false);
++
++   case nir_intrinsic_quad_swap_vertical:
++      return quad_neighbor(b, value, y, true);
++
++   case nir_intrinsic_quad_swap_diagonal:
++      return quad_neighbor(b, quad_neighbor(b, value, x, false), y, true);
++
++   case nir_intrinsic_quad_broadcast: {
++      nir_def *index = nir_u2u32(b, intr->src[1].ssa);
++      nir_def *index_x = nir_iand_imm(b, index, 1);
++      nir_def *index_y = nir_iand_imm(b, nir_ushr_imm(b, index, 1), 1);
++
++      value = nir_bcsel(b,
++                        nir_ieq(b, x, index_x),
++                        value,
++                        quad_neighbor(b, value, x, false));
++      return nir_bcsel(b,
++                       nir_ieq(b, y, index_y),
++                       value,
++                       quad_neighbor(b, value, y, true));
++   }
++
++   default:
++      break;
++   }
++
++   UNREACHABLE("Unexpected intrinsic.");
++}
++
++static bool lower_fs_subgroup_intrinsic(nir_builder *b,
++                                        nir_intrinsic_instr *intr,
++                                        UNUSED void *cb_data)
++{
++   nir_def *new_def;
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_subgroup_size:
++      new_def = nir_imm_int(b, ROGUE_MAX_INSTANCES_PER_TASK);
++      break;
++
++   case nir_intrinsic_load_subgroup_invocation:
++      new_def = nir_load_instance_num_pco(b);
++      break;
++
++   case nir_intrinsic_ballot:
++   case nir_intrinsic_ballot_relaxed:
++      new_def = lower_fs_ballot(b, intr->src[0].ssa);
++      break;
++
++   case nir_intrinsic_read_invocation:
++   case nir_intrinsic_read_first_invocation:
++   case nir_intrinsic_shuffle:
++   case nir_intrinsic_quad_broadcast:
++   case nir_intrinsic_quad_swap_horizontal:
++   case nir_intrinsic_quad_swap_vertical:
++   case nir_intrinsic_quad_swap_diagonal: {
++      nir_def *value = intr->src[0].ssa;
++      const bool is_bool = value->bit_size == 1;
++
++      if (is_bool) {
++         value = nir_b2i32(b, value);
++         nir_src_rewrite(&intr->src[0], value);
++      }
++
++      if (intr->intrinsic == nir_intrinsic_read_invocation) {
++         nir_def *owner =
++            nir_ieq(b, nir_load_instance_num_pco(b), intr->src[1].ssa);
++         new_def = link_broadcast(b, value, owner);
++      } else if (intr->intrinsic == nir_intrinsic_read_first_invocation) {
++         new_def = link_broadcast(b, value, NULL);
++      } else if (intr->intrinsic == nir_intrinsic_shuffle) {
++         new_def = lower_fs_shuffle(b, value, intr->src[1].ssa);
++      } else {
++         new_def = lower_fs_quad(b, intr);
++      }
++
++      if (is_bool)
++         new_def = nir_ine_imm(b, new_def, 0);
++      break;
++   }
++
++   case nir_intrinsic_reduce:
++   case nir_intrinsic_inclusive_scan:
++   case nir_intrinsic_exclusive_scan:
++      new_def = lower_fs_reduction(b, intr);
++      break;
++
++   default:
++      return false;
++   }
++
++   assert(new_def->num_components == 1 &&
++          new_def->bit_size == intr->def.bit_size);
++   nir_def_rewrite_uses(&intr->def, new_def);
++   nir_instr_remove(&intr->instr);
++   return true;
++}
++
+ bool pco_nir_lower_subgroups(nir_shader *shader)
+ {
+    if (shader->info.internal)
+@@ -710,6 +1069,13 @@ bool pco_nir_lower_subgroups(nir_shader *shader)
+    assert(!shader->info.api_subgroup_size ||
+           shader->info.api_subgroup_size == ROGUE_MAX_INSTANCES_PER_TASK);
+ 
++   if (shader->info.stage == MESA_SHADER_FRAGMENT) {
++      return nir_shader_intrinsics_pass(shader,
++                                        lower_fs_subgroup_intrinsic,
++                                        nir_metadata_none,
++                                        NULL);
++   }
++
+    struct subgroup_state state = { 0 };
+    return nir_shader_intrinsics_pass(shader,
+                                      lower_subgroup_intrinsic,
+diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
+index 3460548..d09549a 100644
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -3240,6 +3240,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+       instr = pco_savl(&tctx->b, dest);
+       break;
+ 
++   case nir_intrinsic_store_link_pco:
++      instr = pco_setl(&tctx->b, src[0]);
++      break;
++
++   case nir_intrinsic_load_link_pco:
++      instr = pco_savl(&tctx->b, dest);
++      break;
++
+    case nir_intrinsic_first_invocation:
+       instr = trans_subgroup_first_invocation(tctx, dest);
+       break;
+-- 
+2.47.3
+

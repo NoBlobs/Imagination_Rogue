@@ -9,13 +9,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #define FN(X)                                                                                           \
   X(vkGetPhysicalDeviceMemoryProperties)                                                                \
-  X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties) X(vkCreateDevice)                    \
+  X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceProperties2) X(vkCreateDevice)                    \
       X(vkEnumerateDeviceExtensionProperties) X(vkEnumeratePhysicalDevices) X(vkGetDeviceProcAddr)      \
           X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceSparseImageFormatProperties) \
               X(vkGetPhysicalDeviceImageFormatProperties)
@@ -4035,6 +4036,263 @@ static void tests12(void) {
   if (want("xfb-16bit", v11.storageInputOutput16 && v12.shaderFloat16 && F.shaderInt16 && xfb_on)) t_xfb16();
   if (want("partial", 1)) t_partial();
 }
+// subgroups in fragment shaders, and quad operations
+static uint32_t sgval(uint32_t i) { return (i + 1) * 2654435761u; }
+static uint32_t fbits(float f) {
+  uint32_t u;
+  memcpy(&u, &f, 4);
+  return u;
+}
+// The results of one invocation. A bit of known: the result is defined.
+static uint32_t sgwant(int types, int mode, uint32_t act, uint32_t id, const uint32_t* quad, uint32_t* r) {
+  uint32_t known = 0x1fff, v[32], cb = 0, me = sgval(id);
+  int first = ffs(act) - 1, n = 0;
+  for (int i = 0; i < 32; i++) {
+    v[i] = sgval(i);
+    if (act >> i & 1) cb |= (v[i] >> 18 & 1) << i, n++;
+  }
+#define ACT(i) (act >> (i) & 1)
+#define EACH for (int i = 0; i < 32; i++) if (ACT(i))
+#define SRC(k, i) (((i) < 32 && ACT(i)) ? (r[k] = v[i]) : (known &= ~(1u << (k))))
+  memset(r, 0, 13 * 4);
+  uint32_t w[4], q0 = 0;
+  for (int i = 0; i < 4; i++) {
+    w[i] = sgval(quad[i] + 1000);
+    if (quad[i] == quad[4]) q0 = i;
+  }
+  if (types) {
+    uint64_t add = 0, mx = 0, l[32], x = (uint64_t)w[q0 ^ 3] << 32 | (uint32_t)~w[q0 ^ 3];
+    uint32_t a8 = 0, m16 = 0xffff;
+    float f = 0;
+    for (int i = 0; i < 32; i++) l[i] = (uint64_t)v[i] << 32 | (v[i] ^ 0xffff0000u);
+    EACH {
+      add += l[i];
+      if (l[i] > mx) mx = l[i];
+      f += i;
+      a8 += v[i];
+      if ((v[i] >> 7 & 0xffff) < m16) m16 = v[i] >> 7 & 0xffff;
+    }
+    memcpy(r, &add, 8);
+    memcpy(r + 2, &l[first], 8);
+    memcpy(r + 4, &mx, 8);
+    memcpy(r + 6, &x, 8);
+    r[8] = fbits(f);
+    r[9] = (a8 & 0xff) | m16 << 16;
+    r[10] = (w[q0 ^ 1] & 0xff) | (v[id ^ 1] & 0xffff) << 16;
+    if (!ACT(id ^ 1)) known &= ~(1u << 10);
+    memcpy(r + 11, &l[id ^ 2], 8);
+    if (!ACT(id ^ 2)) known &= ~(3u << 11);
+  } else if (mode == 0) {
+    r[0] = id == first;
+    r[1] = cb;
+    r[2] = !!cb | (cb == act) << 1 | (!cb || cb == act) << 2 | 1 << 3 | 1 << 4 | (n == 1) << 5 |
+           (0xf0f0f0f0u >> id & 1) << 6;
+    r[3] = v[first];
+    SRC(4, 3);
+    SRC(5, 31 - id);
+    SRC(6, id ^ 5);
+    SRC(7, id - 1);
+    SRC(8, id + 2);
+    SRC(9, (id + 3) & 31);
+    r[10] = __builtin_popcount(cb & (2u << id) - 1) | __builtin_popcount(cb & (1u << id) - 1) << 8 |
+            __builtin_popcount(cb) << 16;
+    if (!ACT(id ^ 1) || !ACT(2)) known &= ~(1u << 11);
+    r[11] = (cb >> (id ^ 1) & 1) | (cb >> 2 & 1) << 1;
+    SRC(12, (id & ~3) | ((id + 1) & 3));
+  } else if (mode == 1) {
+    r[1] = r[9] = -1u;
+    r[3] = 1;
+    r[4] = -1u;
+    EACH {
+      r[0] += v[i];
+      if (v[i] < r[1]) r[1] = v[i];
+      if (v[i] > r[2]) r[2] = v[i];
+      r[3] *= v[i] | 1;
+      r[4] &= v[i] | 0xffff;
+      r[5] |= v[i] & 0x11111111;
+      r[6] ^= v[i];
+      if (i <= id) r[7] += v[i], r[10] ^= v[i];
+      if (i < id) {
+        r[8] += v[i];
+        if (v[i] < r[9]) r[9] = v[i];
+      }
+      if (i / 4 == id / 4) r[11] += v[i];
+      if (i / 8 == id / 8 && v[i] > r[12]) r[12] = v[i];
+    }
+  } else if (mode == 2) {
+    float add = 0, mn = INFINITY, mx = -INFINITY, ea = 0, mul = 1, cm = INFINITY;
+    int32_t imn = INT32_MAX, imx = INT32_MIN, iimn = INT32_MAX, eimx = INT32_MIN;
+    EACH {
+      float f = i - 7.5f;
+      add += f;
+      mn = fminf(mn, f);
+      mx = fmaxf(mx, -f);
+      if (i < id) ea += f;
+      if (i <= id) mul *= i & 1 ? 2.f : -1.f;
+      if (i / 2 == id / 2) cm = fminf(cm, f);
+      int32_t s = v[i];
+      if (s < imn) imn = s;
+      if (s > imx) imx = s;
+      if (i <= id && s < iimn) iimn = s;
+      if (i < id && s > eimx) eimx = s;
+    }
+    uint32_t t[13] = {fbits(add), fbits(mn), fbits(mx), fbits(ea), fbits(mul), imn, imx, iimn, eimx, fbits(cm),
+                      !!cb | (cb == act) << 1 | (__builtin_popcount(cb) & 1) << 2,
+                      (__builtin_popcount(cb & 15u << (id & ~3)) & 1) | !!(cb & (2u << id) - 1) << 1,
+                      v[first] + ~v[first] * 3 + (v[first] >> 3) * 5};
+    memcpy(r, t, sizeof t);
+  } else {
+#define B(i) (w[i] >> 19 & 1)
+    memcpy(r, w, 16);
+    r[4] = w[q0 ^ 1];
+    r[5] = w[q0 ^ 2];
+    r[6] = w[q0 ^ 3];
+    r[7] = fbits((float)(int32_t)w[q0 ^ 1] * 0.37f);
+    r[8] = fbits((float)quad[q0 ^ 3] * 0.125f);
+    r[9] = fbits(-(float)quad[q0 ^ 3]);
+    r[10] = B(q0 ^ 1) | B(q0 ^ 2) << 1 | B(q0 ^ 3) << 2 | B(2) << 3;
+#undef B
+    known &= ~(1u << 11);
+  }
+#undef ACT
+#undef EACH
+#undef SRC
+  return known;
+}
+// stage: 0 compute, 1 fragments, 2 samples. shape: 0 the whole image, 1 triangles.
+static int sgcheck(const uint32_t* o, int stage, int shape, int types, int mode, int context, char* m) {
+  int N = stage == 2 ? 64 * 64 * 4 : 4096, ran = 0, nsub = 0, badid = 0, badact = 0, badres = 0, order = 0;
+  static uint32_t ids[65536 + 1], live[65536 + 1];
+  uint32_t which = 0;
+  memset(ids, 0, sizeof ids);
+  memset(live, 0, sizeof live);
+  for (int i = 0; i < N; i++) {
+    const uint32_t* e = o + i * 16;
+    if (!e[0]) continue;
+    ran++;
+    if (e[0] > 65536 || e[1] >> 8 != 32 || (e[1] & 255) > 31) {
+      badid++;
+      continue;
+    }
+    uint32_t b = 1u << (e[1] & 255);
+    badid += !!(ids[e[0]] & b);
+    nsub += !ids[e[0]];
+    ids[e[0]] |= b;
+    if (e[2]) live[e[0]] |= b;
+  }
+  for (int i = 0; i < N && !badid; i++) {
+    const uint32_t* e = o + i * 16;
+    if (!e[0]) continue;
+    uint32_t id = e[1] & 255, quad[5], r[13];
+    int in = context == 0 ? 1 : context == 1 ? ((id >> 2) * 5 & 7) > 2 : (id >> 2) % 3 >= 1;
+    if (!in || !e[2]) {
+      badact += in != !!e[2];
+      continue;
+    }
+    // the helper invocations can be active, but only in the triangles
+    badact += (e[2] & live[e[0]]) != live[e[0]] || (!shape && e[2] != live[e[0]]);
+    int k = stage == 2 ? 4 : 1, s = i % k, x = i / k % 64 & ~1, y = i / k / 64 & ~1;
+    for (int j = 0; j < 4; j++)
+      quad[j] = stage ? ((y + (j >> 1)) * 64 + x + (j & 1)) * k + s : (i & ~3) + j;
+    quad[4] = i;
+    uint32_t known = sgwant(types, mode, e[2], id, quad, r);
+    // Vulkan lets the helper invocations count or not, and the votes can differ from the mask
+    if (shape && !mode && !types) known &= ~(1u << 2);
+    for (int j = 0; j < 13; j++)
+      if ((known >> j & 1) && r[j] != e[3 + j]) {
+        if (!badres)
+          sprintf(m + strlen(m), "[invocation %d id %u act %08x result %d: %08x, not %08x] ", i, id, e[2], j,
+                  e[3 + j], r[j]);
+        badres++;
+        which |= 1u << j;
+      }
+    if (mode == 3 && !types) order += e[3 + 11] != (id & ~3u) * 0x01010101u + 0x03020100u;
+  }
+  int all = stage && shape ? ran > 100 : ran == N;
+  sprintf(m + strlen(m), "%d invocations, %d subgroups", ran, nsub);
+  if (mode == 3 && !types) sprintf(m + strlen(m), ", %d in another order", order);
+  if (!all || badid || badact || badres)
+    sprintf(m + strlen(m), ": %d wrong numbers, %d masks, %d results (%x)", badid, badact, badres, which);
+  return !all || badid || badact || badres;
+}
+static void t_sg(int stage, int types) {
+  VkDescriptorType ty = 7;
+  VkDescriptorSetLayout l = dsl(1, &ty, 0, 0, 0);
+  VkPipelineLayout p = play(1, &l);
+  VkDescriptorSet s = dset(l);
+  int N = stage == 2 ? 64 * 64 * 4 : 4096;
+  Buf b = buf(N * 64, 0, 0);
+  wbuf(s, 0, 0, 7, b.b, 0, 0);
+  VkImageView cv = 0;
+  VkImage ci = 0;
+  if (stage)
+    ci = image((VkImageCreateInfo){.format = 37, .extent = {64, 64}, .usage = 16, .samples = stage == 2 ? 4 : 1}, 1,
+               &cv);
+  // the whole image, and triangles that divide the quads
+  float v[2][24] = {{-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1},
+                    {-.9, -.8, 0, 1, .7, -.95, 0, 1, -.6, .3, 0, 1, .9, -.7, 0, 1, .95, .9, 0, 1, -.8, .97, 0, 1}};
+  for (int mode = 0; mode < (types ? 1 : 4); mode++)
+    for (int context = 0; context < 3; context++) {
+      uint32_t sp[2] = {mode, context};
+      VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
+      VkSpecializationInfo si = {2, me, 8, sp};
+      VkPipeline pi;
+      if (stage) {
+        VkPipelineShaderStageCreateInfo ss[2] = {
+            stg(1, cl_vert, sizeof cl_vert),
+            types        ? stg(16, sgt_frag, sizeof sgt_frag)
+            : stage == 2 ? stg(16, sgs_frag, sizeof sgs_frag)
+                         : stg(16, sg_frag, sizeof sg_frag)};
+        ss[1].pSpecializationInfo = &si;
+        Gp g = {.ss = ss, .n = 1, .f = {37}, .l = p, .topo = 3, .w = 64, .h = 64, .samples = stage == 2 ? 4 : 1};
+        pi = gpipe(&g);
+      } else {
+        VkComputePipelineCreateInfo c = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                         .stage = types ? stg(32, sgt_comp, sizeof sgt_comp)
+                                                        : stg(32, sg_comp, sizeof sg_comp),
+                                         .layout = p};
+        c.stage.pSpecializationInfo = &si;
+        CK(vkCreateComputePipelines(dev, 0, 1, &c, 0, &pi));
+      }
+      for (int shape = 0; shape < (stage ? 2 : 1); shape++) {
+        memset(b.p, 0, N * 64);
+        if (stage) {
+          open_();
+          general(ci, 1);
+          rbegin(1, &cv, 64, 64, 1, 0, 0);
+          vkCmdBindPipeline(cb, 0, pi);
+          vkCmdBindDescriptorSets(cb, 0, p, 0, 1, &s, 0, 0);
+          vkCmdPushConstants(cb, p, VK_SHADER_STAGE_ALL, 0, 96, v[shape]);
+          vkCmdDraw(cb, shape ? 6 : 3, 1, 0, 0);
+          vkCmdEndRendering(cb);
+          end();
+        } else {
+          drun(p, pi, 1, &s, 0, N / 128);
+        }
+        static const char *sn[] = {"comp", "frag", "sample"}, *mn[] = {"basic", "arith", "types", "quad", "small"};
+        char n[64], m[512] = "";
+        sprintf(n, "sg-%s-%s%s", sn[stage], mn[types ? 4 : mode], shape ? "-tri" : "");
+        int bad = sgcheck(b.p, stage, shape, types, mode, context, m);
+        static const char* cn[] = {"", " in an if", " in a loop"};
+        strcat(m, cn[context]);
+        res(n, bad, m);
+      }
+    }
+}
+static void tests13(void) {
+  VkPhysicalDeviceVulkan11Properties p11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
+  VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p11};
+  vkGetPhysicalDeviceProperties2(pd, &p2);
+  int quad = !!(p11.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) && v14.shaderSubgroupRotateClustered;
+  int frag = quad && (p11.subgroupSupportedStages & 16) && F.fragmentStoresAndAtomics;
+  int types = v12.shaderSubgroupExtendedTypes && F.shaderInt64 && F.shaderInt16 && v12.shaderInt8 &&
+              v12.shaderFloat16;
+  if (want("sg-comp", quad)) t_sg(0, 0);
+  if (want("sg-comp-small", quad && types)) t_sg(0, 1);
+  if (want("sg-frag", frag)) t_sg(1, 0);
+  if (want("sg-frag-small", frag && types)) t_sg(1, 1);
+  if (want("sg-sample", frag && F.sampleRateShading)) t_sg(2, 0);
+}
 int main(int ac, char** av) {
   only = getenv("ONLY");
   if (only && !*only) only = 0;
@@ -4105,6 +4363,7 @@ int main(int ac, char** av) {
   tests10();
   tests11();
   tests12();
+  tests13();
   printf("END fails=%d\n", fails);
   return !!fails;
 }

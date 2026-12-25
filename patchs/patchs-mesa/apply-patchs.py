@@ -38,6 +38,7 @@ of GROUPS and, in each group, in alphabetical order:
   patchs-vk1.4/27-xfb-16bit-outputs           (transform feedback of 16 bits)
   patchs-vk1.4/28-partial-render              (renders out of parameter memory)
   patchs-vk1.4/29-nir-validation              (debug builds, undefined colors)
+  patchs-vk1.4/30-fragment-subgroups          (subgroups in fragments, quads)
   patchs-performance/01-pipeline-cache        (compiled shaders in the cache)
   patchs-performance/02-cached-memory         (memory cached on the CPU)
   patchs-performance/03-multi-draw            (many draws in one command)

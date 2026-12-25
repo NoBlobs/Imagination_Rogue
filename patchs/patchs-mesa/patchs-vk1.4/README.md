@@ -132,6 +132,15 @@ Without a feature bit:
 | `rectangularLines`, `smoothLines` | Lines that are rectangles, also with smooth edges | `22` |
 | `stippledRectangularLines`, `stippledBresenhamLines`, `stippledSmoothLines` | The same lines, and Bresenham lines, with a stipple pattern | `22` |
 
+### Subgroups
+
+Not feature bits, but properties. Vulkan 1.4 does not require them, the Roadmap 2022 profile does.
+
+| What | Before | Now | Folder |
+|---|---|---|---|
+| `subgroupSupportedStages` | compute | compute and fragment | `30` |
+| `subgroupSupportedOperations` | no quad operations | with quad operations | `30` |
+
 ### Not a feature
 
 - `VK_ERROR_DEVICE_LOST` after a GPU reset (`06`).
@@ -297,7 +306,9 @@ that commit.
 | `27-xfb-16bit-outputs` | Transform feedback of 16-bit outputs | no crash | pass | pass | not run |
 | `28-partial-render` | Bug of the driver: renders that run out of parameter memory lost what was in the tiles, see below | no crash | pass | pass | not run |
 | `29-nir-validation` | What a debug build rejected in `14`, `20` and `27`, and the blending of colors with an undefined component | pass | pass | pass | not run |
+| `30-fragment-subgroups` | Subgroup operations in fragment shaders, and quad operations | pass, see "Subgroups" | not run | not run | not run |
 | `../EXP-enable-buffer-device-address` | Turns on `bufferDeviceAddress` | pass | pass | pass | not run |
+| `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | not run | not run | not run |
 | `../EXP-enable-optional-features` | Turns on the features of `14-*` to `20-*` and `22-*` | no crash | pass | pass | not run |
 | `../EXP-enable-sparse` | Turns on `sparseBinding`, and partial residency of buffers and images | no crash, see below | pass | pass | not run |
 | `../EXP-enable-vulkan-1.3-features` | Turns on `robustImageAccess`, `pipelineCreationCacheControl` and `VK_EXT_pipeline_creation_feedback` | pass | pass | pass | not run |
@@ -451,6 +462,33 @@ What the hardware does not do is done in the shaders. Where that has a cost or a
 
 What is still off is in "What these patches do not add".
 
+### Subgroups
+
+In compute shaders the invocations of a subgroup exchange values in the shared memory. Fragment shaders have none, so
+`30-fragment-subgroups` uses two other things that the compiler already had:
+
+- **The link register** is common to the 32 instances of a task, and only the first active instance that runs `setl`
+  writes it. A loop selects the active instances one by one, and each gives its value to all of the others. The register
+  holds 31 bits, so a value of 32 bits goes in two halves.
+- **The fine derivatives** give the difference between two fragments of the quad. The quad operations use them to
+  calculate the value of the other fragment, also in two halves, because floats are exact for integers of 16 bits.
+
+In compute shaders the quad operations are shuffles.
+
+- **Cost:** the time of `subgroupAdd()`, a ballot or a shuffle grows with the number of active invocations.
+  `subgroupBroadcast()`, `subgroupBroadcastFirst()`, `subgroupElect()`, the votes and the quad operations have no loop.
+- **Helper invocations** take part in the operations, which Vulkan allows.
+
+**Not tested on a board.** The code was checked on a PC only: all of the `sg-*` tests of `test/vk1.4-options` compile for
+the two GPUs, and a simulation of the 32 instances, which runs the code of the compiler before the registers are
+allocated, gave the results that the tests expect. It ran all of the compute and fragment tests, and 4 of the 24
+with sample shading. It is not in the repository. It assumes the following, which only a board can confirm:
+
+- `setl` and `savl` work in fragment shaders as they do in compute shaders;
+- the fine derivatives are exact for integers up to 65535;
+- the four fragments of a quad have consecutive numbers. The quad operations do not need it, but applications can
+  expect it. The `sg-frag-quad` tests print how many invocations have another order.
+
 With zink from the same Mesa and `--exp all`, both boards report OpenGL 3.3 (core and compatibility) and OpenGL ES 3.1.
 OpenGL 4.0 needs tessellation.
 
@@ -520,7 +558,7 @@ The driver with all the patches (`--exp all`) also cross-compiles for riscv64 wi
   first (`ci/deqp-pvr-vk.toml` of Mesa, `docs/acceptance-tests/mesa-cts.rst`). The groups for each folder are below. The first one to
   run is `ssbo.phys.layout.*`: its failures are why Mesa turned `bufferDeviceAddress` off.
 - **The newer tests on the BXE-2-32**, see "Summary".
-- **Subgroups in fragment shaders, and quad operations** (today: compute only). Only the Roadmap 2022 profile asks for them, not 1.4.
+- **Subgroups in fragment shaders, and quad operations** (`30-fragment-subgroups`) have not run on a board, see "Subgroups".
 
 | Folder | CTS groups (`dEQP-VK.`) |
 |---|---|

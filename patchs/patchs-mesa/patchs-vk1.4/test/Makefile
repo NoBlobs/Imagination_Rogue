@@ -18,6 +18,8 @@ vk1.4-options: vk1.4-options.c opt/sh.h
 opt/sh.h: $(OPT:%=%.h)
 	cat $^ > $@
 
+opt/sg.comp.h opt/sg.frag.h opt/sgs.frag.h opt/sgt.comp.h opt/sgt.frag.h: opt/sg.glsl
+
 opt/%.h: opt/%
 	glslangValidator -V --target-env vulkan1.3 --vn $(subst .,_,$(notdir $<)) -o $@ $<
 
