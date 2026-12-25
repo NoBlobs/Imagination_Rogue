@@ -9,7 +9,8 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-25: Q57 (errors of the parameter manager, both GPUs) and Q46 (values missing for the BXM-4-64) are open.** Q44, Q45 and Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in
+**State on 2026-12-25: open are Q57 (errors of the parameter manager), Q58 (compute store), Q59 (pipeline statistics), Q60 (BC textures) and Q61 (depth bounds), all for both
+GPUs, and Q46 (values missing for the BXM-4-64).** Q57 comes first, then Q58. Q59 to Q61 are for optional features of Vulkan, and "the GPU does not have it" is a useful answer. Q44, Q45 and Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in
 `5003478`, in the specification of the BXE-2-32. They are implemented and tested on the BXE-2-32 (E074–E076, E083–E086); nothing of it ran on the
 BXM-4-64 yet.
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
@@ -28,6 +29,69 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 `BCAST[x]` the broadcast bank, as in the spec.
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
+
+#### Q61 — Does the GPU have a depth bounds test? (open)
+
+Vulkan has the optional feature `depthBounds`: a fragment is discarded if the depth that is **already in the depth buffer** at its position is outside of a range
+`[min, max]`. No field for it is in the public files (`csbgen/rogue/ppp.xml`, `ipf.xml`, `cr.xml` of Mesa), so Mesa does not report it.
+
+1. Does the ISP of the BXE-2-32 have this test?
+2. If yes: where are the two limits and the enable bit (ISP control words of the PPP state, a register, or something else), and in which format are the limits?
+3. If no: can a shader read the depth that is stored in the tile, for a test in the shader?
+4. Is it different on the BXM-4-64?
+
+**Until then:** the feature stays off.
+
+#### Q60 — Can the texture unit read BC (S3TC, RGTC, BPTC) textures? (open)
+
+`csbgen/rogue/texstate.xml` of Mesa has codes for compressed formats named `UBC1` to `UBC7`, `SBC4`, `SBC5` and `SBC6` (44 to 53). Neither Mesa nor the
+specification says whether these two GPUs have them. ASTC and ETC2 are in the same list, and work on the BXE-2-32.
+
+1. Does the BXE-2-32 have them all, some of them, or none? Is there a feature bit, or a register that says it?
+2. If a GPU does not have them, what does it return for such a format: zeros, something undefined, or a fault?
+3. Do they need more than the format code, for example the layout of the blocks in memory, or another field of the texture state?
+4. The same three for the BXM-4-64.
+
+**Until then:** `textureCompressionBC` stays off. We can also measure items 1 and 2 on the BXE-2-32 ourselves, with blocks whose colours are known.
+
+#### Q59 — Which counters give the pipeline statistics of Vulkan? (open)
+
+`pipelineStatisticsQuery` needs **exact** counts for the draws and dispatches between two points of a command buffer: vertices and primitives of the input assembly, invocations of the
+vertex, fragment and compute shaders, and primitives that enter and leave the clipper. The public headers have counters for performance (`ROGUE_CR_TA_PERF*`,
+`ROGUE_CR_RASTERISATION_PERF*` and others), but not what each group and bit counts.
+
+1. Does the hardware count any of these seven values exactly? With which block, group and bit?
+2. Can the start and the end be **inside** a job, between two draws, like the visibility counters of the occlusion queries? Or only read by the firmware before and after a job?
+3. Does a partial render, a stored and resumed render, or a second data master that runs at the same time change the counts?
+4. Must the firmware set something up for them (clock gating, `*_PERF_CTRL_ENABLE`, the selection), and does this make the jobs slower?
+5. Is it different on the BXM-4-64?
+
+**Until then:** the feature stays off. Counting in the shaders with atomics would work for the invocations, but not for the clipper.
+
+#### Q58 — What does the store of a compute context need from the host? (open)
+
+`scheduler.md` ("Compute (DM 4): the store faults on this stack") says that a CDM store ends in a page fault at `0xd0`, also with the original firmware, and that it is not known if the
+host causes it. Ours does the same ([E057](logRefs/36.29.52.182/E057-spec-19b96b7-preemption-tests.md)). The store and the resume of a fragment job work and pass all
+of the tests ([E090](logRefs/36.29.52.182/E090-fragment-preemption-suites.md)), so compute is the only kind of work that could still gain from preemption: an urgent dispatch waits
+for up to 1.4 s today.
+
+What the public files already say: `cr.xml` of Mesa describes `CDM_CONTEXT_PDS0` and `PDS1` (the store program, and the sizes of its task), `CDM_TERMINATE_PDS` and `PDS1` (sent to
+the PDS after the store program) and `CDM_CONTEXT_LOAD_PDS0` (the resume). The host gives them in `rogue_fwif_cdm_registers_cswitch`, two of them with a version B. The command has
+`CDM_CONTEXT_STATE_BASE`, where the CDM writes its snapshot, and the `PDS1` of the resume.
+
+1. **Which unit makes the access to `0xd0`**, and what should be there? The request status of the fault has the tag of the requester.
+2. **What must the store program save?** The one of Mesa puts two addresses in the unified store and starts a shader that saves the shared registers. Is that all, or also the temporary and
+   coefficient registers and the local memory of the workgroups?
+3. **The program of the resume:** Mesa uses the same PDS code for the store and the resume, with another shader (`pvr_pds_compute_ctx_sr_program_create_and_upload()` ignores its parameter
+   `is_loading_program`). Is that right, or does the resume need a program of its own? It cannot explain a store that faults, but it could break the resume.
+4. **The sizes in `CDM_CONTEXT_PDS1`:** for the store, Mesa sets `unified_size`, `data_size`, `pds_seq_dep`, `target` and `fence`, and leaves `common_shared`, `common_size` and `temp_size` at 0. For
+   the resume it sets `common_shared` and `common_size`. Are these right?
+5. **The state buffer:** which size and alignment does the snapshot need? What do the versions A and B belong to: this buffer, the programs, or both? Who changes from one to the other, and when?
+6. **When does the store happen?** Does the CDM wait for the workgroups that run to end? What happens to one that waits at a barrier?
+7. **Has a compute store ever worked** with these GPUs in what you have seen? With which host, and what was different there?
+8. Is it different on the BXM-4-64, apart from the core mask?
+
+**Until then:** compute is not preempted (`OS_CTXSWITCH_CDM_EN` is off).
 
 #### Q57 — Which errors of the parameter manager end in a GPU restart, and how are they found? (open)
 

@@ -168,9 +168,9 @@ All of them are optional. The reasons come from the code and from the descriptio
 |---|---|---|
 | 1.0-opt | `geometryShader`, `tessellationShader`, `shaderTessellationAndGeometryPointSize` | No confirmed support in the hardware. Only with compute shaders, large and slow |
 | 1.0-opt | `shaderFloat64` | No support found in the hardware. Only by emulation, slow |
-| 1.0-opt | `textureCompressionBC` | Mesa has the codes of the formats, but nothing says that these GPUs have them |
-| 1.0-opt | `depthBounds` | No field for it was found |
-| 1.0-opt | `pipelineStatisticsQuery` | The counters are not known |
+| 1.0-opt | `textureCompressionBC` | Mesa has the codes of the formats, but nothing says that these GPUs have them (Q60) |
+| 1.0-opt | `depthBounds` | No field for it was found (Q61) |
+| 1.0-opt | `pipelineStatisticsQuery` | The counters are not known (Q59) |
 | 1.0-opt | `shaderResourceResidency` | No way was found to know in a shader that a part has no memory |
 | 1.0-opt | `sparseResidency8Samples`, `sparseResidency16Samples` | **Not possible:** the maximum is 4 samples |
 | 1.1-opt | `multiviewGeometryShader`, `multiviewTessellationShader` | Need the shaders above |

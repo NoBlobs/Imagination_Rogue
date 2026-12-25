@@ -44,6 +44,9 @@ Open items and next steps
 
 Waiting for an answer about the GPU (``docs/questions.md``):
 
+* the errors of the parameter manager that must restart the GPU (Q57);
+* what the store of a compute context needs from the host, for the preemption of compute (Q58);
+* counters for pipeline statistics, BC textures and the depth bounds test, for optional features of Vulkan (Q59 to Q61);
 * values that the specification of the BXM-4-64 does not have (Q46).
 
 Implemented from the answers and tested on the BXE-2-32, but **not run on the
