@@ -3,7 +3,7 @@
 
 # Vulkan 1.4 in Mesa `pvr`
 
-What these patches add to Mesa `f725b21c8d5`, how it works, and how it was tested. State on 2026-12-25. They apply after
+What these patches add to Mesa `f725b21c8d5`, how it works, and how it was tested. State on 2026-12-26. They apply after
 `../patchs-bug-fix`.
 
 **Everything that Vulkan 1.4 requires is implemented** on the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3), and so are
@@ -17,7 +17,7 @@ the kernel patches of this repository (see "Timestamps").
 
 | Test | BXE-2-32 (K1) | BXM-4-64 (K3) |
 |---|---|---|
-| `testGpuFwVulkan all`, everything on | 62 pass, 0 fail, 0 skip (62 tests) | 61 pass, 0 fail (version 0.4, 61 tests) |
+| `testGpuFwVulkan all`, everything on | 64 pass, 0 fail, 0 skip (64 tests) | 61 pass, 0 fail (version 0.4, 61 tests) |
 | `testGpuFwVulkan all`, numbered patches only (version 0.3) | 49 pass, 2 skip | 49 pass, 2 skip |
 | `vk1.4-test`, everything on | 32 pass, 0 fail | 28 pass, 0 fail |
 | `vk1.4-options` | all pass | all pass, but `sparse-image` fails sometimes (see "Known issues"), with and without robustness. `poly-bresenham` has not run there with the new rule |
@@ -26,7 +26,7 @@ the kernel patches of this repository (see "Timestamps").
 `poly-bresenham` failed before on both, because the test was wrong: it asked for the same pixels as the lines of the hardware. Vulkan
 lets a pixel be one unit away, and lets triangles without an area be discarded. With that rule, `SEED=1` to `20` pass on the
 BXE-2-32: 6 to 76 of about 14500 pixels are not the same, and none is more than one unit away. The first, third and fourth rows include `../patchs-performance`. For the K1 they are from
-2026-12-25, with the newest patches: `../patchs-bug-fix/04-fine-derivatives` and the `../EXP-*` folders. **The K3 has not run
+2026-12-26, with the newest patches, up to `36-robust-buffer-access2`, and the `../EXP-*` folders. **The K3 has not run
 those yet**, nor the tests that were added with them.
 
 What is wrong, or has a cost (see also "Known issues"):
@@ -191,7 +191,7 @@ What works only in part:
 
 The driver has these extensions, but not these features of them:
 
-- `VK_EXT_robustness2`: `robustBufferAccess2`, `robustImageAccess2`
+- `VK_EXT_robustness2`: `robustImageAccess2`. `robustBufferAccess2` is in `36`, which only ran on the BXE-2-32
 - `VK_EXT_extended_dynamic_state3`: `TessellationDomainOrigin`, `DepthClampEnable`, `PolygonMode`, `LogicOpEnable`, `ColorBlendEnable`, `ColorBlendEquation`, `ColorWriteMask`, `RasterizationStream`, `ConservativeRasterizationMode`, `ExtraPrimitiveOverestimationSize`, `DepthClipEnable`, `SampleLocationsEnable`, `ColorBlendAdvanced`, `ProvokingVertexMode`, `LineRasterizationMode`, `LineStippleEnable`, `DepthClipNegativeOneToOne`, `ViewportWScalingEnable`, `ViewportSwizzle`, `CoverageToColorEnable`, `CoverageToColorLocation`, `CoverageModulationMode`, `CoverageModulationTableEnable`, `CoverageModulationTable`, `CoverageReductionMode`, `RepresentativeFragmentTestEnable`, `ShadingRateImageEnable`
 - Others: `shaderFmaFloat16`, `shaderFmaFloat64`, `extendedDynamicState2LogicOp`, `extendedDynamicState2PatchControlPoints`, `memoryMapRangePlaced`, `transformFeedbackPreservesProvokingVertex`, `workgroupMemoryExplicitLayout8BitAccess`, `workgroupMemoryExplicitLayout16BitAccess`
 
@@ -315,10 +315,13 @@ that commit.
 | `32-null-descriptors` | Loads of a null texel buffer without a format returned (0, 0, 0, 1), and not zero. Found by the CTS | not run | pass | not run | pass, 64 cases |
 | `33-index-buffer-bounds` | Draws read indices after the end of the index buffer, which could fault the GPU. Found by the CTS | not run | pass | not run | pass, 3 cases |
 | `34-4444-formats` | `A4R4G4B4` and `A4B4G4R4` with the hardware format of `B4G4R4A4`. Opaque black borders have a place of their own in the table (`docs/logRefs/36.29.52.182/E089-4444-formats.md`) | not run | pass | not run | pass, 880 cases |
+| `35-vertex-buffer-bounds` | Bugs of the driver: a null vertex buffer crashed with `nullDescriptor`, and the size of `vkCmdBindVertexBuffers2()` was not respected | not run | pass | not run | pass |
+| `36-robust-buffer-access2` | Buffers out of bounds read exactly zero, component by component (`docs/logRefs/36.29.52.182/E099-robust-buffer-access2.md`) | not run | pass | not run | pass, the sample of `robustness` |
 | `../EXP-enable-4444-formats` | Turns on `VK_EXT_4444_formats` | not run | pass | not run | pass, 880 cases |
 | `../EXP-enable-buffer-device-address` | Turns on `bufferDeviceAddress` | pass | pass | pass | not run |
 | `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | pass | not run | not run |
 | `../EXP-enable-optional-features` | Turns on the features of `14-*` to `20-*` and `22-*` | no crash | pass | pass | not run |
+| `../EXP-enable-robust-buffer-access2` | Turns on `robustBufferAccess2` | not run | pass | not run | pass, the sample of `robustness` |
 | `../EXP-enable-sparse` | Turns on `sparseBinding`, and partial residency of buffers and images | no crash, see below | pass | pass | not run |
 | `../EXP-enable-vulkan-1.3-features` | Turns on `robustImageAccess`, `pipelineCreationCacheControl` and `VK_EXT_pipeline_creation_feedback` | pass | pass | pass | not run |
 | `../EXP-enable-vulkan-1.4-features` | Turns on the features of `03`, `04`, `05`, `09` and `11` | pass | pass | pass | not run |

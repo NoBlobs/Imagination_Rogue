@@ -240,6 +240,8 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
   loaded into a context, its live free-list state is stored back
   (``pm_slot_evict``), but only while the context is *dirty*: the fragment
   load (context 0) and the end of the fragment (context 1) already store it.
+  A partial render makes the geometry context dirty: the newest free lists are
+  then only in the registers (``spm_pr_done()``, :exp:`E095`).
   Without the store, two render contexts that interleave hung the SoC;
   without the dirty flag, a stale store overwrote the freed pages. Every load
   and store emits the reference's ``Load Freelist`` / ``Store Freelist``

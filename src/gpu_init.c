@@ -120,6 +120,7 @@ void gpu_units_init(void)
 
 	/* the host's register overrides, when the GPU's specification has them */
 	bvnc_reg_cfg_apply();
+	perf_config();          /* the reset cleared the counters' settings */
 
 	/* read-backs for the host-side sampler */
 	cr_write32(CR_DBG_UNITS_PDS, cr_read32(CR_PDS_EXEC_BASE + 4));

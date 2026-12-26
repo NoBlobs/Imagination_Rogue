@@ -12,20 +12,20 @@ are in [patchs/](#patches).
 
 | GPU | BVNC | SoC | Board | State |
 |---|---|---|---|---|
-| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 63 of 63 |
+| **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 64 of 64 |
 | **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan, 61 of 61 tests with an older firmware |
 
 The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan), on Linux 7.4 and Mesa
 `f725b21` with the patches of this repository. This is a beta: it is good for development, not for production.
 
-| Suite | BXE-2-32 (2026-12-25) | BXM-4-64 (2026-12-24) |
+| Suite | BXE-2-32 (2026-12-26) | BXM-4-64 (2026-12-24) |
 |---|---|---|
-| testGpuFwVulkan, `all` | 63 of 63 | 61 of 61 |
-| testGpuFwVulkan, recovery, priority, load and benchmarks | 26 of 26 | not run with this version |
+| testGpuFwVulkan, `all` | 64 of 64 | 61 of 61 |
+| testGpuFwVulkan, recovery, priority, load and benchmarks | 29 of 29 | not run with this version |
 | [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | not run with this version |
-| Vulkan CTS, a sample of 10046 cases | all of the 1964 supported ones pass | not run |
+| Vulkan CTS, a sample of 10046 cases | all of the 1996 supported ones pass | not run |
 
-**The BXM-4-64 has not run the firmware and the patches of 2026-12-25 yet.** The details are in
+**The BXM-4-64 has not run the firmware and the patches of 2026-12-26 yet.** The details are in
 [docs/acceptance-tests/](docs/acceptance-tests/index.rst).
 
 ## Status
@@ -46,6 +46,8 @@ Both GPUs, unless noted:
 | Statistics | GPU utilisation counters and time correlation published for the host |
 | Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
 | Preemption (context switch) | works for fragments and compute, and is on by default with our kernel patches (`ctx_switch=0xC` of `patchs/patchs-linux/patchs-experimental`). **Compute needs our Mesa**: with another one, load `powervr` with `ctx_switch=0x4`. Both of our suites pass on the BXE-2-32 ([E092](docs/logRefs/36.29.52.182/E092-compute-preemption.md)); not tested on the BXM-4-64 |
+| Clock that follows the load | works on the BXE-2-32, chosen by Linux or by the firmware. **Off by default**: add `powervr.dvfs=linux` or `powervr.dvfs=firmware` to the command line of the kernel ([E097](docs/logRefs/36.29.52.182/E097-clock-follows-the-load.md)) |
+| Performance counters | work on the BXE-2-32, with `tools/pvr-perf.py` ([E098](docs/logRefs/36.29.52.182/E098-performance-counters.md)) |
 
 Known problems:
 
@@ -56,7 +58,8 @@ Known problems:
   ([E073](docs/logRefs/36.29.52.182/E073-partial-render-mesa.md)).
 - **A reset takes innocent work with it.** What runs or waits next to the job at fault can be lost, and its application gets
   `VK_ERROR_DEVICE_LOST` ([E085](docs/logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)).
-- **No preemption of geometry and transfers:** urgent work waits for the end of that part of the job that runs. With a Mesa without our
+- **No preemption of transfers, and geometry is off by default:** urgent work waits for the end of that part of the job that runs. `ctx_switch=0xE` turns
+  geometry on ([E095](docs/logRefs/36.29.52.182/E095-geometry-and-layer-preemption.md)). With a Mesa without our
   patches, that of compute must be off too (`ctx_switch=0x4`), or programs lose the device.
 - **BXM-4-64 only**, fixed or changed since the last run on the board, but not tested there yet:
   - a power-off between a geometry and its fragment loses the render
@@ -158,6 +161,7 @@ Build flags, the toolchain and the experiment knobs are described in
 | [patchs-bug-fix](patchs/patchs-linux/patchs-bug-fix/README.md) | bugs of the `powervr` driver that affect every GPU; three can be triggered without privileges |
 | [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, memory that is cached on the CPU, and asynchronous binds (`VM_BIND`) |
 | [patchs-experimental](patchs/patchs-linux/patchs-experimental/README.md) | `ctx_switch` and `hcs_deadline_ms` parameters |
+| [patchs-performance](patchs/patchs-linux/patchs-performance/README.md) | the clock that follows the load, and the performance counters |
 | `patchs-community-k1`, `-k3`, `-pvr` | series by other authors that are not in mainline yet |
 | [patchs-mesa](patchs/patchs-mesa/README.md) | fixes to the Mesa `pvr` driver, Vulkan 1.4, and [optional paths that are faster](patchs/patchs-mesa/patchs-performance/README.md) |
 

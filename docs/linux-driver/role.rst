@@ -73,4 +73,5 @@ Userspace Vulkan workloads run through Mesa's ``pvr`` ICD
 * Mainline ``powervr.ko`` leaves GPU clock gating in ``AUTO``, does not
   allocate a HWPerf buffer, writes no time-correlation entries of its own,
   does not send ``KCCB_SLCFLUSHINVAL``, and logs FWCCB
-  ``CONTEXT_RESET_NOTIFICATION`` events to ``dmesg`` (:exp:`E025`).
+  ``CONTEXT_RESET_NOTIFICATION`` events to ``dmesg`` (:exp:`E025`). Our kernel
+  patches add the buffer of the counters (:exp:`E098`).

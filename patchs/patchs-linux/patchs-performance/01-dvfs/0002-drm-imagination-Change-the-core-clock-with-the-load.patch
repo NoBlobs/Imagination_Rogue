@@ -1,0 +1,894 @@
+From 058b735942c9e9684f98da0f1a3ad3d0e457e4db Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:04:21 -0300
+Subject: [PATCH 2/3] drm/imagination: Change the core clock with the load
+
+The core clock has a fixed frequency, the one that the device tree sets.
+Add two ways of changing it with the load, chosen with the new module
+parameter "dvfs", which also works in the command line of the kernel
+(powervr.dvfs=...):
+
+ - fixed: nobody changes it. This is the default.
+ - linux: a devfreq device with the governor simple_ondemand. The load
+   comes from the utilisation counters of the firmware.
+ - firmware: the firmware chooses. It is off until the driver sends the
+   new command DVFS_CONTROL, with the lowest and the highest frequency.
+   The firmware then asks for a frequency with CORE_CLK_RATE_CHANGE, and
+   the driver sets it, because the clock belongs to Linux.
+
+The frequencies come from the OPP table of the device tree. The module
+parameters dvfs_min_mhz and dvfs_max_mhz narrow it. Without a table, or
+with a firmware that does not say that it has the support, the clock
+stays fixed and the driver says why.
+
+The firmware counts time with the core clock, so each change is told to
+it. The clock can also change while the firmware is off: it reads the
+frequency when it boots. A mutex serialises both cases.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/Kconfig           |   3 +
+ drivers/gpu/drm/imagination/Makefile          |   1 +
+ drivers/gpu/drm/imagination/pvr_ccb.c         |   5 +
+ drivers/gpu/drm/imagination/pvr_clock.c       | 459 ++++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_clock.h       |  77 +++
+ drivers/gpu/drm/imagination/pvr_device.c      |   5 +
+ drivers/gpu/drm/imagination/pvr_device.h      |   4 +
+ drivers/gpu/drm/imagination/pvr_drv.c         |   2 +
+ drivers/gpu/drm/imagination/pvr_fw.c          |  33 +-
+ drivers/gpu/drm/imagination/pvr_fw.h          |   5 +
+ drivers/gpu/drm/imagination/pvr_fw_info.h     |   2 +
+ .../gpu/drm/imagination/pvr_fw_startstop.c    |   2 +
+ drivers/gpu/drm/imagination/pvr_power.c       |   2 +
+ drivers/gpu/drm/imagination/pvr_rogue_fwif.h  |  13 +
+ .../drm/imagination/pvr_rogue_fwif_check.h    |   4 +
+ 15 files changed, 609 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/gpu/drm/imagination/pvr_clock.c
+ create mode 100644 drivers/gpu/drm/imagination/pvr_clock.h
+
+diff --git a/drivers/gpu/drm/imagination/Kconfig b/drivers/gpu/drm/imagination/Kconfig
+index 1fd4c635c..cba8c9b6a 100644
+--- a/drivers/gpu/drm/imagination/Kconfig
++++ b/drivers/gpu/drm/imagination/Kconfig
+@@ -13,6 +13,9 @@ config DRM_POWERVR
+ 	select DRM_SCHED
+ 	select DRM_GPUVM
+ 	select FW_LOADER
++	select PM_OPP
++	select PM_DEVFREQ
++	select DEVFREQ_GOV_SIMPLE_ONDEMAND
+ 	help
+ 	  Choose this option if you have a system that has an Imagination
+ 	  Technologies PowerVR (Series 6 or later) or IMG GPU.
+diff --git a/drivers/gpu/drm/imagination/Makefile b/drivers/gpu/drm/imagination/Makefile
+index a5c5e386f..237cd9aa8 100644
+--- a/drivers/gpu/drm/imagination/Makefile
++++ b/drivers/gpu/drm/imagination/Makefile
+@@ -4,6 +4,7 @@
+ powervr-y := \
+ 	pvr_ccb.o \
+ 	pvr_cccb.o \
++	pvr_clock.o \
+ 	pvr_context.o \
+ 	pvr_device.o \
+ 	pvr_device_info.o \
+diff --git a/drivers/gpu/drm/imagination/pvr_ccb.c b/drivers/gpu/drm/imagination/pvr_ccb.c
+index d0549b4b2..bda66f025 100644
+--- a/drivers/gpu/drm/imagination/pvr_ccb.c
++++ b/drivers/gpu/drm/imagination/pvr_ccb.c
+@@ -169,6 +169,11 @@ process_fwccb_command(struct pvr_device *pvr_dev, struct rogue_fwif_fwccb_cmd *c
+ 						    &cmd->cmd_data.cmd_context_reset_notification);
+ 		break;
+ 
++	case ROGUE_FWIF_FWCCB_CMD_CORE_CLK_RATE_CHANGE:
++		pvr_clock_fw_request(pvr_dev,
++				     cmd->cmd_data.cmd_core_clk_rate_change.core_clk_rate);
++		break;
++
+ 	default:
+ 		drm_info(drm_dev, "Received unknown FWCCB command (type=%d)\n",
+ 			 cmd->cmd_type & ~ROGUE_CMD_MAGIC_DWORD_MASK);
+diff --git a/drivers/gpu/drm/imagination/pvr_clock.c b/drivers/gpu/drm/imagination/pvr_clock.c
+new file mode 100644
+index 000000000..cd92a4f04
+--- /dev/null
++++ b/drivers/gpu/drm/imagination/pvr_clock.c
+@@ -0,0 +1,459 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/* Copyright (c) 2026 Thalles Campagnani */
++
++#include "pvr_clock.h"
++
++#include "pvr_ccb.h"
++#include "pvr_device.h"
++#include "pvr_fw.h"
++#include "pvr_power.h"
++#include "pvr_rogue_fwif.h"
++
++#include <drm/drm_managed.h>
++#include <drm/drm_print.h>
++
++#include <linux/clk.h>
++#include <linux/devfreq.h>
++#include <linux/err.h>
++#include <linux/limits.h>
++#include <linux/module.h>
++#include <linux/pm_opp.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/units.h>
++
++static char *pvr_dvfs = "fixed";
++module_param_named(dvfs, pvr_dvfs, charp, 0400);
++MODULE_PARM_DESC(dvfs,
++		 "Who changes the GPU clock with the load: 'fixed' (default: nobody), 'linux' (devfreq) or 'firmware'");
++
++static unsigned int pvr_dvfs_min_mhz;
++module_param_named(dvfs_min_mhz, pvr_dvfs_min_mhz, uint, 0400);
++MODULE_PARM_DESC(dvfs_min_mhz,
++		 "Lowest GPU clock in MHz that dvfs may use (default 0: the lowest of the OPP table)");
++
++static unsigned int pvr_dvfs_max_mhz;
++module_param_named(dvfs_max_mhz, pvr_dvfs_max_mhz, uint, 0400);
++MODULE_PARM_DESC(dvfs_max_mhz,
++		 "Highest GPU clock in MHz that dvfs may use (default 0: the highest of the OPP table)");
++
++/* How often devfreq looks at the load. */
++#define PVR_DEVFREQ_POLLING_MS 50
++
++/* The CPU and the GPU wait for each other, so a GPU that is never 100% busy can need more clock. */
++static struct devfreq_simple_ondemand_data pvr_ondemand_data = {
++	.upthreshold = 45,
++	.downdifferential = 5,
++};
++
++/*
++ * Tell the firmware the frequency of the clock. It only uses it to count time.
++ * The caller holds the lock.
++ */
++static void
++pvr_clock_notify_locked(struct pvr_device *pvr_dev)
++{
++	u32 hz = clk_get_rate(pvr_dev->core_clk);
++	struct rogue_fwif_kccb_cmd cmd = {
++		.cmd_type = ROGUE_FWIF_KCCB_CMD_CORECLKSPEEDCHANGE,
++		.cmd_data.core_clk_speed_change_data.new_clock_speed = hz,
++	};
++	int err;
++
++	WRITE_ONCE(pvr_dev->fw_dev.runtime_cfg->core_clock_speed, hz);
++
++	/* A firmware that is off reads it when it boots. */
++	if (!pvr_dev->clock.fw_running)
++		return;
++
++	pvr_fw_update_time_corr(pvr_dev);
++
++	err = pvr_kccb_send_cmd_powered(pvr_dev, &cmd, NULL);
++	if (err)
++		drm_warn(from_pvr_device(pvr_dev),
++			 "Failed to tell the firmware the new clock (error %d)\n", err);
++}
++
++static int
++pvr_clock_set_locked(struct pvr_device *pvr_dev, unsigned long hz)
++{
++	int err;
++
++	lockdep_assert_held(&pvr_dev->clock.lock);
++
++	if (clk_get_rate(pvr_dev->core_clk) == hz)
++		return 0;
++
++	err = dev_pm_opp_set_rate(from_pvr_device(pvr_dev)->dev, hz);
++
++	/* Even after an error: the clock can be another one now. */
++	pvr_clock_notify_locked(pvr_dev);
++
++	return err;
++}
++
++static int
++pvr_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
++{
++	struct pvr_device *pvr_dev = to_pvr_device(dev_get_drvdata(dev));
++	struct dev_pm_opp *opp;
++
++	opp = devfreq_recommended_opp(dev, freq, flags);
++	if (IS_ERR(opp))
++		return PTR_ERR(opp);
++
++	dev_pm_opp_put(opp);
++
++	guard(mutex)(&pvr_dev->clock.lock);
++
++	return pvr_clock_set_locked(pvr_dev, *freq);
++}
++
++/*
++ * The time in which the GPU was busy, from the counters of the firmware. They
++ * change when the GPU starts and stops, so the current period is added here.
++ */
++static u64
++pvr_clock_busy_ns(struct pvr_device *pvr_dev, u64 now)
++{
++	struct rogue_fwif_gpu_util_fwcb *fwcb = pvr_dev->fw_dev.gpu_util_fwcb;
++	u64 word, busy, since;
++	int retries = 4;
++
++	do {
++		word = READ_ONCE(fwcb->last_word);
++		/* The firmware writes the counter first and the word last. */
++		rmb();
++		busy = READ_ONCE(fwcb->stats_counters[PVR_FWIF_GPU_UTIL_STATE_ACTIVE]);
++		/* Read the word again only after the counter. */
++		rmb();
++	} while (word != READ_ONCE(fwcb->last_word) && --retries);
++
++	since = word & ~PVR_FWIF_GPU_UTIL_STATE_MASK;
++	if ((word & PVR_FWIF_GPU_UTIL_STATE_MASK) == PVR_FWIF_GPU_UTIL_STATE_ACTIVE &&
++	    now > since)
++		busy += now - since;
++
++	return busy;
++}
++
++static int
++pvr_devfreq_get_dev_status(struct device *dev, struct devfreq_dev_status *stat)
++{
++	struct pvr_device *pvr_dev = to_pvr_device(dev_get_drvdata(dev));
++	struct pvr_clock *clock = &pvr_dev->clock;
++	u64 now = ktime_get_raw_ns();
++	u64 busy = pvr_clock_busy_ns(pvr_dev, now);
++
++	stat->current_frequency = clk_get_rate(pvr_dev->core_clk);
++	stat->total_time = now - clock->last_ns;
++	/* The counters start again after a hard reset. */
++	stat->busy_time = busy > clock->last_busy_ns ?
++			  min_t(u64, busy - clock->last_busy_ns, stat->total_time) : 0;
++
++	clock->last_ns = now;
++	clock->last_busy_ns = busy;
++
++	return 0;
++}
++
++static int
++pvr_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
++{
++	*freq = clk_get_rate(to_pvr_device(dev_get_drvdata(dev))->core_clk);
++
++	return 0;
++}
++
++static struct devfreq_dev_profile pvr_devfreq_profile = {
++	.timer = DEVFREQ_TIMER_DEFERRABLE,
++	.polling_ms = PVR_DEVFREQ_POLLING_MS,
++	.target = pvr_devfreq_target,
++	.get_dev_status = pvr_devfreq_get_dev_status,
++	.get_cur_freq = pvr_devfreq_get_cur_freq,
++};
++
++static void
++pvr_clock_request_worker(struct work_struct *work)
++{
++	struct pvr_device *pvr_dev = container_of(work, struct pvr_device, clock.request_work);
++	struct device *dev = from_pvr_device(pvr_dev)->dev;
++	struct pvr_clock *clock = &pvr_dev->clock;
++	unsigned long freq;
++	struct dev_pm_opp *opp;
++
++	guard(mutex)(&clock->lock);
++
++	/* A firmware that stopped has forgotten its request. */
++	if (!clock->fw_running)
++		return;
++
++	freq = clamp(READ_ONCE(clock->requested_hz), clock->min_hz, clock->max_hz);
++	opp = dev_pm_opp_find_freq_ceil(dev, &freq);
++	if (IS_ERR(opp))
++		return;
++
++	dev_pm_opp_put(opp);
++
++	/* It waits for an answer, also when the clock stays as it is. */
++	if (freq == clk_get_rate(pvr_dev->core_clk))
++		pvr_clock_notify_locked(pvr_dev);
++	else if (pvr_clock_set_locked(pvr_dev, freq))
++		drm_warn_ratelimited(from_pvr_device(pvr_dev),
++				     "Failed to set the clock to %lu Hz\n", freq);
++}
++
++/**
++ * pvr_clock_fw_request() - The firmware asks for another frequency
++ * @pvr_dev: Target PowerVR device.
++ * @hz: The frequency.
++ *
++ * Only takes note of it: this runs in the handler of the interrupt, and a
++ * change of the clock waits for the boots and the stops of the firmware, which
++ * can wait for this handler.
++ */
++void
++pvr_clock_fw_request(struct pvr_device *pvr_dev, u32 hz)
++{
++	struct pvr_clock *clock = &pvr_dev->clock;
++
++	if (READ_ONCE(clock->mode) != PVR_CLOCK_FIRMWARE)
++		return;
++
++	WRITE_ONCE(clock->requested_hz, hz);
++	queue_work(system_dfl_wq, &clock->request_work);
++}
++
++/* Turn on the choice of the clock by the firmware. Each boot turns it off. */
++static void
++pvr_clock_fw_enable_locked(struct pvr_device *pvr_dev)
++{
++	struct pvr_clock *clock = &pvr_dev->clock;
++	struct rogue_fwif_kccb_cmd cmd = {
++		.cmd_type = ROGUE_FWIF_KCCB_CMD_DVFS_CONTROL,
++		.cmd_data.dvfs_control_data.min_hz = clock->min_hz,
++		.cmd_data.dvfs_control_data.max_hz = clock->max_hz,
++	};
++
++	if (clock->mode != PVR_CLOCK_FIRMWARE || !clock->fw_running)
++		return;
++
++	if (pvr_kccb_send_cmd_powered(pvr_dev, &cmd, NULL))
++		drm_warn(from_pvr_device(pvr_dev), "Failed to turn on the DVFS of the firmware\n");
++}
++
++/**
++ * pvr_clock_fw_boot() - Must be called before each boot of the firmware
++ * @pvr_dev: Target PowerVR device.
++ */
++void
++pvr_clock_fw_boot(struct pvr_device *pvr_dev)
++{
++	struct pvr_clock *clock = &pvr_dev->clock;
++
++	guard(mutex)(&clock->lock);
++
++	clock->boot_hz = clk_get_rate(pvr_dev->core_clk);
++	WRITE_ONCE(pvr_dev->fw_dev.runtime_cfg->core_clock_speed, clock->boot_hz);
++}
++
++/**
++ * pvr_clock_fw_booted() - Must be called after each boot of the firmware
++ * @pvr_dev: Target PowerVR device.
++ */
++void
++pvr_clock_fw_booted(struct pvr_device *pvr_dev)
++{
++	struct pvr_clock *clock = &pvr_dev->clock;
++
++	guard(mutex)(&clock->lock);
++
++	clock->fw_running = true;
++
++	/* The clock changed meanwhile. */
++	if (clock->boot_hz != clk_get_rate(pvr_dev->core_clk))
++		pvr_clock_notify_locked(pvr_dev);
++
++	pvr_clock_fw_enable_locked(pvr_dev);
++}
++
++/**
++ * pvr_clock_fw_stop() - Must be called before the firmware stops
++ * @pvr_dev: Target PowerVR device.
++ */
++void
++pvr_clock_fw_stop(struct pvr_device *pvr_dev)
++{
++	guard(mutex)(&pvr_dev->clock.lock);
++
++	pvr_dev->clock.fw_running = false;
++}
++
++/**
++ * pvr_clock_init() - Prepare the changes of the clock
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Must be called before the first boot of the firmware.
++ *
++ * Returns:
++ *  * 0 on success, or
++ *  * Any error returned by drmm_mutex_init().
++ */
++int
++pvr_clock_init(struct pvr_device *pvr_dev)
++{
++	INIT_WORK(&pvr_dev->clock.request_work, pvr_clock_request_worker);
++
++	return drmm_mutex_init(from_pvr_device(pvr_dev), &pvr_dev->clock.lock);
++}
++
++/*
++ * Read the frequencies that the device tree allows, and disable the ones out
++ * of the limits of the module parameters.
++ */
++static int
++pvr_clock_init_opps(struct pvr_device *pvr_dev)
++{
++	struct device *dev = from_pvr_device(pvr_dev)->dev;
++	struct pvr_clock *clock = &pvr_dev->clock;
++	unsigned int max_mhz = pvr_dvfs_max_mhz ?: UINT_MAX;
++	unsigned long freq = 0;
++	struct dev_pm_opp *opp;
++	int err;
++
++	err = devm_pm_opp_set_clkname(dev, "core");
++	if (err)
++		return err;
++
++	err = devm_pm_opp_of_add_table(dev);
++	if (err)
++		return err;
++
++	for (;; freq++) {
++		unsigned long mhz;
++
++		opp = dev_pm_opp_find_freq_ceil(dev, &freq);
++		if (IS_ERR(opp))
++			break;
++
++		dev_pm_opp_put(opp);
++		mhz = freq / HZ_PER_MHZ;
++
++		/* The firmware counts in 32 bits. */
++		if (mhz < pvr_dvfs_min_mhz || mhz > max_mhz || freq > U32_MAX) {
++			dev_pm_opp_disable(dev, freq);
++			continue;
++		}
++
++		if (!clock->min_hz)
++			clock->min_hz = freq;
++		clock->max_hz = freq;
++	}
++
++	return clock->max_hz ? 0 : -ERANGE;
++}
++
++/**
++ * pvr_clock_start() - Start changing the clock with the load, if asked to
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Does nothing unless the module parameter "dvfs" is given. If the changes are
++ * not possible, the clock stays fixed: the GPU works anyway.
++ */
++void
++pvr_clock_start(struct pvr_device *pvr_dev)
++{
++	struct drm_device *drm_dev = from_pvr_device(pvr_dev);
++	struct pvr_clock *clock = &pvr_dev->clock;
++	enum pvr_clock_mode mode;
++	int err;
++
++	if (sysfs_streq(pvr_dvfs, "fixed"))
++		return;
++
++	if (sysfs_streq(pvr_dvfs, "linux")) {
++		mode = PVR_CLOCK_LINUX;
++	} else if (sysfs_streq(pvr_dvfs, "firmware")) {
++		mode = PVR_CLOCK_FIRMWARE;
++	} else {
++		drm_warn(drm_dev, "Unknown value of the parameter dvfs: %s\n", pvr_dvfs);
++		goto out_fixed;
++	}
++
++	/* The load comes from the time that the timestamps need too. */
++	if (!pvr_fw_has_timestamps(pvr_dev) ||
++	    (mode == PVR_CLOCK_FIRMWARE && !pvr_fw_has_dvfs(pvr_dev))) {
++		drm_warn(drm_dev, "The firmware has no support for dvfs=%s\n", pvr_dvfs);
++		goto out_fixed;
++	}
++
++	err = pvr_clock_init_opps(pvr_dev);
++	if (err) {
++		drm_warn(drm_dev, "No usable operating points for dvfs=%s (error %d)\n",
++			 pvr_dvfs, err);
++		goto out_fixed;
++	}
++
++	/* The current clock can be out of the limits. */
++	scoped_guard(mutex, &clock->lock) {
++		unsigned long now = clk_get_rate(pvr_dev->core_clk);
++		unsigned long freq = clamp(now, clock->min_hz, clock->max_hz);
++
++		if (freq != now)
++			err = pvr_clock_set_locked(pvr_dev, freq);
++	}
++	if (err) {
++		drm_warn(drm_dev, "Failed to set the clock (error %d)\n", err);
++		goto out_fixed;
++	}
++
++	if (mode == PVR_CLOCK_LINUX) {
++		pvr_devfreq_profile.initial_freq = clk_get_rate(pvr_dev->core_clk);
++		clock->last_ns = ktime_get_raw_ns();
++		clock->last_busy_ns = pvr_clock_busy_ns(pvr_dev, clock->last_ns);
++		clock->devfreq = devfreq_add_device(drm_dev->dev, &pvr_devfreq_profile,
++						    DEVFREQ_GOV_SIMPLE_ONDEMAND,
++						    &pvr_ondemand_data);
++		if (IS_ERR(clock->devfreq)) {
++			drm_warn(drm_dev, "Failed to start devfreq (error %pe)\n", clock->devfreq);
++			clock->devfreq = NULL;
++			goto out_fixed;
++		}
++		WRITE_ONCE(clock->mode, mode);
++	} else {
++		scoped_guard(mutex, &clock->lock) {
++			WRITE_ONCE(clock->mode, mode);
++			/* If the GPU is off now, the next boot does it. */
++			pvr_clock_fw_enable_locked(pvr_dev);
++		}
++	}
++
++	drm_info(drm_dev, "The clock is chosen by %s, from %lu to %lu MHz\n",
++		 mode == PVR_CLOCK_LINUX ? "Linux" : "the firmware",
++		 clock->min_hz / HZ_PER_MHZ, clock->max_hz / HZ_PER_MHZ);
++	return;
++
++out_fixed:
++	drm_warn(drm_dev, "The clock stays fixed at %lu MHz\n",
++		 clk_get_rate(pvr_dev->core_clk) / HZ_PER_MHZ);
++}
++
++/**
++ * pvr_clock_stop() - Stop changing the clock
++ * @pvr_dev: Target PowerVR device.
++ */
++void
++pvr_clock_stop(struct pvr_device *pvr_dev)
++{
++	struct pvr_clock *clock = &pvr_dev->clock;
++
++	scoped_guard(mutex, &clock->lock)
++		WRITE_ONCE(clock->mode, PVR_CLOCK_FIXED);
++
++	cancel_work_sync(&clock->request_work);
++
++	if (clock->devfreq) {
++		devfreq_remove_device(clock->devfreq);
++		clock->devfreq = NULL;
++	}
++}
+diff --git a/drivers/gpu/drm/imagination/pvr_clock.h b/drivers/gpu/drm/imagination/pvr_clock.h
+new file mode 100644
+index 000000000..092d0d3e9
+--- /dev/null
++++ b/drivers/gpu/drm/imagination/pvr_clock.h
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
++/* Copyright (c) 2026 Thalles Campagnani */
++
++#ifndef PVR_CLOCK_H
++#define PVR_CLOCK_H
++
++#include <linux/mutex.h>
++#include <linux/types.h>
++#include <linux/workqueue.h>
++
++/* Forward declaration from "pvr_device.h". */
++struct pvr_device;
++
++/* Forward declaration from <linux/devfreq.h>. */
++struct devfreq;
++
++/** enum pvr_clock_mode - Who chooses the frequency of the core clock. */
++enum pvr_clock_mode {
++	/** @PVR_CLOCK_FIXED: Nobody: it stays as the device tree set it. */
++	PVR_CLOCK_FIXED = 0,
++	/** @PVR_CLOCK_LINUX: devfreq, from the load that the firmware measures. */
++	PVR_CLOCK_LINUX,
++	/** @PVR_CLOCK_FIRMWARE: The firmware, which asks the driver to set it. */
++	PVR_CLOCK_FIRMWARE,
++};
++
++/**
++ * struct pvr_clock - Changes of the core clock at run time
++ */
++struct pvr_clock {
++	/**
++	 * @lock: Serialises the changes with the boots and the stops of the
++	 * firmware, which counts time with this clock.
++	 */
++	struct mutex lock;
++
++	/** @mode: Who chooses the frequency. */
++	enum pvr_clock_mode mode;
++
++	/** @fw_running: The firmware can take commands. Protected by @lock. */
++	bool fw_running;
++
++	/** @boot_hz: Frequency that the firmware read when it booted. */
++	u32 boot_hz;
++
++	/** @min_hz: Lowest frequency that the firmware may ask for. */
++	u32 min_hz;
++
++	/** @max_hz: Highest frequency that the firmware may ask for. */
++	u32 max_hz;
++
++	/** @requested_hz: Last frequency that the firmware asked for. */
++	u32 requested_hz;
++
++	/** @request_work: Sets the frequency that the firmware asked for. */
++	struct work_struct request_work;
++
++	/** @devfreq: The devfreq device, in the mode %PVR_CLOCK_LINUX. */
++	struct devfreq *devfreq;
++
++	/** @last_ns: Time of the last sample of the load. */
++	u64 last_ns;
++
++	/** @last_busy_ns: Total busy time in the last sample of the load. */
++	u64 last_busy_ns;
++};
++
++int pvr_clock_init(struct pvr_device *pvr_dev);
++void pvr_clock_start(struct pvr_device *pvr_dev);
++void pvr_clock_stop(struct pvr_device *pvr_dev);
++
++void pvr_clock_fw_boot(struct pvr_device *pvr_dev);
++void pvr_clock_fw_booted(struct pvr_device *pvr_dev);
++void pvr_clock_fw_stop(struct pvr_device *pvr_dev);
++void pvr_clock_fw_request(struct pvr_device *pvr_dev, u32 hz);
++
++#endif /* PVR_CLOCK_H */
+diff --git a/drivers/gpu/drm/imagination/pvr_device.c b/drivers/gpu/drm/imagination/pvr_device.c
+index 9a76ad40f..23e228921 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.c
++++ b/drivers/gpu/drm/imagination/pvr_device.c
+@@ -793,6 +793,10 @@ pvr_device_init(struct pvr_device *pvr_dev)
+ 	if (err)
+ 		return err;
+ 
++	err = pvr_clock_init(pvr_dev);
++	if (err)
++		return err;
++
+ 	err = pvr_dev->device_data->pwr_ops->init(pvr_dev);
+ 	if (err)
+ 		return err;
+@@ -839,6 +843,7 @@ pvr_device_init(struct pvr_device *pvr_dev)
+ void
+ pvr_device_stop(struct pvr_device *pvr_dev)
+ {
++	pvr_clock_stop(pvr_dev);
+ 	pvr_power_shutdown(pvr_dev);
+ 	pvr_device_irq_fini(pvr_dev);
+ }
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index 36fcb7055..86e2c4044 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -5,6 +5,7 @@
+ #define PVR_DEVICE_H
+ 
+ #include "pvr_ccb.h"
++#include "pvr_clock.h"
+ #include "pvr_device_info.h"
+ #include "pvr_fw.h"
+ #include "pvr_rogue_fwif_stream.h"
+@@ -133,6 +134,9 @@ struct pvr_device {
+ 	 */
+ 	struct clk *core_clk;
+ 
++	/** @clock: Changes of the frequency of @core_clk at run time. */
++	struct pvr_clock clock;
++
+ 	/**
+ 	 * @sys_clk: Optional system bus clock.
+ 	 *
+diff --git a/drivers/gpu/drm/imagination/pvr_drv.c b/drivers/gpu/drm/imagination/pvr_drv.c
+index 11afa6d54..d57f2daf2 100644
+--- a/drivers/gpu/drm/imagination/pvr_drv.c
++++ b/drivers/gpu/drm/imagination/pvr_drv.c
+@@ -1554,6 +1554,8 @@ pvr_probe(struct platform_device *plat_dev)
+ 	if (err)
+ 		goto err_device_fini;
+ 
++	pvr_clock_start(pvr_dev);
++
+ 	err = drm_dev_register(drm_dev, 0);
+ 	if (err) {
+ 		/* The rest is done by pvr_drm_device_release(). */
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index 0493b0a6f..05d5addf4 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -513,11 +513,14 @@ pvr_fw_create_structures(struct pvr_device *pvr_dev)
+ 		goto err_release_fault_page;
+ 	}
+ 
+-	err = pvr_fw_object_create(pvr_dev, sizeof(struct rogue_fwif_runtime_cfg),
+-				   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
+-				   fw_runtime_cfg_init, pvr_dev, &fw_mem->runtime_cfg_obj);
+-	if (err) {
++	fw_dev->runtime_cfg = pvr_fw_object_create_and_map(pvr_dev,
++							   sizeof(*fw_dev->runtime_cfg),
++							   PVR_BO_FW_FLAGS_DEVICE_UNCACHED,
++							   fw_runtime_cfg_init, pvr_dev,
++							   &fw_mem->runtime_cfg_obj);
++	if (IS_ERR(fw_dev->runtime_cfg)) {
+ 		drm_err(drm_dev, "Unable to allocate FW runtime config\n");
++		err = PTR_ERR(fw_dev->runtime_cfg);
+ 		goto err_release_gpu_util_fwcb;
+ 	}
+ 
+@@ -572,7 +575,7 @@ pvr_fw_create_structures(struct pvr_device *pvr_dev)
+ 	pvr_fw_trace_fini(pvr_dev);
+ 
+ err_release_runtime_cfg:
+-	pvr_fw_object_destroy(fw_mem->runtime_cfg_obj);
++	pvr_fw_object_unmap_and_destroy(fw_mem->runtime_cfg_obj);
+ 
+ err_release_gpu_util_fwcb:
+ 	pvr_fw_object_unmap_and_destroy(fw_mem->gpu_util_fwcb_obj);
+@@ -605,7 +608,7 @@ pvr_fw_destroy_structures(struct pvr_device *pvr_dev)
+ 	struct pvr_fw_mem *fw_mem = &fw_dev->mem;
+ 
+ 	pvr_fw_trace_fini(pvr_dev);
+-	pvr_fw_object_destroy(fw_mem->runtime_cfg_obj);
++	pvr_fw_object_unmap_and_destroy(fw_mem->runtime_cfg_obj);
+ 	pvr_fw_object_unmap_and_destroy(fw_mem->gpu_util_fwcb_obj);
+ 	pvr_fw_object_destroy(fw_mem->fault_page_obj);
+ 	pvr_fw_object_unmap_and_destroy(fw_mem->sysdata_obj);
+@@ -865,15 +868,28 @@ pvr_fw_has_timestamps(const struct pvr_device *pvr_dev)
+ 	return pvr_dev->fw_dev.header->flags & PVR_FW_FLAGS_TIMESTAMPS;
+ }
+ 
++/**
++ * pvr_fw_has_dvfs() - Check if the firmware can choose the clock
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Returns: %true if %ROGUE_FWIF_KCCB_CMD_DVFS_CONTROL can be used.
++ */
++bool
++pvr_fw_has_dvfs(const struct pvr_device *pvr_dev)
++{
++	return pvr_dev->fw_dev.header->flags & PVR_FW_FLAGS_DVFS;
++}
++
+ /**
+  * pvr_fw_update_time_corr() - Tell the firmware the current time
+  * @pvr_dev: Target PowerVR device.
+  *
+  * The timer of the GPU restarts when the GPU is powered off, so this has to be
+- * called each time that the firmware boots, before it gets any job. The
++ * called each time that the firmware boots, before it gets any job. It also has
++ * to be called when the clock changes, which is what the timer counts. The
+  * firmware counts from the newest entry of the time correlation array.
+  */
+-static void
++void
+ pvr_fw_update_time_corr(struct pvr_device *pvr_dev)
+ {
+ 	struct rogue_fwif_gpu_util_fwcb *fwcb = pvr_dev->fw_dev.gpu_util_fwcb;
+@@ -924,6 +940,7 @@ pvr_wait_for_fw_boot(struct pvr_device *pvr_dev)
+ 	while (ktime_to_ns(ktime_sub(deadline, ktime_get())) > 0) {
+ 		if (READ_ONCE(fw_dev->fwif_sysinit->firmware_started)) {
+ 			pvr_fw_update_time_corr(pvr_dev);
++			pvr_clock_fw_booted(pvr_dev);
+ 			return 0;
+ 		}
+ 	}
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.h b/drivers/gpu/drm/imagination/pvr_fw.h
+index 9a8985ce4..b37c358e7 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.h
++++ b/drivers/gpu/drm/imagination/pvr_fw.h
+@@ -322,6 +322,9 @@ struct pvr_fw_device {
+ 	 */
+ 	struct rogue_fwif_gpu_util_fwcb *gpu_util_fwcb;
+ 
++	/** @runtime_cfg: Pointer to CPU mapping of the FW runtime config structure. */
++	struct rogue_fwif_runtime_cfg *runtime_cfg;
++
+ 	/** @fw_heap_info: Firmware heap information. */
+ 	struct {
+ 		/** @gpu_addr: Base address of firmware heap in GPU address space. */
+@@ -396,6 +399,8 @@ int pvr_fw_init(struct pvr_device *pvr_dev);
+ void pvr_fw_fini(struct pvr_device *pvr_dev);
+ 
+ bool pvr_fw_has_timestamps(const struct pvr_device *pvr_dev);
++bool pvr_fw_has_dvfs(const struct pvr_device *pvr_dev);
++void pvr_fw_update_time_corr(struct pvr_device *pvr_dev);
+ int pvr_wait_for_fw_boot(struct pvr_device *pvr_dev);
+ 
+ int
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_info.h b/drivers/gpu/drm/imagination/pvr_fw_info.h
+index 85ef72c04..d535d3608 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_info.h
++++ b/drivers/gpu/drm/imagination/pvr_fw_info.h
+@@ -75,6 +75,8 @@ enum pvr_fw_section_type {
+  * &struct rogue_fwif_ccb_cmd_post_timestamp.
+  */
+ #define PVR_FW_FLAGS_TIMESTAMPS BIT(31)
++/* The firmware handles %ROGUE_FWIF_KCCB_CMD_DVFS_CONTROL. */
++#define PVR_FW_FLAGS_DVFS BIT(30)
+ 
+ /** struct pvr_fw_info_header - Firmware header */
+ struct pvr_fw_info_header {
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_startstop.c b/drivers/gpu/drm/imagination/pvr_fw_startstop.c
+index 04d695397..2a84673ce 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_startstop.c
++++ b/drivers/gpu/drm/imagination/pvr_fw_startstop.c
+@@ -120,6 +120,8 @@ pvr_fw_start(struct pvr_device *pvr_dev)
+ 	 */
+ 	WRITE_ONCE(pvr_dev->fw_dev.fwif_sysinit->firmware_started, false);
+ 
++	pvr_clock_fw_boot(pvr_dev);
++
+ 	/* The write must reach the memory before the firmware runs. */
+ 	wmb();
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_power.c b/drivers/gpu/drm/imagination/pvr_power.c
+index b4d0449eb..adc20559a 100644
+--- a/drivers/gpu/drm/imagination/pvr_power.c
++++ b/drivers/gpu/drm/imagination/pvr_power.c
+@@ -95,6 +95,8 @@ pvr_power_fw_disable(struct pvr_device *pvr_dev, bool hard_reset, bool rpm_suspe
+ {
+ 	int err;
+ 
++	pvr_clock_fw_stop(pvr_dev);
++
+ 	if (!hard_reset) {
+ 		cancel_delayed_work_sync(&pvr_dev->watchdog.work);
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+index b7fdf2173..39c052c06 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+@@ -996,6 +996,11 @@ struct rogue_fwif_coreclkspeedchange_data {
+ 	u32 new_clock_speed; /* New clock speed */
+ };
+ 
++struct rogue_fwif_dvfs_control_data {
++	u32 min_hz; /* Lowest clock speed that the firmware may ask for */
++	u32 max_hz; /* Highest one; 0 turns it off */
++};
++
+ #define ROGUE_FWIF_HWPERF_CTRL_BLKS_MAX 16
+ 
+ struct rogue_fwif_hwperf_ctrl_blks {
+@@ -1236,6 +1241,12 @@ enum rogue_fwif_kccb_cmd_type {
+ 
+ 	/* Configure directly addressable counters for HWPerf */
+ 	ROGUE_FWIF_KCCB_CMD_HWPERF_CONFIG_BLKS = 220U | ROGUE_CMD_MAGIC_DWORD_SHIFTED,
++
++	/*
++	 * Let the firmware choose the core clock, inside of two limits, or stop it.
++	 * Only for a firmware with the flag %PVR_FW_FLAGS_DVFS.
++	 */
++	ROGUE_FWIF_KCCB_CMD_DVFS_CONTROL = 240U | ROGUE_CMD_MAGIC_DWORD_SHIFTED,
+ };
+ 
+ #define ROGUE_FWIF_LAST_ALLOWED_GUEST_KCCB_CMD \
+@@ -1290,6 +1301,8 @@ struct rogue_fwif_kccb_cmd {
+ 		/* Data for core clock speed change */
+ 		struct rogue_fwif_coreclkspeedchange_data
+ 			core_clk_speed_change_data;
++		/* Data for the choice of the core clock by the firmware */
++		struct rogue_fwif_dvfs_control_data dvfs_control_data;
+ 		/* Feedback for Z/S Buffer backing/unbacking */
+ 		struct rogue_fwif_zsbuffer_backing_data zs_buffer_backing_data;
+ 		/* Feedback for Freelist grow/shrink */
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
+index 504886635..790c6dd9f 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
+@@ -238,6 +238,10 @@ SIZE_CHECK(struct rogue_fwif_hwperf_config_da_blks, 8);
+ OFFSET_CHECK(struct rogue_fwif_coreclkspeedchange_data, new_clock_speed, 0);
+ SIZE_CHECK(struct rogue_fwif_coreclkspeedchange_data, 4);
+ 
++OFFSET_CHECK(struct rogue_fwif_dvfs_control_data, min_hz, 0);
++OFFSET_CHECK(struct rogue_fwif_dvfs_control_data, max_hz, 4);
++SIZE_CHECK(struct rogue_fwif_dvfs_control_data, 8);
++
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, enable, 0);
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, num_blocks, 4);
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, block_ids, 8);
+-- 
+2.56.1
+

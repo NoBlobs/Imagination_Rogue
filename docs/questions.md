@@ -10,7 +10,7 @@ answered, the implementation uses the stated assumption.
 ## Questions, newest first
 
 **State on 2026-12-26: only Q46 is open (values missing for the BXM-4-64).** Nothing is open for the BXE-2-32. Q57–Q61 were answered in `085e960`, in the
-specification of the BXE-2-32: Q57 and Q58 are implemented and tested on the BXE-2-32 (E092, E093), and Q59–Q61 end without an implementation. Q44, Q45 and
+specification of the BXE-2-32: Q57 and Q58 are implemented and tested on the BXE-2-32 (E092, E093), Q59 gave the counters of E098, and Q60 and Q61 end without an implementation. Q44, Q45 and
 Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are implemented and tested on the BXE-2-32 (E074–E076, E083–E086). Nothing of all this ran on
 the BXM-4-64 yet.
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
@@ -18,7 +18,7 @@ the BXM-4-64 yet.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
 - What is left to do is in [`steps.md`](steps.md). Of the answers here, two are implemented but no real program uses them: the on-demand `ZSBUFFER_BACKING` (Q23, Q30 item 4, Q41;
-  E052, E056), and the store of the geometry (Q24, E058), which always ends before it stores.
+  E052, E056), and the store of the geometry (Q24, E058), which stops between draw calls and needs bit 19 of `TE_PSG` at the resume (E095).
 
 Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-core bank and
 `BCAST[x]` the broadcast bank, as in the spec.
@@ -62,6 +62,9 @@ vertex, fragment and compute shaders, and primitives that enter and leave the cl
 5. Is it different on the BXM-4-64?
 
 **Until then:** the feature stays off. Counting in the shaders with atomics would work for the invocations, but not for the clipper.
+
+**Seen since:** the counter that the answer calls workgroups (`0x00100020` of the hub) counts the tasks of up to 32 invocations. The answer tried workgroups of 32; with 64 it gives
+twice as many ([E098](logRefs/36.29.52.182/E098-performance-counters.md)).
 
 #### Q58 — What does the store of a compute context need from the host? (answered in `085e960`: only two corrections in Mesa; our newer Mesa needed three more: [E092](logRefs/36.29.52.182/E092-compute-preemption.md))
 
@@ -348,7 +351,7 @@ applies to this GPU.
 
 **Answer (`6007b5e`, `hardware-recovery.md`):** implemented for the BXE-2-32 in [E074](logRefs/36.29.52.182/E074-progress-check.md). Off on the BXM-4-64.
 
-#### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (answered in `6007b5e`: the reference never forces a store and ignores `hcs_deadline_ms`; so do we. `EXP="-DEXP_HCS_MS=n"` still forces one)
+#### Q44 — Hard context switch (HCS) and the context-switch profiles: what exactly happens? (answered in `6007b5e`: the reference never forces a store and ignores `hcs_deadline_ms`; ours does it if the host gives a deadline, E096)
 
 Tested again in [E081](logRefs/36.29.52.182/E081-forced-store.md) with the reset sequence of E074 to E076: after a store that is forced
 during a geometry job, the next jobs are right. The hang below was our bug. Not run on the BXM-4-64.
@@ -396,7 +399,7 @@ logs)`) and `MAIN_133`. With a 1 ms deadline:
 
 The mainline host enables none of this.
 
-**Answer (`6007b5e`, `scheduler.md`):** a store is never forced, of any data master, and the deadline, the profiles, `MODE_RAND` and `SRESET_EN` have no effect. `0x0430` only means something after `TA_FINISHED`. The firmware now ignores `hcs_deadline_ms`; `EXP="-DEXP_HCS_MS=n"` keeps the forced switch for experiments.
+**Answer (`6007b5e`, `scheduler.md`):** a store is never forced, of any data master, and the deadline, the profiles, `MODE_RAND` and `SRESET_EN` have no effect. `0x0430` only means something after `TA_FINISHED`. Our firmware forces it if the host sets `hcs_deadline_ms`, which is 0 by default (E096).
 
 #### Q43 — TA context store: which public fields are the "task sizes"? (answered in `769e2ba`: `vdm_context_resume_task0..2`, `task0` ORed with `cmd_geom.regs.vdm_context_resume_task0_size`; sources from render context `+0x130`; end at `TA_FINISHED`; implemented in E058)
 
@@ -1279,7 +1282,7 @@ deallocation" for a partial render.
 
 ### D. Preemption (2026-11-09; answered, not implemented)
 
-#### Q24 — Context store and resume (CDM, TA, 3D) (answered in `scheduler.md` and `kick-compute-and-3d.md`; implemented: fragments in E056 and E057, compute in E092, geometry in E058)
+#### Q24 — Context store and resume (CDM, TA, 3D) (answered in `scheduler.md` and `kick-compute-and-3d.md`; implemented: fragments in E056 and E057, compute in E092, geometry in E058 and E095)
 
 - **When** does the firmware decide to store a running context (priority of a newly
   ready context, deadline, host request)?

@@ -96,7 +96,10 @@ its last run is of 2026-12-24.
    * - Statistics, time correlation, timestamps of jobs
      - Work. Timestamps need the kernel patches (:exp:`E072`)
    * - Preemption (context switch)
-     - Experimental, off by default (:exp:`E057`, :exp:`E060`)
+     - Works on the BXE-2-32. Fragments and compute are on by default with our kernel patches,
+       geometry is off (:exp:`E092`, :exp:`E095`)
+   * - Clock that follows the load, performance counters
+     - Work on the BXE-2-32, off by default (:exp:`E097`, :exp:`E098`)
    * - ``testGpuFwVulkan all``
      - No failure on either GPU (:doc:`acceptance-tests/testgpufwvulkan`)
    * - ``testGpuFwLinuxPvr``

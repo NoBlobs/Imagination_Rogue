@@ -57,6 +57,10 @@ A later patch, ``06-k1-gpu-clock``, adds ``assigned-clocks`` and
 ``assigned-clock-rates = <819200000>``. Without them the GPU stays at the 307.2 MHz
 that it has after reset (:exp:`E091`).
 
+``patchs-performance/01-dvfs`` adds an OPP table with the frequencies of the K1. The
+driver uses it only with ``powervr.dvfs=linux`` or ``powervr.dvfs=firmware`` in the
+command line of the kernel (:exp:`E097`). ``dvfs_min_mhz`` and ``dvfs_max_mhz`` limit it.
+
 3. ``drm/imagination: add BXE-2-32 (36.29.52.182) as experimental``
 -------------------------------------------------------------------
 

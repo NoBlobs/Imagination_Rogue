@@ -5,7 +5,7 @@
 Status and experiments
 ======================
 
-State on 2026-12-25, for the BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3) and the
+State on 2026-12-26, for the BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3) and the
 BXM-4-64 (SpacemiT K3, K3 Pico-ITX).
 
 What works
@@ -34,10 +34,14 @@ What works
        :exp:`E085`, :exp:`E086`, :exp:`E093`
    * - Preemption of fragments and compute
      - :exp:`E090`, :exp:`E092`; on by default with the patches for Linux. Not run on the BXM-4-64
+   * - Preemption of geometry, forced preemption
+     - :exp:`E095`, :exp:`E096`; both off by default. Not run on the BXM-4-64
+   * - Clock that follows the load, performance counters
+     - :exp:`E097`, :exp:`E098`; off by default. Not run on the BXM-4-64
    * - Statistics, HWR log, time correlation, timestamps
      - :exp:`E025`, :exp:`E072`
    * - ``testGpuFwVulkan all``
-     - Version 0.4: 63 of 63 on the BXE-2-32, 61 of 61 on the BXM-4-64 (:doc:`/acceptance-tests/testgpufwvulkan`)
+     - 64 of 64 on the BXE-2-32; version 0.4: 61 of 61 on the BXM-4-64 (:doc:`/acceptance-tests/testgpufwvulkan`)
    * - ``testGpuFwLinuxPvr``
      - 112 of 113 on the BXE-2-32; ``sys-suspend`` cannot run there (:doc:`/acceptance-tests/testgpufwlinuxpvr`)
 

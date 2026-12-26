@@ -1,0 +1,26 @@
+From bf63ec42737b389d54588dd943eebaa169fba293 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:01:01 -0300
+Subject: [PATCH] pvr: enable robustBufferAccess2
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_physical_device.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 69c40576683..b4b3e636a6c 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -439,7 +439,7 @@ static void pvr_physical_device_get_supported_features(
+       .shaderSubgroupUniformControlFlow = true,
+ 
+       /* Vulkan 1.1 / VK_KHR_robustness2 */
+-      .robustBufferAccess2 = false,
++      .robustBufferAccess2 = PVR_HAS_FEATURE(dev_info, pds_ddmadt),
+       .robustImageAccess2 = false,
+       .nullDescriptor = true,
+ 
+-- 
+2.56.1
+

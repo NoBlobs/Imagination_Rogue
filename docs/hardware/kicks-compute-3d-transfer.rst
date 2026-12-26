@@ -328,8 +328,14 @@ all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Observed behaviour o
   ``ROGUE_FWIF_CONTEXT_FLAGS_NEED_RESUME`` without retiring the cCCB command,
   and resumes later by restoring PM ctx 1, ``0x1020`` and
   ``ISP_RENDER |= 0x10``.
-* **Geometry (DM 2)**: **not preempted mid-pass** — the store completes only
-  when ``TA_FINISHED`` arrives naturally.
+* **Geometry (DM 2)**: stops at the end of the draw call that runs, and not
+  inside of it (:exp:`E095`). The resumed kick sets bit 19 of ``TE_PSG``
+  (``0x0C28``, ``enable_context_state_restore`` in the public ``cr.xml``). The
+  shared registers are saved by a program of the host, as in compute, but
+  without its conditions. Off by default.
+* **Layers**: a render with several layers stops inside a layer, and goes on
+  there. Before the next layer, the state of the resumed one is cleared
+  (``CR_ISP_RENDER``, ``0x0298``, ``0x01C8``).
 * **Compute (DM 4)**: no new workgroup starts, and those that run go to their
   end, so the wait depends on their length. Only the shared registers are saved, by
   a program of the host. With a Mesa without

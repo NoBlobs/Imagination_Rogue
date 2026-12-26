@@ -1,0 +1,57 @@
+From c6412204d4bc7d89dfb3282dbc6c907bc63f3eb7 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:04:21 -0300
+Subject: [PATCH 3/3] riscv: dts: spacemit: k1: Add the operating points of the
+ GPU
+
+These are the frequencies that the clock controller can make with the
+PLL1. There are no voltages: the GPU is in the power domain of the core,
+which has a fixed voltage, and it works with all of them.
+
+The driver only uses the table if the parameter dvfs is given. Without it,
+the clock stays at the 819.2 MHz of assigned-clock-rates.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 31b732991..d8bd5c872 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -1131,6 +1131,31 @@ gpu: gpu@cac00000 {
+ 				assigned-clock-rates = <819200000>;
+ 				resets = <&syscon_apmu RESET_GPU>;
+ 				power-domains = <&syscon_apmu K1_PMDOMAIN_GPU>;
++				operating-points-v2 = <&gpu_opp_table>;
++
++				gpu_opp_table: opp-table {
++					compatible = "operating-points-v2";
++
++					opp-307200000 {
++						opp-hz = /bits/ 64 <307200000>;
++					};
++
++					opp-409600000 {
++						opp-hz = /bits/ 64 <409600000>;
++					};
++
++					opp-491520000 {
++						opp-hz = /bits/ 64 <491520000>;
++					};
++
++					opp-614400000 {
++						opp-hz = /bits/ 64 <614400000>;
++					};
++
++					opp-819200000 {
++						opp-hz = /bits/ 64 <819200000>;
++					};
++				};
+ 			};
+ 		};
+ 
+-- 
+2.56.1
+

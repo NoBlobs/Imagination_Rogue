@@ -1,0 +1,45 @@
+From 4ed03246b648b9e3c7b77ba00dcb11c45b847d6f Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 03:59:49 -0300
+Subject: [PATCH] pvr: fix the number of shared registers of a render with 256
+ or more
+
+max_shared_registers has 8 bits, but a stage can have up to 256 shared
+registers and more, so the size of the buffer for them, and the size that
+the hardware gets, were too small.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_job_render.c | 2 +-
+ src/imagination/vulkan/pvr_job_render.h      | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index 5b71bf4e921..c7c05125077 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -766,7 +766,7 @@ static void pvr_geom_state_stream_init(struct pvr_render_ctx *ctx,
+     */
+    pvr_csb_pack (stream_ptr, VDMCTRL_PDS_STATE0, value) {
+       /* Calculate the size in bytes. */
+-      const uint16_t shared_registers_size = job->max_shared_registers * 4;
++      const uint32_t shared_registers_size = job->max_shared_registers * 4;
+ 
+       value.usc_common_size =
+          DIV_ROUND_UP(shared_registers_size,
+diff --git a/src/imagination/vulkan/pvr_job_render.h b/src/imagination/vulkan/pvr_job_render.h
+index 83203281923..5598ec4774f 100644
+--- a/src/imagination/vulkan/pvr_job_render.h
++++ b/src/imagination/vulkan/pvr_job_render.h
+@@ -126,7 +126,7 @@ struct pvr_render_job {
+ 
+    uint32_t pixel_output_width;
+ 
+-   uint8_t max_shared_registers;
++   uint16_t max_shared_registers;
+ 
+    /* Upper limit for tiles in flight, '0' means use default limit based
+     * on partition store.
+-- 
+2.56.1
+

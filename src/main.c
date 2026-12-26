@@ -28,29 +28,6 @@ static void timer_arm(void)
 }
 
 /**
- * Derive the clock-dependent rates from the core clock.
- *
- * Sets ``core_clock_hz``, the GPU timer ticks per millisecond (clock / 256)
- * and the CP0 ``Count`` ticks per millisecond (clock / 2). Neither rate is
- * ever left at zero.
- *
- * Args:
- *     hz: Core clock in Hz; 0 selects 307.2 MHz.
- */
-static void clocks_update(uint32_t hz)
-{
-	if (!hz)
-		hz = 307200000; /* never run with a zero clock */
-	g.core_clock_hz = hz;
-	g.timer_ticks_per_ms = hz / 256 / 1000;
-	g.count_per_ms = hz / 2 / 1000;
-	if (!g.timer_ticks_per_ms)
-		g.timer_ticks_per_ms = 1;
-	if (!g.count_per_ms)
-		g.count_per_ms = 1;
-}
-
-/**
  * Find the host-shared structures.
  *
  * Reads ``sysinit`` and ``osinit`` at their fixed addresses and takes from
@@ -80,8 +57,8 @@ static void shared_init(void)
 	/* remap word for the fault page, used by the TLB refill handler */
 	*boot_data_word(BD_FAULT_HI) = (uint32_t)((fault >> 12) << 4);
 
-	clocks_update(g.runtime_cfg && g.runtime_cfg->core_clock_speed ?
-		      g.runtime_cfg->core_clock_speed : si->initial_core_clock_speed);
+	clock_rates(g.runtime_cfg && g.runtime_cfg->core_clock_speed ?
+		    g.runtime_cfg->core_clock_speed : si->initial_core_clock_speed);
 
 	if (g.sysdata) {
 		g.config_flags = g.sysdata->config_flags;
@@ -172,8 +149,8 @@ static void mts_task_end(uint32_t v)
  * Handle one interrupt, called by the exception vector in ``vectors.S``.
  *
  * - **Timer**: re-arms the tick, then (unless powered off) processes the
- *   KCCB, polls the scheduler events, runs the HWR watchdog and the
- *   scheduler.
+ *   KCCB, polls the scheduler events, runs the HWR watchdog, the scheduler
+ *   and the load measurement of PDVFS.
  * - **MTS background task**: processes the KCCB, polls the events and runs
  *   the scheduler, then ends the task.
  * - **MTS interrupt task**: reads and clears the GPU event status, passes the
@@ -200,6 +177,7 @@ void irq_dispatch(uint32_t source)
 #endif
 			hwr_watchdog();
 			sched_run();
+			clock_dvfs_tick();
 		}
 		break;
 	case 1: /* MTS background task */

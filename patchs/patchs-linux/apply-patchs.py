@@ -14,6 +14,7 @@ Order:
   7. patchs-bug-fix             (powervr driver fixes, 01 to 07)
   8. patchs-vk1.4               (UAPI needed by Vulkan 1.4, UAPI 1.2.0)
   9. patchs-bug-fix             (08 to 10, which come after 8: 08 also fixes its code)
+ 10. patchs-performance         (clock that follows the load, performance counters)
 
 The kernel is changed only through patches in these folders, never by hand in
 the tree. Every run recreates the branch from the original base (v7.4)
@@ -77,6 +78,7 @@ GROUPS = [
     ("patchs-vk1.4", None),
     ("patchs-bug-fix", ["08-unbind-while-in-use", "09-hard-reset-of-a-hung-gpu",
                        "10-irq-handler-waits-for-suspend"]),
+    ("patchs-performance", None),
 ]
 
 

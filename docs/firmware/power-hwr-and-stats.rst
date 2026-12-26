@@ -69,8 +69,9 @@ the pages. When the host marks its HWRTData as ``HWR``, ``hwrt_discard()`` retir
 fragment job without running it (Q42) and reports its context as innocent
 (:exp:`E085`). The reference does not report it (Q54).
 
-A context store is never forced: ``hcs_deadline_ms`` is ignored, as in the
-reference (Q44). ``EXP="-DEXP_HCS_MS=n"`` forces it after ``n`` ms.
+A context store is forced when it takes longer than ``runtime_cfg.hcs_deadline_ms``
+(:exp:`E096`). It is 0 by default, which is never; the reference ignores it (Q44). The
+forced switch is a recovery: the interrupted job is lost, with the reset reason 5.
 
 ``hwr_recover()`` executes the reset sequence (:dc:`hardware-recovery`,
 verified in :exp:`E019` at ~0.28 ms):
@@ -121,6 +122,28 @@ Verified in :exp:`E025`:
 * **HWR log & FWCCB**: populates ``rogue_hwrinfo`` (first 8 entries kept,
   last 8 ring-buffered, plus per-DM counters) and sends FWCCB
   ``CONTEXT_RESET_NOTIFICATION`` (105).
+
+Clock (``src/clock.c``)
+=======================
+
+``clock_change()`` handles ``CORECLKSPEEDCHANGE``. The host sets the clock, also
+while jobs run, and the firmware only needs the frequency to count time.
+
+The firmware can choose the clock too. It does nothing until the host sends
+``DVFS_CONTROL`` (240, **local**) with the lowest and the highest frequency, after each
+boot. Then ``clock_dvfs_tick()`` looks at the load of each 20 ms: from 90 % on it asks
+for the maximum, and below 70 % for the clock that would give 80 %. The request is the
+public ``CORE_CLK_RATE_CHANGE`` (108), and the host answers with ``CORECLKSPEEDCHANGE``
+(:exp:`E097`).
+
+Performance counters (``src/perf.c``)
+=====================================
+
+The host gives a buffer in ``runtime_cfg.hwperf_buf_fw_addr``, with what each counter
+counts, and sends ``HWPERF_UPDATE_CONFIG``. The firmware reads the counters at the start
+and at the end of each job and writes a record to the ring of the buffer
+(``struct perf_record``, **local**). If the ring is full, the record is lost and counted.
+Without a buffer it reads no counter (:exp:`E098`).
 
 Trace points emitted (``src/util.c``)
 =====================================

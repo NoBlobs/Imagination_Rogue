@@ -48,6 +48,12 @@
 #define CR_TE_SCREEN             0x0C18
 #define CR_TE_MTILE_STRIDE       0x0C20
 #define CR_TE_PSG                0x0C28
+/*
+ * Public name enable_context_state_restore (Mesa, cr.xml): the TE takes its
+ * state from the registers again. A resumed TA needs it: without it the tile
+ * lists after the resume are wrong, and the fragment job hangs (E095).
+ */
+#define TE_PSG_STATE_RESTORE     (1u << 19)
 #define CR_TE_PSGREGION_ADDR     0x0C38
 #define CR_TE_TPC_ADDR           0x0C40
 #define CR_GEOM_CTX_ENABLE       0x0C68
@@ -412,9 +418,9 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	if (!hwrt || !common || !hwrt_freelist(hwrt, PM_FL_LOCAL))
 		return false;   /* cannot run without a render target: retire */
 	/*
-	 * A stored TA (hwrtdata.flags bit 10, Q43) resumes. Assumption: its
-	 * first-kick work (PM reset, region-header init, layer reset) was done
-	 * before the store, so the resumed kick is a later kick.
+	 * A stored TA (hwrtdata.flags bit 10, Q43) resumes. Its first-kick work
+	 * (PM reset, region-header init, layer reset) was done before the store,
+	 * so the resumed kick is a later kick (E095).
 	 */
 	resume = rd32(hwrt, HWRT_FLAGS) & HWRT_FLAGS_TA_STORED;
 	if (resume)
@@ -453,7 +459,7 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 
 	/* C. geometry registers (observed by the spec, matched by value in E027) */
 	cr_write32(CR_PPP_CTRL, rd32(regs, 0x1C));
-	cr_write32(CR_TE_PSG, rd32(regs, 0x20));
+	cr_write32(CR_TE_PSG, rd32(regs, 0x20) | (resume ? TE_PSG_STATE_RESTORE : 0));
 	cr_write64(CR_TE_PSGREGION_ADDR, rd64(hwrt, HWRT_RGN_HEADER));
 	cr_write64(CR_TE_TPC_ADDR, rd64(hwrt, HWRT_TAIL_PTRS));
 	cr_write64(CR_TPU_BORDER_VDM, rd64(regs, 0x08));
@@ -472,6 +478,8 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		/*
 		 * TA resume (Q43): the VDM restarts from the stored state, the A/B
 		 * buffer flips, and the call stack pointer is the saved resume address.
+		 * The TA state is reloaded too, from a base that the store of another
+		 * context may have replaced.
 		 */
 		const uint8_t *cs = (const uint8_t *)fwptr(ctxaddr) + RCTX_GEOM_CSWITCH;
 		uint32_t cur = hw_rd32(gstate, GCTX_USING_BUFFER);
@@ -482,6 +490,7 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		hw_wr32(gstate, GCTX_USING_BUFFER, (cur & ~0xFFFFu) | ((cur ^ 1) & 0xFFFFu));
 		TRACE(SFID_CSW_30, cur & 1, (cur ^ 1) & 1);
 		cr_write64(CR_VDM_CALL_STACK_PTR, ra);
+		cr_write64(CR_TA_CTX_STATE_BASE, rd64(cs, GCS_TA_BASE));
 	} else {
 		if (gstate)
 			cr_write64(CR_VDM_CALL_STACK_PTR, rd64(gstate, 8)); /* call_stack_pointer_init */

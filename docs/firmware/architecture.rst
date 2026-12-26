@@ -69,6 +69,10 @@ Source files (``src/``)
    * - ``src/stats.c``
      - GPU utilisation (``gpu_util_fwcb``), time correlation, HWR log
        (``hwrinfobuf``) and FWCCB context-reset notification.
+   * - ``src/clock.c``
+     - Core clock: changes made by the host, and the choice of the clock by the load.
+   * - ``src/perf.c``
+     - Performance counters: a record for each job.
    * - ``src/hwr.c``
      - Hardware recovery: MMU fault or watchdog (``max_deadline_ms``) →
        ``SOFT_RESET`` pulse → GPU units re-init → discard guilty commands.

@@ -21,6 +21,10 @@ FLAGS_OPEN_SOURCE = 1 << 0
 # Local to this repository: the firmware writes timestamps (POST_TIMESTAMP with the payload of
 # struct cmd_post_timestamp, src/include/fwif.h). See patchs/patchs-linux/patchs-vk1.4/03-*.
 FLAGS_TIMESTAMPS = 1 << 31
+# the firmware can ask for another core clock (KCCB_DVFS_CONTROL in fwif.h)
+FLAGS_DVFS = 1 << 30
+# the firmware has performance counters (struct perf_ctl in fwif.h)
+FLAGS_PERF = 1 << 29
 FW_BUILD = 1  # build number in the header; major.minor (the FWIF ABI) comes from --fwif
 
 # enum pvr_fw_section_id / pvr_fw_section_type (pvr_fw_info.h)
@@ -179,7 +183,7 @@ def main():
     b, v, n, c = bvnc_t
     bvnc = (b << 48) | (v << 32) | (n << 16) | c
     hdr = struct.pack("<4IQ2I2H3I", INFO_VERSION, 48, len(ents), 24, bvnc, 4096,
-                      FLAGS_OPEN_SOURCE | FLAGS_TIMESTAMPS, fw_major, fw_minor, FW_BUILD,
+                      FLAGS_OPEN_SOURCE | FLAGS_TIMESTAMPS | FLAGS_DVFS | FLAGS_PERF, fw_major, fw_minor, FW_BUILD,
                       len(dinfo), 0)
     assert len(hdr) == 48
     tbl = b"".join(struct.pack("<6I", *e) for e in ents)

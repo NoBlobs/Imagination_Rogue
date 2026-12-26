@@ -1,4 +1,4 @@
-From 5e19dff1e252b1a9bbf1a2f3f637f23045019fed Mon Sep 17 00:00:00 2001
+From 89fb57bc126f53eefe71dd7bb065a01d4ec1365f Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Thu, 24 Dec 2026 17:23:00 -0300
 Subject: [PATCH] pvr: look compiled shaders up in the pipeline cache
@@ -80,7 +80,7 @@ index f8455c094fb..88a36b914f3 100644
    'pvr_spm.c',
    'pvr_usc.c',
 diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
-index 7a40675801a..109b95ae0da 100644
+index 4478ecef0e0..b6310d094ed 100644
 --- a/src/imagination/vulkan/pvr_arch_device.c
 +++ b/src/imagination/vulkan/pvr_arch_device.c
 @@ -15,6 +15,7 @@
@@ -91,7 +91,7 @@ index 7a40675801a..109b95ae0da 100644
  
  #include "hwdef/pvr_hw_utils.h"
  
-@@ -794,9 +795,19 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+@@ -796,9 +797,19 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
  
     ws->ops->get_heaps_info(ws, &device->heaps);
  
@@ -112,7 +112,7 @@ index 7a40675801a..109b95ae0da 100644
  
     pvr_bo_suballocator_init(&device->suballoc_general,
                              device->heaps.general_heap,
-@@ -967,6 +978,9 @@ err_dec_device_count:
+@@ -969,6 +980,9 @@ err_dec_device_count:
  
     pvr_bo_store_destroy(device);
  
@@ -122,7 +122,7 @@ index 7a40675801a..109b95ae0da 100644
  err_vk_device_finish:
     vk_device_finish(&device->vk);
  
-@@ -1025,6 +1039,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+@@ -1027,6 +1041,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
     pvr_bo_suballocator_fini(&device->suballoc_pds);
     pvr_bo_suballocator_fini(&device->suballoc_general);
     pvr_bo_store_destroy(device);
@@ -131,7 +131,7 @@ index 7a40675801a..109b95ae0da 100644
     p_atomic_dec(&device->instance->active_device_count);
     vk_device_finish(&device->vk);
 diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
-index 235625c3f99..cc83d3f6de4 100644
+index 89b81bbcc9b..db719ab9123 100644
 --- a/src/imagination/vulkan/pvr_arch_pipeline.c
 +++ b/src/imagination/vulkan/pvr_arch_pipeline.c
 @@ -53,11 +53,14 @@
@@ -149,7 +149,7 @@ index 235625c3f99..cc83d3f6de4 100644
  #include "util/os_time.h"
  #include "util/ralloc.h"
  #include "util/shader_stats.h"
-@@ -476,30 +479,141 @@ lookup_ycbcr_conversion(const void *_state,
+@@ -483,30 +486,141 @@ lookup_ycbcr_conversion(const void *_state,
  }
  
  /******************************************************************************
@@ -306,7 +306,7 @@ index 235625c3f99..cc83d3f6de4 100644
     pco_data shader_data = { 0 };
     nir_shader *nir;
     pco_shader *cs;
-@@ -515,7 +629,7 @@ static VkResult pvr_compute_pipeline_compile(
+@@ -522,7 +636,7 @@ static VkResult pvr_compute_pipeline_compile(
                                        shader_mem_ctx,
                                        &nir);
     if (result != VK_SUCCESS)
@@ -315,7 +315,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
     pvr_early_init_shader_data(&shader_data, nir, pCreateInfo, device);
     pco_preprocess_nir(pco_ctx, nir, &shader_data);
-@@ -547,78 +661,160 @@ static VkResult pvr_compute_pipeline_compile(
+@@ -554,78 +668,160 @@ static VkResult pvr_compute_pipeline_compile(
  
     cs = pco_trans_nir(pco_ctx, nir, &shader_data, shader_mem_ctx);
     if (!cs) {
@@ -514,7 +514,7 @@ index 235625c3f99..cc83d3f6de4 100644
        .duration = result == VK_SUCCESS ? duration_ns : 0,
     };
  
-@@ -637,7 +833,8 @@ pvr_compute_pipeline_init(struct pvr_device *device,
+@@ -644,7 +840,8 @@ pvr_compute_pipeline_init(struct pvr_device *device,
                            struct vk_pipeline_cache *cache,
                            const VkComputePipelineCreateInfo *pCreateInfo,
                            const VkAllocationCallbacks *allocator,
@@ -524,7 +524,7 @@ index 235625c3f99..cc83d3f6de4 100644
  {
     VkResult result;
  
-@@ -653,7 +850,8 @@ pvr_compute_pipeline_init(struct pvr_device *device,
+@@ -660,7 +857,8 @@ pvr_compute_pipeline_init(struct pvr_device *device,
                                           cache,
                                           pCreateInfo,
                                           allocator,
@@ -534,7 +534,7 @@ index 235625c3f99..cc83d3f6de4 100644
     if (result != VK_SUCCESS) {
        pvr_pipeline_finish(device, &compute_pipeline->base);
        return result;
-@@ -667,7 +865,8 @@ pvr_compute_pipeline_create(struct pvr_device *device,
+@@ -674,7 +872,8 @@ pvr_compute_pipeline_create(struct pvr_device *device,
                              struct vk_pipeline_cache *cache,
                              const VkComputePipelineCreateInfo *pCreateInfo,
                              const VkAllocationCallbacks *allocator,
@@ -544,7 +544,7 @@ index 235625c3f99..cc83d3f6de4 100644
  {
     struct pvr_compute_pipeline *compute_pipeline;
     VkResult result;
-@@ -685,7 +884,8 @@ pvr_compute_pipeline_create(struct pvr_device *device,
+@@ -692,7 +891,8 @@ pvr_compute_pipeline_create(struct pvr_device *device,
                                        cache,
                                        pCreateInfo,
                                        allocator,
@@ -554,7 +554,7 @@ index 235625c3f99..cc83d3f6de4 100644
     if (result != VK_SUCCESS) {
        vk_free2(&device->vk.alloc, allocator, compute_pipeline);
        return result;
-@@ -696,8 +896,6 @@ pvr_compute_pipeline_create(struct pvr_device *device,
+@@ -703,8 +903,6 @@ pvr_compute_pipeline_create(struct pvr_device *device,
     return VK_SUCCESS;
  }
  
@@ -563,7 +563,7 @@ index 235625c3f99..cc83d3f6de4 100644
  static void pvr_compute_pipeline_destroy(
     struct pvr_device *const device,
     const VkAllocationCallbacks *const allocator,
-@@ -708,7 +906,7 @@ static void pvr_compute_pipeline_destroy(
+@@ -715,7 +913,7 @@ static void pvr_compute_pipeline_destroy(
                                        &compute_pipeline->descriptor_state);
     pvr_bo_suballoc_free(compute_pipeline->shader_state.shader_bo);
  
@@ -572,7 +572,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
     pvr_pipeline_finish(device, &compute_pipeline->base);
  
-@@ -734,20 +932,19 @@ VkResult PVR_PER_ARCH(CreateComputePipelines)(
+@@ -741,20 +939,19 @@ VkResult PVR_PER_ARCH(CreateComputePipelines)(
        const VkPipelineCreateFlags2KHR flags =
           vk_compute_pipeline_create_flags(&pCreateInfos[i]);
        const int64_t start_ns = os_time_get_nano();
@@ -601,7 +601,7 @@ index 235625c3f99..cc83d3f6de4 100644
                                    os_time_get_nano() - start_ns);
  
        if (local_result == VK_SUCCESS)
-@@ -791,16 +988,6 @@ static void pvr_pipeline_xfb_shader_state_fini(
+@@ -798,16 +995,6 @@ static void pvr_pipeline_xfb_shader_state_fini(
     local_xfb_state->varyings = NULL;
  }
  
@@ -618,7 +618,7 @@ index 235625c3f99..cc83d3f6de4 100644
  static void
  pvr_graphics_pipeline_destroy(struct pvr_device *const device,
                                const VkAllocationCallbacks *const allocator,
-@@ -844,8 +1031,9 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
+@@ -851,8 +1038,9 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
  
     pvr_pipeline_finish(device, &gfx_pipeline->base);
  
@@ -630,7 +630,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
     vk_free2(&device->vk.alloc, allocator, gfx_pipeline->vs_stats);
     vk_free2(&device->vk.alloc, allocator, gfx_pipeline->fs_stats);
-@@ -856,15 +1044,11 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
+@@ -863,15 +1051,11 @@ pvr_graphics_pipeline_destroy(struct pvr_device *const device,
     vk_free2(&device->vk.alloc, allocator, gfx_pipeline);
  }
  
@@ -647,7 +647,7 @@ index 235625c3f99..cc83d3f6de4 100644
     /* This ends up unused since we'll use the temp_usage for the PDS program we
      * end up selecting, and the descriptor PDS program doesn't use any temps.
      * Let's set it to ~0 in case it ever gets used.
-@@ -872,15 +1056,12 @@ static void pvr_vertex_state_save(struct pvr_graphics_pipeline *gfx_pipeline,
+@@ -879,15 +1063,12 @@ static void pvr_vertex_state_save(struct pvr_graphics_pipeline *gfx_pipeline,
     vertex_state->stage_state.pds_temps_count = ~0;
  }
  
@@ -665,7 +665,7 @@ index 235625c3f99..cc83d3f6de4 100644
     if (shader_data->fs.uses.depth_feedback)
        fragment_state->pass_type = ROGUE_TA_PASSTYPE_DEPTH_FEEDBACK;
     else if (shader_data->fs.uses.discard)
-@@ -2262,6 +2443,70 @@ static void pvr_setup_descriptors(pco_data *data,
+@@ -2271,6 +2452,70 @@ static void pvr_setup_descriptors(pco_data *data,
     }
  }
  
@@ -736,7 +736,7 @@ index 235625c3f99..cc83d3f6de4 100644
  static void
  pvr_preprocess_shader_data(pco_data *data,
                             nir_shader *nir,
-@@ -2283,59 +2528,7 @@ pvr_preprocess_shader_data(pco_data *data,
+@@ -2292,59 +2537,7 @@ pvr_preprocess_shader_data(pco_data *data,
     }
  
     case MESA_SHADER_FRAGMENT: {
@@ -797,7 +797,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
        if (state->ms)
           nir->info.fs.uses_sample_shading |= state->ms->sample_shading_enable;
-@@ -2841,76 +3034,356 @@ static void pvr_remove_xfb(nir_shader *vs)
+@@ -2860,76 +3053,356 @@ static void pvr_remove_xfb(nir_shader *vs)
     vs->info.has_transform_feedback_varyings = false;
  }
  
@@ -1207,7 +1207,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
     nir_shader *producer = NULL;
     nir_shader *consumer = NULL;
-@@ -2921,10 +3394,6 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2940,10 +3413,6 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     pco_shader *pco_shaders[MESA_SHADER_STAGES] = { 0 };
     pco_shader **vs = &pco_shaders[MESA_SHADER_VERTEX];
     pco_shader **fs = &pco_shaders[MESA_SHADER_FRAGMENT];
@@ -1218,7 +1218,7 @@ index 235625c3f99..cc83d3f6de4 100644
     bool build_fs_passthrough = false;
  
     for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
-@@ -2943,7 +3412,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -2962,7 +3431,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                           shader_mem_ctx,
                                           &nir_shaders[stage]);
        if (result != VK_SUCCESS)
@@ -1227,7 +1227,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
        pvr_early_init_shader_data(&shader_data[stage],
                                   nir_shaders[stage],
-@@ -3028,7 +3497,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3047,7 +3516,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                   pCreateInfo,
                                   layout,
                                   state,
@@ -1236,7 +1236,7 @@ index 235625c3f99..cc83d3f6de4 100644
                                   device);
  
        const struct lower_ycbcr_state ycbcr_state = {
-@@ -3049,12 +3518,9 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3068,12 +3537,9 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                                    pCreateInfo,
                                    layout,
                                    state,
@@ -1250,7 +1250,7 @@ index 235625c3f99..cc83d3f6de4 100644
     for (mesa_shader_stage stage = 0; stage < MESA_SHADER_STAGES; ++stage) {
        pco_shader **pco = &pco_shaders[stage];
  
-@@ -3068,39 +3534,164 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3087,39 +3553,164 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
                             shader_mem_ctx);
        if (!*pco) {
           result = VK_ERROR_INITIALIZATION_FAILED;
@@ -1432,10 +1432,10 @@ index 235625c3f99..cc83d3f6de4 100644
 +   if (result != VK_SUCCESS)
 +      goto err_finish_shader_data;
 +
-    pvr_graphics_pipeline_setup_vertex_dma(gfx_pipeline,
-                                           pCreateInfo->pVertexInputState,
-                                           state->vi,
-@@ -3124,58 +3715,31 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+    struct vk_pipeline_robustness_state rs;
+    pvr_pipeline_get_robustness(device, MESA_SHADER_VERTEX, pCreateInfo, &rs);
+ 
+@@ -3150,58 +3741,31 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     }
  
     result = pvr_gpu_upload_usc(device,
@@ -1508,7 +1508,7 @@ index 235625c3f99..cc83d3f6de4 100644
                                    cache_line_size,
                                    &fragment_state->shader_bo);
        if (result != VK_SUCCESS)
-@@ -3203,9 +3767,14 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -3227,9 +3791,14 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     /* assert(pvr_pds_descriptor_program_variables.temp_buff_total_size == 0); */
     /* TODO: Implement spilling with the above. */
  
@@ -1524,7 +1524,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
  err_free_fragment_bo:
     pvr_bo_suballoc_free(fragment_state->shader_bo);
-@@ -3213,11 +3782,16 @@ err_free_pipeline_xfb_state:
+@@ -3237,11 +3806,16 @@ err_free_pipeline_xfb_state:
     pvr_pipeline_xfb_shader_state_fini(device, gfx_pipeline, allocator);
  err_free_vertex_bo:
     pvr_bo_suballoc_free(vertex_state->shader_bo);
@@ -1546,7 +1546,7 @@ index 235625c3f99..cc83d3f6de4 100644
  }
  
  static void
-@@ -3315,7 +3889,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+@@ -3339,7 +3913,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
                             const VkAllocationCallbacks *allocator,
                             struct pvr_graphics_pipeline *gfx_pipeline,
                             const pco_prim_data *const table_prim,
@@ -1556,7 +1556,7 @@ index 235625c3f99..cc83d3f6de4 100644
  {
     struct vk_dynamic_graphics_state *const dynamic_state =
        &gfx_pipeline->dynamic_state;
-@@ -3395,7 +3970,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
+@@ -3419,7 +3994,8 @@ pvr_graphics_pipeline_init(struct pvr_device *device,
                                            gfx_pipeline,
                                            &state,
                                            table_prim,
@@ -1566,7 +1566,7 @@ index 235625c3f99..cc83d3f6de4 100644
     if (result != VK_SUCCESS)
        goto err_pipeline_finish;
  
-@@ -3414,7 +3990,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+@@ -3438,7 +4014,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
                               const VkGraphicsPipelineCreateInfo *pCreateInfo,
                               const VkAllocationCallbacks *allocator,
                               const pco_prim_data *table_prim,
@@ -1576,7 +1576,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
  /* Creates a pipeline with the vertex shader of another one, and without
   * rasterization. It's for the transform feedback, or for the table of the
-@@ -3434,6 +4011,7 @@ static VkResult pvr_graphics_pipeline_create_vs(
+@@ -3458,6 +4035,7 @@ static VkResult pvr_graphics_pipeline_create_vs(
     VkPipelineDynamicStateCreateInfo dynamic_info;
     VkPipelineShaderStageCreateInfo stage;
     VkDynamicState *dynamic_states = NULL;
@@ -1584,7 +1584,7 @@ index 235625c3f99..cc83d3f6de4 100644
     VkResult result;
  
     for (uint32_t i = 0; i < pCreateInfo->stageCount; i++) {
-@@ -3482,7 +4060,8 @@ static VkResult pvr_graphics_pipeline_create_vs(
+@@ -3506,7 +4084,8 @@ static VkResult pvr_graphics_pipeline_create_vs(
                                           &info,
                                           allocator,
                                           table_prim,
@@ -1594,7 +1594,7 @@ index 235625c3f99..cc83d3f6de4 100644
  
     vk_free2(&device->vk.alloc, allocator, dynamic_states);
  
-@@ -3495,7 +4074,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+@@ -3519,7 +4098,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
                               const VkGraphicsPipelineCreateInfo *pCreateInfo,
                               const VkAllocationCallbacks *allocator,
                               const pco_prim_data *table_prim,
@@ -1604,7 +1604,7 @@ index 235625c3f99..cc83d3f6de4 100644
  {
     struct pvr_graphics_pipeline *gfx_pipeline;
     struct pvr_prim_pipelines needed = { 0 };
-@@ -3516,7 +4096,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
+@@ -3540,7 +4120,8 @@ pvr_graphics_pipeline_create(struct pvr_device *device,
                                         allocator,
                                         gfx_pipeline,
                                         table_prim,
@@ -1614,7 +1614,7 @@ index 235625c3f99..cc83d3f6de4 100644
     if (result != VK_SUCCESS) {
        vk_free2(&device->vk.alloc, allocator, gfx_pipeline);
        return result;
-@@ -3571,25 +4152,23 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
+@@ -3595,25 +4176,23 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
        const VkPipelineCreateFlags2KHR flags =
           vk_graphics_pipeline_create_flags(&pCreateInfos[i]);
        const int64_t start_ns = os_time_get_nano();

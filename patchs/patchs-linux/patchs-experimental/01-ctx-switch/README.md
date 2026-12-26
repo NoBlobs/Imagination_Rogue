@@ -24,7 +24,8 @@ It was 0 until 2026-12-26. It is `0xC` since both of our suites and the CTS samp
 ([E092](../../../../docs/logRefs/36.29.52.182/E092-compute-preemption.md)). The BXM-4-64 has not run it.
 
 - Compute needs `patchs-bug-fix/12-compute-context-store` in Mesa. Without it, use `ctx_switch=0x4`, or the first store loses the device.
-- Geometry is off: the suites of today have not run with it.
+- Geometry (`0x2`) is off. `ctx_switch=0xE` turns it on, and works on the BXE-2-32 ([E095](../../../../docs/logRefs/36.29.52.182/E095-geometry-and-layer-preemption.md)). It needs
+  `patchs-bug-fix/13-geometry-context-store` in Mesa. Without it, a geometry that is stored goes on with shared registers of zero.
 - `ctx_switch=0` gives the behaviour of mainline.
 
 ## Result on the BPI-F3 (E060, free firmware, default build)

@@ -1,0 +1,643 @@
+From 77d803a8500dd657c2c71a48b71085caeeb1e6ab Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:04:22 -0300
+Subject: [PATCH] drm/imagination: Add performance counters
+
+Show what the GPU did for each job: how long it took, how many cycles,
+and what the counters of the units counted. The files are in the
+directory pvr_perf of debugfs:
+
+ - enable: 0x1 for a record of each job, 0x2 for a record of each change
+   of the clock, 0 for off (the default).
+ - select: what each counter counts. The write takes one line with the
+   block, the counter and the value of the register.
+ - stream: the records (struct rogue_fwif_perf_record), in binary. A read
+   takes them out of the ring, and returns 0 if there is none.
+ - dropped: how many records were lost because the ring was full.
+
+The firmware takes the values at the start and at the end of each job, and
+writes the records to a ring that the driver allocates at the first use.
+The format is of the firmware that has the flag PVR_FW_FLAGS_PERF, so the
+files don't exist with any other.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/Makefile          |   1 +
+ drivers/gpu/drm/imagination/pvr_debugfs.c     |   2 +
+ drivers/gpu/drm/imagination/pvr_device.c      |   4 +
+ drivers/gpu/drm/imagination/pvr_device.h      |   4 +
+ drivers/gpu/drm/imagination/pvr_fw.c          |  16 +
+ drivers/gpu/drm/imagination/pvr_fw.h          |   1 +
+ drivers/gpu/drm/imagination/pvr_fw_info.h     |   2 +
+ drivers/gpu/drm/imagination/pvr_perf.c        | 321 ++++++++++++++++++
+ drivers/gpu/drm/imagination/pvr_perf.h        |  44 +++
+ drivers/gpu/drm/imagination/pvr_rogue_fwif.h  |  59 ++++
+ .../drm/imagination/pvr_rogue_fwif_check.h    |   8 +
+ 11 files changed, 462 insertions(+)
+ create mode 100644 drivers/gpu/drm/imagination/pvr_perf.c
+ create mode 100644 drivers/gpu/drm/imagination/pvr_perf.h
+
+diff --git a/drivers/gpu/drm/imagination/Makefile b/drivers/gpu/drm/imagination/Makefile
+index 237cd9aa8..5a7428ad2 100644
+--- a/drivers/gpu/drm/imagination/Makefile
++++ b/drivers/gpu/drm/imagination/Makefile
+@@ -22,6 +22,7 @@ powervr-y := \
+ 	pvr_hwrt.o \
+ 	pvr_job.o \
+ 	pvr_mmu.o \
++	pvr_perf.o \
+ 	pvr_power.o \
+ 	pvr_queue.o \
+ 	pvr_stream.o \
+diff --git a/drivers/gpu/drm/imagination/pvr_debugfs.c b/drivers/gpu/drm/imagination/pvr_debugfs.c
+index ebdb05de4..f8dcd4d5a 100644
+--- a/drivers/gpu/drm/imagination/pvr_debugfs.c
++++ b/drivers/gpu/drm/imagination/pvr_debugfs.c
+@@ -5,6 +5,7 @@
+ 
+ #include "pvr_device.h"
+ #include "pvr_fw_trace.h"
++#include "pvr_perf.h"
+ 
+ #include <linux/dcache.h>
+ #include <linux/debugfs.h>
+@@ -18,6 +19,7 @@
+ 
+ static const struct pvr_debugfs_entry pvr_debugfs_entries[] = {
+ 	{"pvr_fw", pvr_fw_trace_debugfs_init},
++	{"pvr_perf", pvr_perf_debugfs_init},
+ };
+ 
+ void
+diff --git a/drivers/gpu/drm/imagination/pvr_device.c b/drivers/gpu/drm/imagination/pvr_device.c
+index 23e228921..254c5fdb4 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.c
++++ b/drivers/gpu/drm/imagination/pvr_device.c
+@@ -797,6 +797,10 @@ pvr_device_init(struct pvr_device *pvr_dev)
+ 	if (err)
+ 		return err;
+ 
++	err = pvr_perf_init(pvr_dev);
++	if (err)
++		return err;
++
+ 	err = pvr_dev->device_data->pwr_ops->init(pvr_dev);
+ 	if (err)
+ 		return err;
+diff --git a/drivers/gpu/drm/imagination/pvr_device.h b/drivers/gpu/drm/imagination/pvr_device.h
+index 86e2c4044..f77819500 100644
+--- a/drivers/gpu/drm/imagination/pvr_device.h
++++ b/drivers/gpu/drm/imagination/pvr_device.h
+@@ -8,6 +8,7 @@
+ #include "pvr_clock.h"
+ #include "pvr_device_info.h"
+ #include "pvr_fw.h"
++#include "pvr_perf.h"
+ #include "pvr_rogue_fwif_stream.h"
+ #include "pvr_stream.h"
+ 
+@@ -137,6 +138,9 @@ struct pvr_device {
+ 	/** @clock: Changes of the frequency of @core_clk at run time. */
+ 	struct pvr_clock clock;
+ 
++	/** @perf: Performance counters. */
++	struct pvr_perf perf;
++
+ 	/**
+ 	 * @sys_clk: Optional system bus clock.
+ 	 *
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index 05d5addf4..c15fe5633 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -425,6 +425,9 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
+ 	runtime_cfg->wdg_period_us = 0;
+ 
+ 	runtime_cfg->hcs_deadline_ms = pvr_hcs_deadline_ms;
++
++	/* The buffer outlives a hard reset. */
++	runtime_cfg->hwperf_buf_fw_addr = pvr_dev->perf.fw_addr;
+ }
+ 
+ static void
+@@ -880,6 +883,18 @@ pvr_fw_has_dvfs(const struct pvr_device *pvr_dev)
+ 	return pvr_dev->fw_dev.header->flags & PVR_FW_FLAGS_DVFS;
+ }
+ 
++/**
++ * pvr_fw_has_perf() - Check if the firmware can read the performance counters
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Returns: %true if &struct rogue_fwif_perf_ctl can be used.
++ */
++bool
++pvr_fw_has_perf(const struct pvr_device *pvr_dev)
++{
++	return pvr_dev->fw_dev.header->flags & PVR_FW_FLAGS_PERF;
++}
++
+ /**
+  * pvr_fw_update_time_corr() - Tell the firmware the current time
+  * @pvr_dev: Target PowerVR device.
+@@ -1100,6 +1115,7 @@ pvr_fw_fini(struct pvr_device *pvr_dev)
+ 
+ 	WRITE_ONCE(fw_dev->initialised, false);
+ 
++	pvr_perf_fini(pvr_dev);
+ 	pvr_fw_destroy_structures(pvr_dev);
+ 
+ 	/*
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.h b/drivers/gpu/drm/imagination/pvr_fw.h
+index b37c358e7..8b7b0e212 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.h
++++ b/drivers/gpu/drm/imagination/pvr_fw.h
+@@ -400,6 +400,7 @@ void pvr_fw_fini(struct pvr_device *pvr_dev);
+ 
+ bool pvr_fw_has_timestamps(const struct pvr_device *pvr_dev);
+ bool pvr_fw_has_dvfs(const struct pvr_device *pvr_dev);
++bool pvr_fw_has_perf(const struct pvr_device *pvr_dev);
+ void pvr_fw_update_time_corr(struct pvr_device *pvr_dev);
+ int pvr_wait_for_fw_boot(struct pvr_device *pvr_dev);
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_fw_info.h b/drivers/gpu/drm/imagination/pvr_fw_info.h
+index d535d3608..edf6d2acf 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw_info.h
++++ b/drivers/gpu/drm/imagination/pvr_fw_info.h
+@@ -77,6 +77,8 @@ enum pvr_fw_section_type {
+ #define PVR_FW_FLAGS_TIMESTAMPS BIT(31)
+ /* The firmware handles %ROGUE_FWIF_KCCB_CMD_DVFS_CONTROL. */
+ #define PVR_FW_FLAGS_DVFS BIT(30)
++/* The firmware writes the records of &struct rogue_fwif_perf_ctl. */
++#define PVR_FW_FLAGS_PERF BIT(29)
+ 
+ /** struct pvr_fw_info_header - Firmware header */
+ struct pvr_fw_info_header {
+diff --git a/drivers/gpu/drm/imagination/pvr_perf.c b/drivers/gpu/drm/imagination/pvr_perf.c
+new file mode 100644
+index 000000000..44f06cc78
+--- /dev/null
++++ b/drivers/gpu/drm/imagination/pvr_perf.c
+@@ -0,0 +1,321 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++/* Copyright (c) 2026 Thalles Campagnani */
++
++#include "pvr_perf.h"
++
++#include "pvr_ccb.h"
++#include "pvr_device.h"
++#include "pvr_fw.h"
++#include "pvr_rogue_fwif.h"
++
++#include <drm/drm_drv.h>
++#include <drm/drm_managed.h>
++
++#include <linux/build_bug.h>
++#include <linux/debugfs.h>
++#include <linux/err.h>
++#include <linux/fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++
++/* 512 KiB of records. */
++#define PVR_PERF_RECORDS 4096
++
++static_assert((PVR_PERF_RECORDS & (PVR_PERF_RECORDS - 1)) == 0);
++
++/* What the counters count until the user chooses something else. */
++static const u32 pvr_perf_default_select[ROGUE_FWIF_PERF_BLOCKS][ROGUE_FWIF_PERF_COUNTERS] = {
++	[ROGUE_FWIF_PERF_BLOCK_TA] = {
++		0x00008000, /* Primitives in. */
++		0x00002000, /* Primitives outside of the view. */
++		0x00001000, /* Primitives facing away. */
++		0x00070080, /* Primitives out. */
++	},
++	[ROGUE_FWIF_PERF_BLOCK_RASTER] = {
++		0x0023001f, /* Fragments, twice, without a depth test. */
++	},
++	[ROGUE_FWIF_PERF_BLOCK_HUB] = {
++		0x000d0001, /* Vertex shader invocations. */
++		0x00100020, /* Tasks of up to 32 compute shader invocations. */
++	},
++};
++
++/* Tell the firmware to read the settings in the buffer again. */
++static int
++pvr_perf_update_fw(struct pvr_device *pvr_dev)
++{
++	struct rogue_fwif_kccb_cmd cmd = {
++		.cmd_type = ROGUE_FWIF_KCCB_CMD_HWPERF_UPDATE_CONFIG,
++	};
++	u32 slot;
++	int idx;
++	int err;
++
++	down_read(&pvr_dev->reset_sem);
++	if (!drm_dev_enter(from_pvr_device(pvr_dev), &idx)) {
++		err = -EIO;
++		goto out_up_read;
++	}
++
++	/* This powers the GPU up, and each boot reads the settings too. */
++	err = pvr_kccb_send_cmd(pvr_dev, &cmd, &slot);
++	if (!err)
++		err = pvr_kccb_wait_for_completion(pvr_dev, slot, HZ, NULL);
++
++	drm_dev_exit(idx);
++
++out_up_read:
++	up_read(&pvr_dev->reset_sem);
++
++	return err;
++}
++
++static int
++pvr_perf_alloc_locked(struct pvr_device *pvr_dev)
++{
++	struct pvr_perf *perf = &pvr_dev->perf;
++	struct rogue_fwif_perf_ctl *ctl;
++
++	lockdep_assert_held(&perf->lock);
++
++	if (perf->ctl)
++		return 0;
++
++	/* It keeps its settings and records if the GPU is reset. */
++	ctl = pvr_fw_object_create_and_map(pvr_dev, struct_size(ctl, record, PVR_PERF_RECORDS),
++					   PVR_BO_FW_FLAGS_DEVICE_UNCACHED |
++					   PVR_BO_FW_NO_CLEAR_ON_RESET,
++					   NULL, NULL, &perf->obj);
++	if (IS_ERR(ctl))
++		return PTR_ERR(ctl);
++
++	ctl->records = PVR_PERF_RECORDS;
++	memcpy(ctl->select, pvr_perf_default_select, sizeof(ctl->select));
++
++	perf->ctl = ctl;
++	pvr_fw_object_get_fw_addr(perf->obj, &perf->fw_addr);
++	WRITE_ONCE(pvr_dev->fw_dev.runtime_cfg->hwperf_buf_fw_addr, perf->fw_addr);
++
++	return 0;
++}
++
++static int
++pvr_perf_enable_get(void *data, u64 *value)
++{
++	struct pvr_device *pvr_dev = data;
++
++	guard(mutex)(&pvr_dev->perf.lock);
++
++	*value = pvr_dev->perf.ctl ? pvr_dev->perf.ctl->mask : 0;
++
++	return 0;
++}
++
++static int
++pvr_perf_enable_set(void *data, u64 value)
++{
++	struct pvr_device *pvr_dev = data;
++	struct pvr_perf *perf = &pvr_dev->perf;
++	int err;
++
++	if (value & ~(u64)ROGUE_FWIF_PERF_MASK_ALL)
++		return -EINVAL;
++
++	guard(mutex)(&perf->lock);
++
++	if (!value && !perf->ctl)
++		return 0;
++
++	err = pvr_perf_alloc_locked(pvr_dev);
++	if (err)
++		return err;
++
++	WRITE_ONCE(perf->ctl->mask, value);
++
++	return pvr_perf_update_fw(pvr_dev);
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(pvr_perf_enable_fops, pvr_perf_enable_get, pvr_perf_enable_set,
++			 "0x%llx\n");
++
++static int
++pvr_perf_dropped_get(void *data, u64 *value)
++{
++	struct pvr_device *pvr_dev = data;
++
++	guard(mutex)(&pvr_dev->perf.lock);
++
++	*value = pvr_dev->perf.ctl ? READ_ONCE(pvr_dev->perf.ctl->dropped) : 0;
++
++	return 0;
++}
++
++DEFINE_DEBUGFS_ATTRIBUTE(pvr_perf_dropped_fops, pvr_perf_dropped_get, NULL, "%llu\n");
++
++static int
++pvr_perf_select_show(struct seq_file *s, void *unused)
++{
++	struct pvr_device *pvr_dev = s->private;
++
++	guard(mutex)(&pvr_dev->perf.lock);
++
++	for (u32 block = 0; block < ROGUE_FWIF_PERF_BLOCKS; block++) {
++		const u32 *select = pvr_dev->perf.ctl ? pvr_dev->perf.ctl->select[block] :
++							pvr_perf_default_select[block];
++
++		for (u32 i = 0; i < ROGUE_FWIF_PERF_COUNTERS; i++)
++			seq_printf(s, "%u %u 0x%08x\n", block, i, select[i]);
++	}
++
++	return 0;
++}
++
++static int
++pvr_perf_select_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, pvr_perf_select_show, inode->i_private);
++}
++
++/* Takes one line: the block, the counter and what it counts. */
++static ssize_t
++pvr_perf_select_write(struct file *file, const char __user *ubuf, size_t len, loff_t *ppos)
++{
++	struct pvr_device *pvr_dev = file_inode(file)->i_private;
++	struct pvr_perf *perf = &pvr_dev->perf;
++	u32 block, counter, select;
++	char buf[64];
++	int err;
++
++	if (len >= sizeof(buf))
++		return -EINVAL;
++
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++
++	buf[len] = '\0';
++	if (sscanf(buf, "%u %u %i", &block, &counter, &select) != 3 ||
++	    block >= ROGUE_FWIF_PERF_BLOCKS || counter >= ROGUE_FWIF_PERF_COUNTERS)
++		return -EINVAL;
++
++	guard(mutex)(&perf->lock);
++
++	err = pvr_perf_alloc_locked(pvr_dev);
++	if (err)
++		return err;
++
++	WRITE_ONCE(perf->ctl->select[block][counter], select);
++
++	if (perf->ctl->mask) {
++		err = pvr_perf_update_fw(pvr_dev);
++		if (err)
++			return err;
++	}
++
++	return len;
++}
++
++static const struct file_operations pvr_perf_select_fops = {
++	.owner = THIS_MODULE,
++	.open = pvr_perf_select_open,
++	.read = seq_read,
++	.write = pvr_perf_select_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/* Takes whole records out of the ring. Returns 0 when there is none, without waiting. */
++static ssize_t
++pvr_perf_stream_read(struct file *file, char __user *ubuf, size_t len, loff_t *ppos)
++{
++	struct pvr_device *pvr_dev = file->private_data;
++	struct pvr_perf *perf = &pvr_dev->perf;
++	const size_t size = sizeof(struct rogue_fwif_perf_record);
++	u32 count, first, start;
++
++	if (len < size)
++		return -EINVAL;
++
++	guard(mutex)(&perf->lock);
++
++	if (!perf->ctl)
++		return 0;
++
++	start = perf->ctl->read;
++	count = min_t(u32, READ_ONCE(perf->ctl->write) - start, PVR_PERF_RECORDS);
++	count = min_t(size_t, count, len / size);
++	if (!count)
++		return 0;
++
++	/* The firmware writes the records before it counts them. */
++	rmb();
++
++	start %= PVR_PERF_RECORDS;
++	first = min(count, PVR_PERF_RECORDS - start);
++	if (copy_to_user(ubuf, &perf->ctl->record[start], first * size) ||
++	    copy_to_user(ubuf + first * size, &perf->ctl->record[0], (count - first) * size))
++		return -EFAULT;
++
++	/* The firmware can use the place of the records only after they were read. */
++	mb();
++	WRITE_ONCE(perf->ctl->read, perf->ctl->read + count);
++
++	return count * size;
++}
++
++static const struct file_operations pvr_perf_stream_fops = {
++	.owner = THIS_MODULE,
++	.open = simple_open,
++	.read = pvr_perf_stream_read,
++	.llseek = noop_llseek,
++};
++
++/**
++ * pvr_perf_init() - Prepare the performance counters
++ * @pvr_dev: Target PowerVR device.
++ *
++ * Returns:
++ *  * 0 on success, or
++ *  * Any error returned by drmm_mutex_init().
++ */
++int
++pvr_perf_init(struct pvr_device *pvr_dev)
++{
++	return drmm_mutex_init(from_pvr_device(pvr_dev), &pvr_dev->perf.lock);
++}
++
++/**
++ * pvr_perf_fini() - Free the buffer of the performance counters
++ * @pvr_dev: Target PowerVR device. The firmware must have been stopped.
++ */
++void
++pvr_perf_fini(struct pvr_device *pvr_dev)
++{
++	struct pvr_perf *perf = &pvr_dev->perf;
++
++	if (!perf->ctl)
++		return;
++
++	pvr_fw_object_unmap_and_destroy(perf->obj);
++	perf->fw_addr = 0;
++	perf->ctl = NULL;
++	perf->obj = NULL;
++}
++
++/**
++ * pvr_perf_debugfs_init() - Create the files of the performance counters
++ * @pvr_dev: Target PowerVR device.
++ * @dir: Directory for them.
++ *
++ * A firmware without the flag %PVR_FW_FLAGS_PERF gets none.
++ */
++void
++pvr_perf_debugfs_init(struct pvr_device *pvr_dev, struct dentry *dir)
++{
++	if (!pvr_fw_has_perf(pvr_dev))
++		return;
++
++	debugfs_create_file("enable", 0600, dir, pvr_dev, &pvr_perf_enable_fops);
++	debugfs_create_file("select", 0600, dir, pvr_dev, &pvr_perf_select_fops);
++	debugfs_create_file("dropped", 0400, dir, pvr_dev, &pvr_perf_dropped_fops);
++	debugfs_create_file("stream", 0400, dir, pvr_dev, &pvr_perf_stream_fops);
++}
+diff --git a/drivers/gpu/drm/imagination/pvr_perf.h b/drivers/gpu/drm/imagination/pvr_perf.h
+new file mode 100644
+index 000000000..de086b281
+--- /dev/null
++++ b/drivers/gpu/drm/imagination/pvr_perf.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
++/* Copyright (c) 2026 Thalles Campagnani */
++
++#ifndef PVR_PERF_H
++#define PVR_PERF_H
++
++#include <linux/mutex.h>
++#include <linux/types.h>
++
++/* Forward declaration from "pvr_device.h". */
++struct pvr_device;
++
++/* Forward declaration from "pvr_fw.h". */
++struct pvr_fw_object;
++
++/* Forward declaration from "pvr_rogue_fwif.h". */
++struct rogue_fwif_perf_ctl;
++
++/* Forward declaration from <linux/dcache.h>. */
++struct dentry;
++
++/**
++ * struct pvr_perf - Performance counters
++ */
++struct pvr_perf {
++	/** @lock: Protects all of the fields, and the host's side of the buffer. */
++	struct mutex lock;
++
++	/** @obj: Buffer shared with the firmware, from the first use on. */
++	struct pvr_fw_object *obj;
++
++	/** @ctl: CPU mapping of @obj. */
++	struct rogue_fwif_perf_ctl *ctl;
++
++	/** @fw_addr: Address of @obj for the firmware, 0 without a buffer. */
++	u32 fw_addr;
++};
++
++int pvr_perf_init(struct pvr_device *pvr_dev);
++void pvr_perf_fini(struct pvr_device *pvr_dev);
++
++void pvr_perf_debugfs_init(struct pvr_device *pvr_dev, struct dentry *dir);
++
++#endif /* PVR_PERF_H */
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+index 39c052c06..7e12851ad 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif.h
+@@ -973,6 +973,65 @@ enum rogue_fwif_hwperf_update_config {
+ 	ROGUE_FWIF_HWPERF_CTRL_EMIT_FEATURES_EV = 2
+ };
+ 
++/*
++ * Performance counters of a firmware with the flag %PVR_FW_FLAGS_PERF.
++ *
++ * The host puts the address of a &struct rogue_fwif_perf_ctl in
++ * &rogue_fwif_runtime_cfg.hwperf_buf_fw_addr and sends
++ * %ROGUE_FWIF_KCCB_CMD_HWPERF_UPDATE_CONFIG after each change of the settings.
++ * The firmware ignores the data of that command.
++ */
++enum rogue_fwif_perf_block {
++	ROGUE_FWIF_PERF_BLOCK_TA = 0, /* Geometry */
++	ROGUE_FWIF_PERF_BLOCK_RASTER = 1, /* Rasterisation */
++	ROGUE_FWIF_PERF_BLOCK_HUB = 2, /* Memory and starts of jobs */
++	ROGUE_FWIF_PERF_BLOCK_TPU = 3, /* Textures */
++	ROGUE_FWIF_PERF_BLOCK_USC = 4, /* Shaders */
++	ROGUE_FWIF_PERF_BLOCKS = 5
++};
++
++#define ROGUE_FWIF_PERF_COUNTERS 4U
++
++/* A record for each job */
++#define ROGUE_FWIF_PERF_MASK_JOB BIT(0)
++/* A record for each change of the core clock */
++#define ROGUE_FWIF_PERF_MASK_CLOCK BIT(1)
++#define ROGUE_FWIF_PERF_MASK_ALL (ROGUE_FWIF_PERF_MASK_JOB | ROGUE_FWIF_PERF_MASK_CLOCK)
++
++#define ROGUE_FWIF_PERF_RECORD_JOB 1U
++#define ROGUE_FWIF_PERF_RECORD_CLOCK 2U
++
++/* The job was stored or is a partial render: another record follows */
++#define ROGUE_FWIF_PERF_FLAG_NOT_FINISHED BIT(0)
++/* The data masters that ran during the job too */
++#define ROGUE_FWIF_PERF_FLAG_WITH_MASK GENMASK(15, 8)
++
++struct rogue_fwif_perf_record {
++	u32 type; /* ROGUE_FWIF_PERF_RECORD_* */
++	u32 dm; /* Data master */
++	u32 flags; /* ROGUE_FWIF_PERF_FLAG_* */
++	u32 pid; /* Process of the context */
++	u32 ext_job_ref; /* References of the job, from its command */
++	u32 int_job_ref;
++	u32 core_clock_hz; /* At the end */
++	u32 cycles; /* In which the data master was busy */
++	aligned_u64 start_ns; /* Clock of the host, CLOCK_MONOTONIC_RAW */
++	aligned_u64 end_ns;
++	u32 counter[ROGUE_FWIF_PERF_BLOCKS][ROGUE_FWIF_PERF_COUNTERS];
++};
++
++struct rogue_fwif_perf_ctl {
++	u32 mask; /* ROGUE_FWIF_PERF_MASK_*, 0 = off, from the host */
++	u32 records; /* Size of the ring, a power of two, from the host */
++	u32 write; /* Records written so far, from the firmware */
++	u32 read; /* Records read so far, from the host */
++	u32 dropped; /* Records lost because the ring was full, from the firmware */
++	u32 reserved[7];
++	/* What each counter counts, 0 = nothing, from the host */
++	u32 select[ROGUE_FWIF_PERF_BLOCKS][ROGUE_FWIF_PERF_COUNTERS];
++	struct rogue_fwif_perf_record record[];
++};
++
+ struct rogue_fwif_hwperf_ctrl {
+ 	enum rogue_fwif_hwperf_update_config opcode; /* Control operation code */
+ 	aligned_u64 mask; /* Mask of events to toggle */
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
+index 790c6dd9f..e67dcb230 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif_check.h
+@@ -242,6 +242,14 @@ OFFSET_CHECK(struct rogue_fwif_dvfs_control_data, min_hz, 0);
+ OFFSET_CHECK(struct rogue_fwif_dvfs_control_data, max_hz, 4);
+ SIZE_CHECK(struct rogue_fwif_dvfs_control_data, 8);
+ 
++OFFSET_CHECK(struct rogue_fwif_perf_record, start_ns, 32);
++OFFSET_CHECK(struct rogue_fwif_perf_record, counter, 48);
++SIZE_CHECK(struct rogue_fwif_perf_record, 128);
++
++OFFSET_CHECK(struct rogue_fwif_perf_ctl, dropped, 16);
++OFFSET_CHECK(struct rogue_fwif_perf_ctl, select, 48);
++OFFSET_CHECK(struct rogue_fwif_perf_ctl, record, 128);
++
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, enable, 0);
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, num_blocks, 4);
+ OFFSET_CHECK(struct rogue_fwif_hwperf_ctrl_blks, block_ids, 8);
+-- 
+2.56.1
+

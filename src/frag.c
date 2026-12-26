@@ -295,24 +295,26 @@ static void rta_program(uint32_t layer)
  * (``current_render_target``) and the PM pages are freed at the end. With
  * several layers the bases and strides are kept in ``rta``, the first layer
  * of ``valid_render_targets[]`` is programmed, and the PM pages are kept
- * until the last layer. ``rta.on`` is set when more layers follow.
+ * until the last layer. ``rta.on`` is set when more layers follow. A stored
+ * render goes on with the layer that it was in (``render_target_index``).
  *
  * Args:
  *     cmd: The fragment command.
  *     r: The command's ``rogue_fwif_frag_regs``.
  *     hwrt: The HWRTData.
  *     common: The HWRTData's common part.
+ *     resume: The render was stored and goes on.
  *
  * Returns:
  *     The layer programmed.
  */
 static uint32_t rta_setup(const uint8_t *cmd, const uint8_t *r, uint8_t *hwrt,
-			  const uint8_t *common)
+			  const uint8_t *common, bool resume)
 {
 	uint32_t max_rts = rd32(hwrt, HWRT_RTA_MAX_RTS);
 	uint32_t *valid = fwptr(rd32(hwrt, HWRT_RTA_VALID_RTS));
 	uint32_t active = rd32(hwrt, HWRT_RTA_ACTIVE);
-	uint32_t layer;
+	uint32_t layer, idx = resume ? rd32(hwrt, HWRT_RTA_CTL) : 0;
 
 	rta.on = false;
 	if (!active || !valid || max_rts < 2) {
@@ -338,12 +340,14 @@ static uint32_t rta_setup(const uint8_t *cmd, const uint8_t *r, uint8_t *hwrt,
 		if (((uint32_t)(w0 >> 32) & 3) == 2)
 			rta.pbe_layered |= 1u << n;
 	}
-	layer = hw_rd32(valid, 0);
-	hw_wr32(hwrt, HWRT_RTA_CTL, 0);
+	if (idx >= active)
+		idx = 0;
+	layer = hw_rd32(valid, 4 * idx);
+	hw_wr32(hwrt, HWRT_RTA_CTL, idx);
 	hw_wr32(hwrt, HWRT_RTA_CURRENT, layer);
 	TRACE(SFID_MAIN_39, layer);
 	rta_program(layer);
-	cr_write32(CR_PM_FREE_ON_END, rta.on ? 0 : 1);
+	cr_write32(CR_PM_FREE_ON_END, idx + 1 < active ? 0 : 1);
 	return layer;
 }
 
@@ -422,6 +426,13 @@ bool frag_rta_next(struct dm_state *s)
 	/* the background object and ZLS control again for this layer (Q36, Q39) */
 	frag_layer_state(hw_rd32(valid, 4 * idx));
 	bcast_write32(CR_ISP_RENDER_ORIGIN, 0);
+	/*
+	 * This layer starts from its first tile, also when the previous one was
+	 * resumed: with the resume state left, it would start in the middle.
+	 */
+	bcast_write32(CR_ISP_RENDER, 0);
+	bcast_write32(CR_3D_0298, 0);
+	bcast_write32(CR_3D_01C8, 0);
 	cr_write32(CR_PM_FREE_ON_END, idx + 1 == rta.active ? 1 : 0);
 	cr_write32(CR_EVENT_CLEAR, EV_PIXELBE_END_RENDER);
 	s->kick_time = gpu_timer();
@@ -638,7 +649,7 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	 * render-target arrays: the first layer's registers, for a render and
 	 * for a partial render alike (Q39); then the has_pr-dependent state.
 	 */
-	layer = rta_setup(cmd, r, hwrt, common);
+	layer = rta_setup(cmd, r, hwrt, common, ctx->fw_com_ctx_flags & 0xFFu);
 	frag_layer_state(layer);
 	/* 0x0298 / 0x01C8, and the resume of a stored render (Q40) */
 	resume = frag_csw_resume(ctxaddr, ctx);
@@ -701,8 +712,9 @@ static bool csw_enabled(void)
  * Called by the scheduler when a context's task (a ``FRAG``, ``FRAG_PR`` or
  * ``TQ_3D``) waits for the busy 3D (``scheduler.md`` "Preemption"). The store is requested
  * with ``BCAST[0x1000] = 1``, only while ``(ISP_RENDER & 3) != 3`` and not
- * during a partial render (answer to Q40). A render-target-array render with
- * layers left is not stored: the resume of a layer loop is not specified.
+ * during a partial render (answer to Q40). A render-target-array render is
+ * stored in the middle of a layer: ``rta_ctl`` of the HWRTData keeps the layer
+ * to resume.
  *
  * Args:
  *     new_ctx: Firmware address of the waiting context.
@@ -712,7 +724,7 @@ void frag_csw_request(fwaddr_t new_ctx)
 	const struct fwcommoncontext *run = fwptr(dms[DM_FRAG].ctx);
 	const struct fwcommoncontext *nc = fwptr(new_ctx);
 
-	if (!csw_enabled() || csw.req || frag_is_pr || rta.on || !dms[DM_FRAG].hwrt ||
+	if (!csw_enabled() || csw.req || frag_is_pr || !dms[DM_FRAG].hwrt ||
 	    !run || !nc || nc->priority <= run->priority)
 		return;
 	TRACE(SFID_CSW_38, DM_FRAG, 0u, 0u, run->priority, 0u, 0u, nc->priority, 0u);
@@ -793,7 +805,10 @@ bool frag_csw_end(struct dm_state *s, uint32_t ev)
 		hw_wr32(hwrt, HWRT_STATE, RTDATA_STATE_FRAG_CONTEXT_STORED);
 		TRACE(SFID_MAIN_2, RTDATA_STATE_FRAG_CONTEXT_STORED, 0u);
 	}
-	pm_mmu_inval();
+	/* not between the layers of a render-target array (Q40 item 4) */
+	if (cr_read32(CR_PM_FREE_ON_END) & 1)
+		pm_mmu_inval();
+	rta.on = false;         /* set up again by the resume */
 	if (pm_error.failed)
 		return true;            /* not stored: the recovery skips it (Q57) */
 	bcast_write32(CR_EVENT_CLEAR, (ev & 0x4000u) ? 0x4008u : 0x8u);

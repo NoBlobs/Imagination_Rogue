@@ -33,7 +33,7 @@ CFLAGS  := $(TARGET) -std=$(STD) -O2 -g -ffreestanding -fno-builtin -fno-pic -mn
            -Wno-unused-parameter -I. -Iinclude -DBVNC_HEADER='"$(BVNC_H)"' $(EXP)
 ASFLAGS := $(TARGET) -fno-pic -mno-abicalls -G0 -I. -Iinclude -DBVNC_HEADER='"$(BVNC_H)"'
 
-SRCS_C  := main.c util.c kccb.c power.c mmu.c sched.c kick.c gpu_init.c hwr.c stats.c geom.c frag.c pm.c
+SRCS_C  := main.c util.c kccb.c power.c mmu.c sched.c kick.c gpu_init.c hwr.c stats.c geom.c frag.c pm.c clock.c perf.c
 # per-GPU C: bvnc/<bvnc>/seq.c (the sequences that differ between GPUs, bvnc_seq.h)
 SRCS_BVNC := seq.c
 SRCS_S  := boot.S vectors.S

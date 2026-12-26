@@ -230,6 +230,17 @@ void trace_emit(uint32_t sfid, const uint32_t *params, uint32_t n);
 void kccb_process(void);
 bool fwccb_send(const struct fwccb_cmd *cmd);
 
+/* clock.c: the core clock, and the firmware's own requests to change it */
+void clock_rates(uint32_t hz);
+void clock_change(void);
+void clock_dvfs_control(uint32_t min_hz, uint32_t max_hz);
+void clock_dvfs_tick(void);
+
+/* perf.c: performance counters */
+void perf_config(void);
+void perf_job_start(uint32_t dm);
+void perf_clock_change(void);
+
 /* power */
 void pow_handle(const struct kccb_cmd *cmd);
 void pow_set_state(uint32_t s);
@@ -253,7 +264,7 @@ uint32_t gpu_num_dusts(void);
 /* statistics, time correlation, HWR log, robustness (stats.c) */
 void stats_init(void);
 void stats_time_corr(void);
-uint64_t stats_now_ns(void);
+uint64_t stats_busy_ns(void);
 uint64_t stats_os_ns(void);
 void stats_set_state(uint32_t state);
 void stats_hwr_log(uint32_t dm, uint32_t hwr_type, uint64_t req, uint64_t mmu,

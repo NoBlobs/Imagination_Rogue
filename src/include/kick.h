@@ -56,10 +56,12 @@ enum {
 	HWR_REASON_MMU_FAULT = 1,
 	/** A data master did not finish in time. */
 	HWR_REASON_LOCKUP = 2,
-	/** A data master overran its deadline, or a context store its HCS deadline. */
+	/** A data master overran its deadline. */
 	HWR_REASON_OVERRUN = 3,
 	/** A poll of the PM failed (:c:func:`pm_poll`). */
 	HWR_REASON_POLL = 4,
+	/** A context store missed the host's deadline (``hcs_deadline_ms``). */
+	HWR_REASON_HCS = 5,
 };
 /* Recover from a poll of the PM that failed, if one did. */
 bool pm_error_recover(void);
@@ -70,6 +72,11 @@ void hwr_watchdog(void);
 void hwr_progress_arm(uint32_t dm);
 /* Hard context switch watchdog of a context-store request. */
 void hcs_arm(uint32_t dm);
+/* The core clock changed: move the deadlines, which are in CR_TIMER ticks. */
+void hwr_clock_change(uint32_t old_hz, uint32_t new_hz);
+
+/* perf.c */
+void perf_job_end(const struct dm_state *s, uint32_t dm);
 void hcs_disarm(uint32_t dm);
 
 /* shared kick helpers (kick.c) */

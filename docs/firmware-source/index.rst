@@ -35,6 +35,8 @@ For how the pieces fit together, see :doc:`/firmware/index`.
    src-power
    src-hwr
    src-stats
+   src-clock
+   src-perf
    src-gpu_init
    src-util
    bvnc-seq

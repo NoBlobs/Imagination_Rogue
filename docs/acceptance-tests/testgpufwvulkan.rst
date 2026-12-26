@@ -99,7 +99,7 @@ Tests
      - ``memory``, ``sparse``
      - Mappings that change, MMU caches
    * - ``robust``
-     - ``robust``
+     - ``robust``, ``robust2``
      - Accesses out of bounds
    * - ``power``
      - ``idle-resume``, ``suspend-after``, ``late-signal``
@@ -112,7 +112,7 @@ Tests
      - ``hwr-lockup``, ``hwr-frag``, ``hwr-fault``, ``hwr-3d-fault``, and others
      - Recovery from endless shaders and page faults. Then new devices have to work
    * - ``prio``
-     - ``prio-3d``, ``prio-ta``, ``prio-cdm``, ``prio-cdm-shared``
+     - ``prio-3d``, ``prio-layers``, ``prio-ta``, ``prio-ta-draws``, ``prio-cdm``, ``prio-cdm-shared``
      - A long job of low priority, with short ones of high priority next to it. With
        ``--require-preempt``, a late one is a failure
 
@@ -130,7 +130,7 @@ BXE-2-32
    * - Board
      - Banana Pi BPI-F3 (SpacemiT K1)
    * - Firmware
-     - v1.2 of this repository (sha256 ``86a010c618d2301d…``)
+     - v1.2 of this repository (sha256 ``3f9db78d894c8a3a…``)
    * - Kernel
      - ``7.4.0-00022-gc83ecaf35c99``, with ``patchs/patchs-linux``
    * - Mesa
@@ -140,7 +140,7 @@ BXE-2-32
    * - Preemption
      - Fragments and compute (``ctx_switch=0xC``)
 
-All of the 90 tests pass. ``all``: **63 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
+All of the 93 tests pass. ``all``: **64 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
 in the kernel log.
 
 .. list-table::
@@ -169,11 +169,11 @@ in the kernel log.
      - stress
    * - 4/4
      - 2/2
-     - 1/1
+     - 2/2
      - 3/3
      - 7/7
 
-The other 27 are not in ``all``. They pass too:
+The other 29 are not in ``all``. They pass too:
 
 .. list-table::
    :header-rows: 1
@@ -196,11 +196,15 @@ The other 27 are not in ``all``. They pass too:
    * - the other ``bench-*`` (7)
      - The time of small and of long jobs. At 307.2 MHz, a small dispatch takes 0.8 ms from the
        submission to the fence, a render 2.2 ms, a copy 0.7 ms; 0.9 ms more when the GPU was powered off
-   * - ``prio-3d``, ``prio-ta``, ``prio-cdm``, ``prio-cdm-shared``
+   * - ``prio-3d``, ``prio-layers``, ``prio-ta``, ``prio-ta-draws``, ``prio-cdm``, ``prio-cdm-shared``
      - The results are right. With preemption, an urgent render waits for 0.1 s at worst, and an urgent
-       dispatch for 2 ms if the long job has short workgroups (:exp:`E092`)
+       dispatch for 2 ms if the long job has short workgroups (:exp:`E092`). Next to a long geometry it
+       waits for 0.8 s; with the preemption of geometry, for 9 ms (:exp:`E095`)
 
-Our kernel turns this preemption on by default. The 89 tests of the version before, without ``prio-cdm-shared``, passed without it at
+**The same 93 tests also pass with the preemption of geometry** (``ctx_switch=0xE``), and ``all`` also passed with the
+clock that follows the load, chosen by Linux and by the firmware (63 of 63, before ``robust2``, :exp:`E097`).
+
+Our kernel turns the preemption of fragments and compute on by default. The 89 tests of the version before, without ``prio-cdm-shared``, passed without it at
 307.2 MHz (firmware ``9d27b85e2fc5891f…``) and with ``ctx_switch=0x4`` at 307.2 and 819.2 MHz (:exp:`E090`,
 :exp:`E091`). Without preemption, work of high priority waits for the job that runs, 1.4 s at worst. Long jobs are up to 2.67 times
 faster at 819.2 MHz.
@@ -212,7 +216,7 @@ Run on 2026-12-24 on the K3 Pico-ITX, with the firmware v1.2 of that day, Linux 
 Mesa (:exp:`36.56.104.183/E005`). ``all`` of version 0.4: **61 pass, 0 fail**, without a reset.
 
 The firmware, the kernel and the Mesa patches of 2026-12-25 have not run there yet, nor the
-tests that are not in ``all``, nor the two that were added since (``xfer-msaa`` and ``alone``).
+tests that are not in ``all``, nor the three that were added since (``xfer-msaa``, ``alone`` and ``robust2``).
 
 Older results
 -------------

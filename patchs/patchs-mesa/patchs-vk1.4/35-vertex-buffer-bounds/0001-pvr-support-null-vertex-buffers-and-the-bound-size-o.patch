@@ -1,0 +1,185 @@
+From 8a1a921b11e48c4c57bf8b975583ff54d669f546 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:00:45 -0300
+Subject: [PATCH] pvr: support null vertex buffers, and the bound size of
+ vertex buffers
+
+With nullDescriptor, an application can bind VK_NULL_HANDLE as a vertex
+buffer, and the attributes are zero then. The driver used the buffer
+without a check. Read zeros from the robustness buffer, with a stride of
+zero.
+
+Two more fixes for the attributes with robustBufferAccess:
+
+ - Use the size that was bound, not the size of the whole buffer.
+ - If the first vertex was already out of bounds, the unsigned size of what
+   is valid wrapped around, so the next vertices read what follows the
+   robustness buffer.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 45 ++++++++++++--------
+ src/imagination/vulkan/pvr_robustness.c      |  7 ++-
+ src/imagination/vulkan/pvr_robustness.h      |  4 ++
+ 3 files changed, 37 insertions(+), 19 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 4fb23630056..ba64f38c692 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -59,6 +59,7 @@
+ #include "pvr_physical_device.h"
+ #include "pvr_pipeline.h"
+ #include "pvr_query.h"
++#include "pvr_robustness.h"
+ #include "pvr_rt_dataset.h"
+ #include "pvr_tex_state.h"
+ #include "pvr_types.h"
+@@ -3506,7 +3507,7 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
+       vb[firstBinding + i] = (struct pvr_vertex_binding){
+          .buffer = buffer,
+          .offset = pOffsets[i],
+-         .size = vk_buffer_range(&buffer->vk, pOffsets[i], size),
++         .size = buffer ? vk_buffer_range(&buffer->vk, pOffsets[i], size) : 0,
+       };
+    }
+ 
+@@ -5692,6 +5693,13 @@ pvr_arch_cmd_buffer_add_transfer_cmd(struct pvr_cmd_buffer *cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++/* What the vertices get without a buffer, or from out of its bounds. */
++static pvr_dev_addr_t pvr_get_zeros_addr(const struct pvr_device *device)
++{
++   return PVR_DEV_ADDR_OFFSET(device->robustness_buffer->vma->dev_addr,
++                              PVR_ROBUSTNESS_BUFFER_ZEROS_OFFSET);
++}
++
+ static VkResult
+ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+                          const struct pvr_graphics_pipeline *const gfx_pipeline)
+@@ -5800,8 +5808,10 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+           *    add that to the address provided here.
+           */
+          const pvr_dev_addr_t addr =
+-            PVR_DEV_ADDR_OFFSET(binding->buffer->dev_addr,
+-                                binding->offset + attribute->offset);
++            binding->buffer
++               ? PVR_DEV_ADDR_OFFSET(binding->buffer->dev_addr,
++                                     binding->offset + attribute->offset)
++               : pvr_get_zeros_addr(cmd_buffer->device);
+ 
+          PVR_WRITE(qword_buffer,
+                    addr.addr,
+@@ -5821,7 +5831,9 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+             &state->vertex_bindings[attribute->binding_index];
+          pvr_dev_addr_t addr;
+ 
+-         if (binding->size <
++         if (!binding->buffer) {
++            addr = pvr_get_zeros_addr(cmd_buffer->device);
++         } else if (binding->size <
+              (attribute->offset + attribute->attrib_size_in_bytes)) {
+             /* Replace with load from robustness buffer when no attribute is in
+              * range
+@@ -5855,9 +5867,9 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+             &cmd_buffer->vk.dynamic_graphics_state;
+          uint32_t stride =
+             dynamic_state->vi_binding_strides[ddmadt_src3->binding_index];
+-         uint32_t valid_buffer_size =
+-            binding->buffer->vk.size - binding->offset - ddmadt_src3->offset;
+          uint32_t attrib_size = ddmadt_src3->attrib_size_in_bytes;
++         uint32_t attribute_end = ddmadt_src3->offset + attrib_size;
++         uint32_t valid_buffer_size;
+          uint32_t dma_size = ddmadt_src3->size_in_dwords * 4;
+          uint64_t control_qword;
+          uint32_t control_dword;
+@@ -5884,19 +5896,13 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+           * See also the pseudocode in pvr_pds_generate_vertex_primary_program()
+           * before the "LAST DDMAD" mark, which explains how DDMAD(T) works.
+           */
+-         if (stride == 0) {
++         if (stride == 0 || binding->size < attribute_end) {
+             /* All DMA requests happen on the same address */
+             valid_buffer_size = 0;
+          } else {
+-            uint32_t buffer_tail_size = valid_buffer_size % stride;
+-            valid_buffer_size -= buffer_tail_size;
+-            if (buffer_tail_size < attrib_size && valid_buffer_size != 0) {
+-               /* The buffer tail isn't big enough for a vertex attribute fetch
+-                * operation so the last valid DMA happens on the last whole
+-                * stride.
+-                */
+-               valid_buffer_size -= stride;
+-            }
++            /* The last vertex that is whole. */
++            valid_buffer_size =
++               ((binding->size - attribute_end) / stride) * stride;
+          }
+          valid_buffer_size += dma_size;
+ 
+@@ -5919,7 +5925,7 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+             (struct pvr_const_map_entry_vertex_attribute_max_index *)entries;
+          const struct pvr_vertex_binding *const binding =
+             &state->vertex_bindings[attribute->binding_index];
+-         const uint64_t bound_size = binding->buffer->vk.size - binding->offset;
++         const uint64_t bound_size = binding->size;
+          const uint32_t attribute_end =
+             attribute->offset + attribute->attrib_size_in_bytes;
+          const struct vk_dynamic_graphics_state *dynamic_state =
+@@ -5955,8 +5961,11 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+             (const struct pvr_const_map_entry_vertex_attribute_stride *)entries;
+          const struct vk_dynamic_graphics_state *dynamic_state =
+             &cmd_buffer->vk.dynamic_graphics_state;
++         /* All the vertices get the same zeros without a buffer. */
+          const uint32_t stride =
+-            dynamic_state->vi_binding_strides[attribute->binding_index];
++            state->vertex_bindings[attribute->binding_index].buffer
++               ? dynamic_state->vi_binding_strides[attribute->binding_index]
++               : 0;
+ 
+          PVR_WRITE(dword_buffer,
+                    stride,
+diff --git a/src/imagination/vulkan/pvr_robustness.c b/src/imagination/vulkan/pvr_robustness.c
+index 7477ea53ff5..9c7001b193c 100644
+--- a/src/imagination/vulkan/pvr_robustness.c
++++ b/src/imagination/vulkan/pvr_robustness.c
+@@ -56,7 +56,8 @@ static uint16_t robustness_buffer_offsets[PVR_ROBUSTNESS_BUFFER_FORMAT_COUNT];
+ 
+ VkResult pvr_init_robustness_buffer(struct pvr_device *device)
+ {
+-   uint16_t offset = 0;
++   uint16_t offset =
++      PVR_ROBUSTNESS_BUFFER_ZEROS_OFFSET + PVR_ROBUSTNESS_BUFFER_ZEROS_SIZE;
+    uint8_t *robustness_buffer_map;
+    VkResult result;
+ 
+@@ -137,6 +138,10 @@ VkResult pvr_init_robustness_buffer(struct pvr_device *device)
+ 
+    robustness_buffer_map = device->robustness_buffer->bo->map;
+ 
++   memset(robustness_buffer_map + PVR_ROBUSTNESS_BUFFER_ZEROS_OFFSET,
++          0,
++          PVR_ROBUSTNESS_BUFFER_ZEROS_SIZE);
++
+ #define ROBUSTNESS_BUFFER_RGBA(format, type, zero, one)                       \
+    do {                                                                       \
+       type *const buffer =                                                    \
+diff --git a/src/imagination/vulkan/pvr_robustness.h b/src/imagination/vulkan/pvr_robustness.h
+index cd98da6665a..6cdec86fee7 100644
+--- a/src/imagination/vulkan/pvr_robustness.h
++++ b/src/imagination/vulkan/pvr_robustness.h
+@@ -29,6 +29,10 @@
+ 
+ struct pvr_device;
+ 
++/* The robustness buffer starts with zeros, enough for the biggest DMA. */
++#define PVR_ROBUSTNESS_BUFFER_ZEROS_OFFSET 0U
++#define PVR_ROBUSTNESS_BUFFER_ZEROS_SIZE 1024U
++
+ VkResult pvr_init_robustness_buffer(struct pvr_device *device);
+ void pvr_robustness_buffer_finish(struct pvr_device *device);
+ 
+-- 
+2.56.1
+

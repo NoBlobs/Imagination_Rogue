@@ -1,0 +1,178 @@
+From cc8d5fd8b070d16856d9f21f80b830139976e9bb Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 03:59:49 -0300
+Subject: [PATCH] pvr, pdsc: store the shared registers when a geometry is
+ preempted
+
+The program that stores and loads the shared registers of a context runs
+its instructions under conditions that the compute data master sets. The
+same program was used for the context switch of the vertex data master,
+which never sets them. So nothing was stored, and a geometry that was
+preempted went on with zeros in the shared registers: it lost its
+triangles, or hung the GPU.
+
+Add a program without the conditions for the vertex data master.
+
+Fixes: a45a3bf34ef ("pvr: convert sync programs to pdsc")
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/pdsc_precomp.c           |  1 +
+ src/imagination/pdsc/programs/pdsc_fence.c    | 37 +++++++++++++++----
+ src/imagination/pdsc/programs/pdsc_fence.h    |  3 ++
+ src/imagination/vulkan/pvr_arch_device.c      |  2 +
+ src/imagination/vulkan/pvr_arch_job_context.c |  6 +--
+ src/imagination/vulkan/pvr_device.h           |  3 ++
+ 6 files changed, 42 insertions(+), 10 deletions(-)
+
+diff --git a/src/imagination/pdsc/pdsc_precomp.c b/src/imagination/pdsc/pdsc_precomp.c
+index 1211565e2ab..b235c463d93 100644
+--- a/src/imagination/pdsc/pdsc_precomp.c
++++ b/src/imagination/pdsc/pdsc_precomp.c
+@@ -73,6 +73,7 @@ static const struct pdsc_precomp_info pdsc_precomp_infos[] = {
+    PRECOMP(pt_store, 0),
+    PRECOMP(set_view_index, 0),
+    PRECOMP(shared_storing, 0),
++   PRECOMP(shared_storing_vdm, 0),
+    PRECOMP(texture_uniform, 0),
+    PRECOMP(vertex_shader, 0),
+    PRECOMP(vertex_shader_sa, 0),
+diff --git a/src/imagination/pdsc/programs/pdsc_fence.c b/src/imagination/pdsc/programs/pdsc_fence.c
+index 76a7bde7d9c..9e19929aec8 100644
+--- a/src/imagination/pdsc/programs/pdsc_fence.c
++++ b/src/imagination/pdsc/programs/pdsc_fence.c
+@@ -92,13 +92,8 @@ void pdsc_patch_fence_terminate(pdsc_program *p, uint32_t *const_buffer)
+    pdsc_patch_program(p, 0, NULL, const_buffer);
+ }
+ 
+-pdsc_program *pdsc_shared_storing_gen(void *mem_ctx, enum pdsc_feature features)
++static void pdsc_shared_storing_body(pdsc_program *p, bool cc)
+ {
+-   pdsc_program *p = pdsc_program_create(mem_ctx, features, "shared_storing");
+-
+-   pdsc_bra(p, 1, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF1);
+-   pdsc_halt(p, .cc = true);
+-   pdsc_bra(p, 3, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF0);
+ 
+    for (unsigned i = 0; i < 2; i++) {
+       ALLOC_CONST64(p, value, PVR_SHARED_STORING_PATCH_ID_SHARED_VALUE(i));
+@@ -113,9 +108,37 @@ pdsc_program *pdsc_shared_storing_gen(void *mem_ctx, enum pdsc_feature features)
+    pdsc_doutu(p,
+               PVR_SHARED_STORING_PATCH_ID_DOUTU,
+               false,
+-              .mods.cc = true,
++              .mods.cc = cc,
+               .mods.end = true);
+    pdsc_halt(p);
++}
++
++/* For the compute data master, which also runs its context switch programs
++ * where they have nothing to do.
++ */
++pdsc_program *pdsc_shared_storing_gen(void *mem_ctx, enum pdsc_feature features)
++{
++   pdsc_program *p = pdsc_program_create(mem_ctx, features, "shared_storing");
++
++   pdsc_bra(p, 1, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF1);
++   pdsc_halt(p, .cc = true);
++   pdsc_bra(p, 3, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF0);
++
++   pdsc_shared_storing_body(p, true);
++
++   return p;
++}
++
++/* For the vertex data master. The conditions of the compute one are never true
++ * here: with them the program stops without storing or loading anything.
++ */
++pdsc_program *pdsc_shared_storing_vdm_gen(void *mem_ctx,
++                                          enum pdsc_feature features)
++{
++   pdsc_program *p =
++      pdsc_program_create(mem_ctx, features, "shared_storing_vdm");
++
++   pdsc_shared_storing_body(p, false);
+ 
+    return p;
+ }
+diff --git a/src/imagination/pdsc/programs/pdsc_fence.h b/src/imagination/pdsc/programs/pdsc_fence.h
+index 3c3141956d2..1850a4cf396 100644
+--- a/src/imagination/pdsc/programs/pdsc_fence.h
++++ b/src/imagination/pdsc/programs/pdsc_fence.h
+@@ -30,6 +30,9 @@ struct pdsc_shared_storing_arguments {
+ pdsc_program *pdsc_shared_storing_gen(void *mem_ctx,
+                                       enum pdsc_feature features);
+ 
++pdsc_program *pdsc_shared_storing_vdm_gen(void *mem_ctx,
++                                          enum pdsc_feature features);
++
+ void pdsc_patch_shared_storing(pdsc_program *p,
+                                struct pdsc_shared_storing_arguments *args,
+                                uint32_t *const_buffer);
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index ce27d59490d..17a100ff19a 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -542,6 +542,7 @@ pvr_device_finish_pdsc_precomp_programs(struct pvr_device *device)
+    finish(vertex_shader_sa);
+    finish(vertex_shader);
+    finish(texture_uniform);
++   finish(shared_storing_vdm);
+    finish(shared_storing);
+    finish(pt_store);
+    finish(pt_load);
+@@ -655,6 +656,7 @@ static VkResult pvr_device_init_pdsc_precomp_programs(struct pvr_device *device)
+    upload(pt_load);
+    upload(pt_store);
+    upload(shared_storing);
++   upload(shared_storing_vdm);
+    upload(texture_uniform);
+    upload(vertex_shader);
+    upload(vertex_shader_sa);
+diff --git a/src/imagination/vulkan/pvr_arch_job_context.c b/src/imagination/vulkan/pvr_arch_job_context.c
+index 385459dd3d5..2b485d2d51a 100644
+--- a/src/imagination/vulkan/pvr_arch_job_context.c
++++ b/src/imagination/vulkan/pvr_arch_job_context.c
+@@ -219,7 +219,7 @@ static VkResult pvr_pds_render_ctx_sr_program_create_and_upload(
+    pvr_dev_addr_t sr_addr,
+    struct pvr_pds_upload *const pds_upload_out)
+ {
+-   pdsc_program *p = device->pdsc_precomp_programs.shared_storing;
++   pdsc_program *p = device->pdsc_precomp_programs.shared_storing_vdm;
+ 
+    struct pdsc_shared_storing_arguments args = {
+       .values[0] = sr_addr.addr,
+@@ -247,7 +247,7 @@ static VkResult pvr_pds_render_ctx_sr_program_create_and_upload(
+ 
+    /* The upload above has no code, and sets this to zero. */
+    pds_upload_out->code_offset =
+-      device->pdsc_precomp_programs.shared_storing_code.code_offset;
++      device->pdsc_precomp_programs.shared_storing_vdm_code.code_offset;
+ 
+    uint32_t *pds_data = pvr_bo_suballoc_get_map_addr(pds_upload_out->pvr_bo);
+    pdsc_patch_shared_storing(p, &args, pds_data);
+@@ -634,7 +634,7 @@ static void pvr_render_ctx_ws_static_state_init(
+       struct rogue_pt_programs *pt_prog = &ctx->ctx_switch.programs[i].pt;
+       struct rogue_sr_programs *sr_prog = &ctx->ctx_switch.programs[i].sr;
+       uint32_t sr_code =
+-         ctx->device->pdsc_precomp_programs.shared_storing_code.code_offset;
++         ctx->device->pdsc_precomp_programs.shared_storing_vdm_code.code_offset;
+ 
+       /* Context store state. */
+       q_dst = &static_state->geom_state[i].vdm_ctx_store_task0;
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index cf3dbbf4118..d46546e77dd 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -185,6 +185,9 @@ struct pvr_device {
+       pdsc_program *shared_storing;
+       struct pvr_pds_upload shared_storing_code;
+ 
++      pdsc_program *shared_storing_vdm;
++      struct pvr_pds_upload shared_storing_vdm_code;
++
+       pdsc_program *texture_uniform;
+       struct pvr_pds_upload texture_uniform_code;
+ 
+-- 
+2.56.1
+

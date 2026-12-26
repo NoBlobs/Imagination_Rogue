@@ -43,7 +43,7 @@ workgroups waits for 3 ms at worst instead of 1.4 s ([E092](../../../docs/logRef
 
 If the tests show that preemption of fragment and compute (`ctx_switch=0xC`) is the right behaviour
 for all cores (or for those that support it), the patch for upstream would turn it on **by default**
-in the driver, without a parameter. Compute would first need a way to know that Mesa has the fix. The HCS deadline should not be proposed: the firmware ignores it
+in the driver, without a parameter. Compute would first need a way to know that Mesa has the fix. The HCS deadline should not be proposed: the reference firmware ignores it
 (Q44 in [`docs/questions.md`](../../../docs/questions.md)).
 
 ## Before using them

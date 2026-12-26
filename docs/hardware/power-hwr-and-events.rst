@@ -45,6 +45,9 @@ The host supplies the initial core clock in
 ms, APM deadlines and watchdogs must be recomputed from the active clock;
 the firmware must never run with a ``0`` clock (fallback 307.2 MHz).
 
+On the BXE-2-32 the clock can change while jobs run, without a request to be idle
+(:exp:`E097`). The changes between 307.2 and 819.2 MHz need no other voltage.
+
 Hardware recovery (HWR) reset sequence
 ======================================
 

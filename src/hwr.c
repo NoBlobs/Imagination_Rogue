@@ -75,7 +75,7 @@ static void hwr_request_restart(void);
  *
  * Args:
  *     reason: ``HWR_REASON_MMU_FAULT``, ``HWR_REASON_LOCKUP``,
- *         ``HWR_REASON_OVERRUN`` or ``HWR_REASON_POLL``.
+ *         ``HWR_REASON_OVERRUN``, ``HWR_REASON_POLL`` or ``HWR_REASON_HCS``.
  *     mmu_status: ``BIF_FAULT_BANK0_MMU_STATUS`` of a page fault, else 0.
  *     req_status: ``BIF_FAULT_BANK0_REQ_STATUS`` of a page fault, else 0;
  *         its address field is reported as the fault address.
@@ -194,7 +194,9 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 		if (!(busy & (1u << d)))
 			continue;
 		bool g_dm = guilty & (1u << d);
-		uint32_t why = reason != HWR_REASON_OVERRUN ?
+		uint32_t why = reason == HWR_REASON_HCS && g_dm ?
+			CONTEXT_RESET_REASON_HARD_CONTEXT_SWITCH :
+			reason != HWR_REASON_OVERRUN && reason != HWR_REASON_HCS ?
 			(g_dm ? CONTEXT_RESET_REASON_GUILTY_LOCKUP :
 				CONTEXT_RESET_REASON_INNOCENT_LOCKUP) :
 			(g_dm ? CONTEXT_RESET_REASON_GUILTY_OVERRUNING :
@@ -206,7 +208,8 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 				      (uint64_t)poll.last << 32 | poll.mask, 0, ev,
 				      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);
 		else
-			stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : reason == HWR_REASON_OVERRUN ?
+			stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT :
+			      reason == HWR_REASON_OVERRUN || reason == HWR_REASON_HCS ?
 			      HWRTYPE_OVERRUN : HWRTYPE_UNKNOWNFAILURE,
 			      pf ? req_status : 0, pf ? mmu_status : 0, lost[d].pc, ev,
 			      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);
@@ -257,26 +260,25 @@ static void hwr_request_restart(void)
 /*
  * The reference never forces a store and ignores runtime_cfg.hcs_deadline_ms
  * (scheduler.md "Hard context switch"): a healthy geometry store can take more
- * than a second. A store that never ends is found by the deadline of the
- * context and by the progress check. Build with EXP="-DEXP_HCS_MS=n" to force
- * a store after n ms, by a recovery that discards the interrupted command.
- * The deadlines are declared at the top of the file.
+ * than a second, and the forced job is lost. The mainline host leaves the
+ * deadline at 0, which is the same. Here a host that sets it gets what it asks
+ * for: a store that takes longer is forced, by a recovery that discards the
+ * interrupted command. The deadlines are declared at the top of the file.
  */
 
 /**
- * Arm the HCS watchdog for a context-store request (only with ``EXP_HCS_MS``).
+ * Arm the HCS watchdog for a context-store request, when the host has set
+ * ``runtime_cfg.hcs_deadline_ms``.
  *
  * Args:
  *     dm: The data master asked to store its context.
  */
 void hcs_arm(uint32_t dm)
 {
-#ifdef EXP_HCS_MS
-	if (dm < DM_MAX)
-		hcs_deadline[dm] = gpu_timer() + (uint64_t)g.timer_ticks_per_ms * EXP_HCS_MS;
-#else
-	(void)dm;
-#endif
+	uint32_t ms = g.runtime_cfg ? g.runtime_cfg->hcs_deadline_ms : 0;
+
+	if (dm < DM_MAX && ms)
+		hcs_deadline[dm] = gpu_timer() + (uint64_t)g.timer_ticks_per_ms * ms;
 }
 
 /**
@@ -312,7 +314,7 @@ static bool hcs_check(uint64_t now)
 		      (uint32_t)(dl >> 32), (uint32_t)dl);
 		TRACE(SFID_MAIN_132, d);
 		memset(hcs_deadline, 0, sizeof(hcs_deadline));
-		hwr_recover(HWR_REASON_OVERRUN, 0, 0, 1u << d);
+		hwr_recover(HWR_REASON_HCS, 0, 0, 1u << d);
 		return true;
 	}
 	return false;
@@ -478,6 +480,31 @@ static void progress_check(uint64_t now)
 	}
 }
 #endif
+
+/**
+ * Move the deadlines to a new core clock.
+ *
+ * They are in ``CR_TIMER`` ticks, which follow the core clock: a job that has
+ * run for a time keeps that time.
+ *
+ * Args:
+ *     old_hz: The clock until now.
+ *     new_hz: The clock from now on.
+ */
+void hwr_clock_change(uint32_t old_hz, uint32_t new_hz)
+{
+	uint32_t old = old_hz / 100000, new = new_hz / 100000;
+	uint64_t now = gpu_timer();
+
+	if (!old)
+		return;
+	for (uint32_t d = 0; d < DM_MAX; d++) {
+		if (dms[d].busy)
+			dms[d].kick_time = now - (now - dms[d].kick_time) * new / old;
+		if (hcs_deadline[d] > now)
+			hcs_deadline[d] = now + (hcs_deadline[d] - now) * new / old;
+	}
+}
 
 void hwr_progress_arm(uint32_t dm)
 {

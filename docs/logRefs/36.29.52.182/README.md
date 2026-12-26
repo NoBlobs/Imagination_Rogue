@@ -100,5 +100,10 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E092](E092-compute-preemption.md) | 2026-12-26 | Does the store of a compute context work with the corrections of Q58? | Yes, with three more in our Mesa. An urgent dispatch waits for 2.8 ms and not 1445 ms, if the workgroups are short |
 | [E093](E093-pm-errors.md) | 2026-12-26 | Does the firmware recover at once from an error of the parameter manager? | Yes, from both errors that we caused. The renders next to it are right |
 | [E094](E094-1ghz-core-voltage.md) | 2026-12-26 | Does 1 GHz work with a higher core voltage? Does the GPU use the supply of the CPU? | Yes to both: no error at 1.10 V, wrong bits again at 1.05 V. But 1.10 V is above the limit of the documents, so 819.2 MHz stays |
+| [E095](E095-geometry-and-layer-preemption.md) | 2026-12-26 | Can a geometry, and a render with several layers, stop for an urgent job? | Yes. Geometry stops between draw calls: 10 ms and not 805 ms at worst. One error in Mesa and two in the firmware |
+| [E096](E096-forced-context-switch.md) | 2026-12-26 | Can a preemption that takes too long be forced? | Yes, but the job that is stopped is lost. Off by default |
+| [E097](E097-clock-follows-the-load.md) | 2026-12-26 | Can the clock change while jobs run? | Yes. Linux or the firmware can choose it, both off by default |
+| [E098](E098-performance-counters.md) | 2026-12-26 | Do the performance counters give the right numbers for each job? | Yes: the triangles and vertices are exact |
+| [E099](E099-robust-buffer-access2.md) | 2026-12-26 | Can Mesa have `robustBufferAccess2`? | Yes. The CTS found 15 wrong loads of texel buffers, now right |
 
 The raw data is in [data/](data/).

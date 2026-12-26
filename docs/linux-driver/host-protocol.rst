@@ -65,13 +65,17 @@ HW1 (BG task) and waits for the entry's return slot to have
    * - ``CORECLKSPEEDCHANGE`` (204)
      - Reloads core clock from ``runtime_cfg``, appends a time-correlation
        entry, traces ``MAIN_93``
+   * - ``DVFS_CONTROL`` (240, local)
+     - Lets the firmware ask for the clock, between a minimum and a maximum (:exp:`E097`)
+   * - ``HWPERF_UPDATE_CONFIG`` (201)
+     - Reads the settings of the performance counters again (:exp:`E098`)
    * - ``STATEFLAGS_CTRL`` (209)
      - Sets, ORs or clears ``config_flags`` mirrored to ``sysdata``
    * - ``LOGTYPE_UPDATE`` (206)
      - Acknowledged; ``log_type`` is read live from the trace control block
    * - ``SLCFLUSHINVAL`` (105)
      - Full SLC flush/inval (:exp:`E026`); not sent by mainline ``powervr``
-   * - ``HEALTH_CHECK``, ``BP``, freelist/ZS updates, ``REGCONFIG``, HWPerf,
+   * - ``HEALTH_CHECK``, ``BP``, freelist/ZS updates, ``REGCONFIG``, the rest of HWPerf,
        PDVFS, ``PHR_CFG``, ``WDG_CFG``, …
      - Acknowledged with ``CMD_EXECUTED``
 
@@ -82,7 +86,8 @@ Mainline ``powervr.ko`` command subset (Q26, ``[public]``): upstream
 ``FREELISTS_RECONSTRUCTION_UPDATE`` (112), ``HEALTH_CHECK`` (115) and
 ``LOGTYPE_UPDATE`` (206). All other KCCB IDs (``BP``, ``REGCONFIG``,
 ``NOTIFY_WRITE_OFFSET_UPDATE``, ``OS_ONLINE_STATE_CONFIGURE``, ``PHR_CFG``,
-``WDG_CFG``, HWPerf, PDVFS) are never emitted by mainline.
+``WDG_CFG``, HWPerf, PDVFS) are never emitted by mainline. Our kernel patches add
+``CORECLKSPEEDCHANGE``, ``DVFS_CONTROL`` and ``HWPERF_UPDATE_CONFIG``.
 
 Paired geometry + fragment submission (Q22)
 -------------------------------------------

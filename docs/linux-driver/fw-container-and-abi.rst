@@ -29,9 +29,11 @@ Header (``pvr_fw_info.h``)
 * ``layout_entry_num = 6``, ``layout_entry_size = 24``
 * ``bvnc = 36.29.52.182``
 * ``fw_info_size = 4096``
-* ``flags = OPEN_SOURCE | TIMESTAMPS`` (bit 31, **local**: the firmware handles
+* ``flags = OPEN_SOURCE | TIMESTAMPS | DVFS | PERF`` (bit 31, **local**: the firmware handles
   ``POST_TIMESTAMP``, :exp:`E072`), version ``1.2`` (``FWIF`` of ``src/Makefile``,
-  passed as ``mkfw.py --fwif``; also in the file name), build ``1``
+  passed as ``mkfw.py --fwif``; also in the file name), build ``1``. Two more
+  **local** flags: bit 30, the firmware has ``DVFS_CONTROL`` (:exp:`E097`), and
+  bit 29, it writes the performance counters (:exp:`E098`)
 * ``device_info_size``
 
 Mainline ``powervr`` logs this header as ``FW version v1.2 (build 1 OS)``,

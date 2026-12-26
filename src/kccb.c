@@ -13,31 +13,13 @@
 #include "pm.h"
 
 /**
- * Handle ``CORECLKSPEEDCHANGE``.
- *
- * Takes the new clock from the runtime configuration, recomputes the timer
- * rates and re-correlates the GPU and host time. A zero clock is ignored.
- */
-static void clock_change(void)
-{
-	uint32_t hz = g.runtime_cfg ? g.runtime_cfg->core_clock_speed : 0;
-
-	if (!hz)
-		return;
-	g.core_clock_hz = hz;
-	g.timer_ticks_per_ms = hz / 256 / 1000 ? hz / 256 / 1000 : 1;
-	g.count_per_ms = hz / 2 / 1000 ? hz / 2 / 1000 : 1;
-	stats_time_corr();
-	TRACE(SFID_MAIN_93, hz);
-}
-
-/**
  * Execute one Kernel CCB command.
  *
  * Commands without the ``ROGUE_CMD_MAGIC_DWORD`` in the upper half of
  * ``cmd_type`` are traced and skipped. Kicks, cleanups, MMU and SLC cache
  * operations, power requests, force updates, clock changes, state-flag
- * changes and free-list grow updates are handled; the other known commands
+ * changes, the control of the firmware's own clock requests, the performance
+ * counters and free-list grow updates are handled; the other known commands
  * are acknowledged without action.
  *
  * Args:
@@ -93,6 +75,12 @@ static uint32_t kccb_handle(const struct kccb_cmd *cmd)
 	case KCCB_CORECLKSPEEDCHANGE:
 		clock_change();
 		break;
+	case KCCB_DVFS_CONTROL:
+		clock_dvfs_control(cmd->data.dvfs.min_hz, cmd->data.dvfs.max_hz);
+		break;
+	case KCCB_HWPERF_UPDATE_CONFIG: /* everything is in the shared buffer (perf.c) */
+		perf_config();
+		break;
 	case KCCB_STATEFLAGS_CTRL: {
 		uint32_t f = cmd->data.stateflags.config_flags;
 		uint32_t op = cmd->data.stateflags.op;
@@ -133,7 +121,6 @@ static uint32_t kccb_handle(const struct kccb_cmd *cmd)
 	case KCCB_NOTIFY_WRITE_OFFSET_UPDATE:
 	case KCCB_OS_ONLINE_STATE_CONFIGURE:
 	case KCCB_REGCONFIG:
-	case KCCB_HWPERF_UPDATE_CONFIG:
 	case KCCB_HWPERF_CTRL_BLKS:
 	case KCCB_PDVFS_LIMIT_MAX_FREQ:
 	case KCCB_PDVFS_LIMIT_MIN_FREQ:

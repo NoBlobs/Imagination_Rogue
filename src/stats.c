@@ -15,6 +15,9 @@
  * ``delta_ns = (delta_cr * K) >> 20``. ``ROGUE_CR_TIMER`` restarts when the
  * GPU domain is powered off; the utilisation accounting never subtracts
  * across such a jump (the ``GPU_UTIL_GET_PERIOD`` rule).
+ *
+ * ``last_word`` has the host's time of the last change of state. A host that
+ * reads the busy time adds the time since then when the state is ACTIVE.
  */
 /**/
 #include "kick.h"
@@ -23,6 +26,8 @@
 static struct gpu_util_fwcb *util;
 /** The host's HWR information buffer, or ``NULL``. */
 static struct hwrinfobuf *hwrbuf;
+/** The GPU timer at the last change of the utilisation counters. */
+static uint64_t util_cr;
 /** Timer-to-nanoseconds factor: ``(256 * 1e9 << 20) / core clock``. */
 static uint64_t cr_to_ns_k;             /* (256 * 1e9 << 20) / core clock */
 
@@ -67,37 +72,41 @@ static uint64_t cr_to_ns(uint64_t cr)
 }
 
 /**
- * Get the firmware's "OS time".
- *
- * Returns:
- *     The GPU timer in nanoseconds.
- */
-uint64_t stats_now_ns(void)
-{
-	return cr_to_ns(gpu_timer());
-}
-
-/**
- * Get the host's time.
+ * Convert a value of the GPU timer to the host's time.
  *
  * Counts from the newest entry of ``time_corr[]``, which the host may have
  * written. Without one from the host, the time starts at 0 at each boot.
  *
+ * Args:
+ *     cr: The GPU timer.
+ *
  * Returns:
  *     The time in nanoseconds.
  */
-uint64_t stats_os_ns(void)
+static uint64_t os_ns_at(uint64_t cr)
 {
-	uint64_t cr = gpu_timer();
-
 	if (!util)
 		return cr_to_ns(cr);
 
 	const struct time_corr *tc =
 		&util->time_corr[util->time_corr_seq_count % TIME_CORR_ARRAY_SIZE];
 
+	if (cr < tc->cr_timestamp)
+		return tc->os_mono_timestamp -
+		       cr_delta_to_ns(tc->cr_timestamp - cr, tc->cr_delta_to_os_delta_kns);
 	return tc->os_mono_timestamp +
 	       cr_delta_to_ns(cr - tc->cr_timestamp, tc->cr_delta_to_os_delta_kns);
+}
+
+/**
+ * Get the host's time (:c:func:`os_ns_at` now).
+ *
+ * Returns:
+ *     The time in nanoseconds.
+ */
+uint64_t stats_os_ns(void)
+{
+	return os_ns_at(gpu_timer());
 }
 
 /**
@@ -122,22 +131,65 @@ static void time_corr_publish(uint64_t cr, uint64_t ns)
 }
 
 /**
+ * Add the time since the last call to the counter of the current state.
+ *
+ * Must run before the clock factor changes. ``last_word`` gets the host's time
+ * of this moment, so that the host can add the time since then by itself.
+ *
+ * Args:
+ *     state: The state from now on.
+ */
+static void util_account(uint32_t state)
+{
+	uint64_t cr = gpu_timer();
+	uint32_t old = (uint32_t)(util->last_word & GPU_UTIL_STATE_MASK);
+
+	if (cr > util_cr && old < 3)
+		util->stats_counters[old] += cr_to_ns(cr - util_cr);
+	util_cr = cr;
+	util->last_word = (os_ns_at(cr) & ~GPU_UTIL_STATE_MASK) | state;
+	write_barrier();
+}
+
+/**
+ * Get the total time in which the GPU had work, up to now.
+ *
+ * Returns:
+ *     Nanoseconds; only differences mean something.
+ */
+uint64_t stats_busy_ns(void)
+{
+	if (!util)
+		return 0;
+	util_account((uint32_t)(util->last_word & GPU_UTIL_STATE_MASK));
+	return util->stats_counters[GPU_UTIL_STATE_ACTIVE];
+}
+
+/**
  * Recompute the timer factor and publish a time-correlation entry for the
  * current clock. The time goes on from the previous entry.
  *
  * The entry is written to the next slot of ``time_corr[]`` before the
  * sequence count is advanced, so that the host never reads a partial entry.
+ * A host that changes the clock may already have written its own entry for the
+ * new clock: that one is kept, because its time is exact.
  */
 void stats_time_corr(void)
 {
+	const struct time_corr *tc;
 	uint64_t cr, ns;
 
 	if (!g.core_clock_hz)
 		return;
-	cr = gpu_timer();
-	ns = stats_os_ns();             /* with the old factor */
-	cr_to_ns_k = timer_factor();
 	if (util)
+		util_account((uint32_t)(util->last_word & GPU_UTIL_STATE_MASK));
+	cr = gpu_timer();
+	ns = os_ns_at(cr);              /* with the old factor */
+	cr_to_ns_k = timer_factor();
+	if (!util)
+		return;
+	tc = &util->time_corr[util->time_corr_seq_count % TIME_CORR_ARRAY_SIZE];
+	if (tc->core_clock_speed != g.core_clock_hz)
 		time_corr_publish(cr, ns);
 }
 
@@ -159,7 +211,8 @@ void stats_init(void)
 		/* the timer restarted: entries of before the boot are useless */
 		time_corr_publish(cr, cr_to_ns(cr));
 		/* new time base after (re)boot: restart the state word, keep the counters */
-		util->last_word = (stats_now_ns() & ~GPU_UTIL_STATE_MASK) | GPU_UTIL_STATE_IDLE;
+		util_cr = cr;
+		util->last_word = (os_ns_at(cr) & ~GPU_UTIL_STATE_MASK) | GPU_UTIL_STATE_IDLE;
 	}
 }
 
@@ -178,23 +231,15 @@ void stats_set_state(uint32_t state)
 	if (!util)
 		return;
 
-	uint64_t w = util->last_word;
-	uint32_t old = (uint32_t)(w & GPU_UTIL_STATE_MASK);
+	uint32_t old = (uint32_t)(util->last_word & GPU_UTIL_STATE_MASK);
 
 	if (old == state)
 		return;
-
-	uint64_t now = stats_now_ns() & ~GPU_UTIL_STATE_MASK;
-	uint64_t then = w & ~GPU_UTIL_STATE_MASK;
-
-	if (then && now > then)
-		util->stats_counters[old] += now - then;
-	util->last_word = now | state;
-	write_barrier();
+	util_account(state);
 
 	if (state == GPU_UTIL_STATE_IDLE) {
 		if (g.sysdata)
-			g.sysdata->start_idle_time = now;
+			g.sysdata->start_idle_time = util->last_word & ~GPU_UTIL_STATE_MASK;
 		TRACE(SFID_POW_2, g.pow_state, g.pow_state, state);
 		/* debug group: idle / active / blocked totals in microseconds */
 		TRACE(SFID_DBG_20, (uint32_t)(util->stats_counters[0] / 1000),
@@ -239,7 +284,7 @@ void stats_hwr_log(uint32_t dm, uint32_t hwr_type, uint64_t req, uint64_t mmu,
 	h->bif_mmu_status = mmu;
 	h->pc_address = pc;
 	h->cr_timer = reset_start;
-	h->os_timer = cr_to_ns(reset_start);
+	h->os_timer = os_ns_at(reset_start);
 	h->pid = pid;
 	h->hwr_number = hwrbuf->hwr_counter;
 	h->event_status = event_status;

@@ -1,0 +1,692 @@
+From 642d4dd5a23a8d61a7d6190f27ae9b8520182800 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 04:01:01 -0300
+Subject: [PATCH] pvr, pco: support robustBufferAccess2
+
+robustBufferAccess lets the driver return anything from the buffer for an
+access out of its bounds. robustBufferAccess2 is exact:
+
+ - Each component of a load or store of a uniform or storage buffer is
+   checked. A load out of bounds is zero, and a store does nothing. If the
+   whole vector is in bounds, which is one comparison, it is still one
+   access.
+ - A vertex attribute that is out of bounds is zero, before its format is
+   converted. The hardware checks the bounds in the DMA of the attribute,
+   and the DMA that replaces it now reads zeros, instead of the first
+   vertex. This needs the instruction DDMADT.
+
+A load of a texel buffer that is out of bounds is zero, but its alpha is one
+if the format has no alpha. The shader takes that from the swizzle in the
+descriptor.
+
+The atomics were exact already.
+
+The sizes are compared as they are, without a rounding, so the alignments
+of the sizes are 1.
+
+The feature isn't enabled yet.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_data.h                |   1 +
+ src/imagination/pco/pco_internal.h            |   6 +
+ src/imagination/pco/pco_nir.c                 | 220 ++++++++++++++++--
+ src/imagination/pco/pco_nir_tex.c             |  81 ++++++-
+ src/imagination/vulkan/pds/pvr_pds.h          |   8 +
+ src/imagination/vulkan/pds/pvr_pipeline_pds.c |  26 ++-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  |  13 ++
+ src/imagination/vulkan/pvr_arch_pipeline.c    |  34 ++-
+ src/imagination/vulkan/pvr_physical_device.c  |   4 +-
+ 9 files changed, 368 insertions(+), 25 deletions(-)
+
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index f20ccdc37b5..97d81ce2ff4 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -397,6 +397,7 @@ typedef struct _pco_common_data {
+    } uses;
+ 
+    bool robust_buffer_access;
++   bool robust_buffer_access_2; /** Loads out of bounds are zero. */
+    bool robust_image_access;
+    bool null_descriptor;
+    bool image_2d_view_of_3d;
+diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
+index 2f7ffd26df0..3f2e3361573 100644
+--- a/src/imagination/pco/pco_internal.h
++++ b/src/imagination/pco/pco_internal.h
+@@ -1849,7 +1849,13 @@ bool pco_nir_lower_preamble_to_scalar(nir_shader *shader);
+ bool pco_nir_lower_sample_mask_out(nir_shader *shader);
+ bool pco_nir_lower_shared_io_to_global(nir_shader *shader, unsigned usc_slots);
+ bool pco_nir_lower_subgroups(nir_shader *shader);
++bool pco_nir_lower_robust_buffers_2(nir_shader *shader, pco_data *data);
+ bool pco_nir_lower_robust_txf(nir_shader *shader, pco_data *data);
++nir_def *pco_nir_texel_buffer_oob_value(nir_builder *b,
++                                        nir_deref_instr *deref,
++                                        nir_alu_type type,
++                                        unsigned num_components,
++                                        unsigned bit_size);
+ 
+ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+ bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 1c9c65fd387..33582d70e65 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1006,12 +1006,39 @@ void pco_rev_link_nir(pco_ctx *ctx,
+    }
+ }
+ 
++static bool
++uses_inline_ubo(const nir_intrinsic_instr *intr, const pco_common_data *common)
++{
++   nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
++   nir_intrinsic_instr *load_vk_desc = nir_scalar_as_intrinsic(scalar);
++   assert(load_vk_desc->intrinsic == nir_intrinsic_load_vulkan_descriptor);
++
++   nir_intrinsic_instr *vk_res_idx = nir_src_as_intrinsic(load_vk_desc->src[0]);
++   assert(vk_res_idx->intrinsic == nir_intrinsic_vulkan_resource_index);
++
++   return is_inline_ubo(nir_intrinsic_desc_set(vk_res_idx),
++                        nir_intrinsic_binding(vk_res_idx),
++                        common);
++}
++
++/* Loads of texel buffers whose format isn't in the shader. */
++static bool is_unformatted_texel_load(const nir_intrinsic_instr *intr)
++{
++   return intr->intrinsic == nir_intrinsic_image_deref_load &&
++          nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_BUF &&
++          nir_intrinsic_format(intr) == PIPE_FORMAT_NONE;
++}
++
+ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
+ {
+    const pco_common_data *common = data;
+ 
+    switch (intr->intrinsic) {
+    case nir_intrinsic_image_deref_load:
++      if (common->robust_buffer_access_2 && is_unformatted_texel_load(intr))
++         return false;
++      FALLTHROUGH;
++
+    case nir_intrinsic_image_deref_store:
+    case nir_intrinsic_image_deref_atomic:
+    case nir_intrinsic_image_deref_atomic_swap:
+@@ -1022,32 +1049,196 @@ static bool robustness_filter(const nir_intrinsic_instr *intr, const void *data)
+ 
+    case nir_intrinsic_load_ssbo:
+    case nir_intrinsic_store_ssbo:
++      return common->robust_buffer_access && !common->robust_buffer_access_2;
++
+    case nir_intrinsic_ssbo_atomic:
+    case nir_intrinsic_ssbo_atomic_swap:
+       return common->robust_buffer_access;
+ 
+-   case nir_intrinsic_load_ubo: {
+-      if (!common->robust_buffer_access)
++   case nir_intrinsic_load_ubo:
++      return common->robust_buffer_access && !common->robust_buffer_access_2 &&
++             !uses_inline_ubo(intr, common);
++
++   default:
++      break;
++   }
++
++   return false;
++}
++
++/* Is component comp, at offset + comp * comp_size, in the buffer? */
++static nir_def *component_in_bounds(nir_builder *b,
++                                    nir_def *offset,
++                                    nir_def *size,
++                                    unsigned comp,
++                                    unsigned comp_size)
++{
++   const unsigned end = (comp + 1) * comp_size;
++
++   /* The sum of the offset and the end can wrap around. */
++   return nir_iand(b,
++                   nir_uge_imm(b, size, end),
++                   nir_uge(b, nir_iadd_imm(b, size, -(int)end), offset));
++}
++
++static bool lower_robust_texel_load_2(nir_builder *b, nir_intrinsic_instr *intr)
++{
++   nir_def *deref = intr->src[0].ssa;
++
++   b->cursor = nir_before_instr(&intr->instr);
++
++   nir_def *size = nir_image_deref_size(b,
++                                        1,
++                                        32,
++                                        deref,
++                                        nir_imm_int(b, 0),
++                                        .image_dim = GLSL_SAMPLER_DIM_BUF,
++                                        .access = nir_intrinsic_access(intr));
++   nir_def *oob =
++      pco_nir_texel_buffer_oob_value(b,
++                                     nir_def_as_deref(deref),
++                                     nir_intrinsic_dest_type(intr),
++                                     intr->def.num_components,
++                                     intr->def.bit_size);
++
++   nir_push_if(b, nir_ult(b, nir_channel(b, intr->src[1].ssa, 0), size));
++
++   nir_instr *clone = nir_instr_clone(b->shader, &intr->instr);
++   nir_builder_instr_insert(b, clone);
++
++   nir_pop_if(b, NULL);
++
++   nir_def_rewrite_uses(
++      &intr->def,
++      nir_if_phi(b, &nir_instr_as_intrinsic(clone)->def, oob));
++   nir_instr_remove(&intr->instr);
++
++   return true;
++}
++
++static bool
++lower_robust_buffer_2(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
++{
++   const pco_common_data *common = cb_data;
++   const bool is_store = intr->intrinsic == nir_intrinsic_store_ssbo;
++
++   switch (intr->intrinsic) {
++   case nir_intrinsic_load_ubo:
++      if (uses_inline_ubo(intr, common))
+          return false;
++      break;
+ 
+-      nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
+-      nir_intrinsic_instr *load_vk_desc = nir_scalar_as_intrinsic(scalar);
+-      assert(load_vk_desc->intrinsic == nir_intrinsic_load_vulkan_descriptor);
++   case nir_intrinsic_load_ssbo:
++   case nir_intrinsic_store_ssbo:
++      break;
+ 
+-      nir_intrinsic_instr *vk_res_idx = nir_src_as_intrinsic(load_vk_desc->src[0]);
+-      assert(vk_res_idx->intrinsic == nir_intrinsic_vulkan_resource_index);
++   case nir_intrinsic_image_deref_load:
++      return is_unformatted_texel_load(intr) &&
++             lower_robust_texel_load_2(b, intr);
+ 
+-      unsigned desc_set = nir_intrinsic_desc_set(vk_res_idx);
+-      unsigned binding = nir_intrinsic_binding(vk_res_idx);
++   default:
++      return false;
++   }
+ 
+-      return !is_inline_ubo(desc_set, binding, common);
++   b->cursor = nir_before_instr(&intr->instr);
++
++   nir_def *value = is_store ? intr->src[0].ssa : &intr->def;
++   nir_def *index = intr->src[is_store].ssa;
++   nir_def *offset = intr->src[is_store + 1].ssa;
++   nir_def *size = intr->intrinsic == nir_intrinsic_load_ubo
++                      ? nir_get_ubo_size(b, 32, index)
++                      : nir_get_ssbo_size(b, 32, index);
++
++   const unsigned comp_size = value->bit_size / 8;
++   const unsigned num_comps = value->num_components;
++   const unsigned comp_mask = is_store ? nir_intrinsic_write_mask(intr)
++                                       : nir_component_mask(num_comps);
++   const unsigned align = MIN2(comp_size, nir_intrinsic_align(intr));
++
++   nir_def *whole = NULL;
++   nir_def *comps[NIR_MAX_VEC_COMPONENTS];
++
++   if (!comp_mask)
++      return false;
++
++   nir_push_if(b,
++               component_in_bounds(b,
++                                   offset,
++                                   size,
++                                   util_last_bit(comp_mask) - 1,
++                                   comp_size));
++   {
++      nir_instr *clone = nir_instr_clone(b->shader, &intr->instr);
++      nir_builder_instr_insert(b, clone);
++      if (!is_store)
++         whole = &nir_instr_as_intrinsic(clone)->def;
+    }
++   nir_push_else(b, NULL);
++   {
++      /* Some of the components can be in bounds. A load of the whole vector
++       * could fault.
++       */
++      for (unsigned u = 0; u < num_comps; ++u) {
++         comps[u] = nir_imm_zero(b, 1, value->bit_size);
+ 
+-   default:
+-      break;
++         if (u + 1 >= util_last_bit(comp_mask) || !(comp_mask & BITFIELD_BIT(u)))
++            continue;
++
++         nir_push_if(b, component_in_bounds(b, offset, size, u, comp_size));
++
++         nir_intrinsic_instr *comp =
++            nir_intrinsic_instr_create(b->shader, intr->intrinsic);
++         comp->num_components = 1;
++         if (is_store)
++            comp->src[0] = nir_src_for_ssa(nir_channel(b, value, u));
++         comp->src[is_store] = nir_src_for_ssa(index);
++         comp->src[is_store + 1] =
++            nir_src_for_ssa(nir_iadd_imm(b, offset, u * comp_size));
++         nir_intrinsic_copy_const_indices(comp, intr);
++         nir_intrinsic_set_align(comp, align, 0);
++         if (is_store)
++            nir_intrinsic_set_write_mask(comp, 1);
++         else
++            nir_def_init(&comp->instr, &comp->def, 1, value->bit_size);
++         nir_builder_instr_insert(b, &comp->instr);
++
++         nir_pop_if(b, NULL);
++
++         if (!is_store)
++            comps[u] = nir_if_phi(b, &comp->def, comps[u]);
++      }
++
++      if (!is_store)
++         comps[0] = nir_vec(b, comps, num_comps);
+    }
++   nir_pop_if(b, NULL);
+ 
+-   return false;
++   if (!is_store)
++      nir_def_rewrite_uses(&intr->def, nir_if_phi(b, whole, comps[0]));
++
++   nir_instr_remove(&intr->instr);
++
++   return true;
++}
++
++/**
++ * \brief Bounds-checks each component of the loads and stores of buffers, and
++ * the loads of storage texel buffers without a format.
++ *
++ * nir_lower_robust_access() is enough for robustBufferAccess. With
++ * robustBufferAccess2 what is out of bounds is zero, and what is in bounds has
++ * to be right even if the rest of the vector isn't.
++ *
++ * \param[in,out] shader NIR shader.
++ * \param[in] data Shader data.
++ * \return True if the pass made progress.
++ */
++bool pco_nir_lower_robust_buffers_2(nir_shader *shader, pco_data *data)
++{
++   return nir_shader_intrinsics_pass(shader,
++                                     lower_robust_buffer_2,
++                                     nir_metadata_none,
++                                     &data->common);
+ }
+ 
+ /**
+@@ -1172,6 +1363,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+                pco_nir_lower_null_descriptor_all);
+    }
+ 
++   if (data->common.robust_buffer_access_2)
++      NIR_PASS(_, nir, pco_nir_lower_robust_buffers_2, data);
++
+    if (data->common.robust_buffer_access || data->common.robust_image_access) {
+       NIR_PASS(_,
+                nir,
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index 133f91df1d8..e7495af2ae2 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -40,6 +40,13 @@
+ #define PCO_SMP_STATE_BORDER_DWORD 1
+ #define PCO_SMP_STATE_FILTERS_MASK BITFIELD_RANGE(4, 4)
+ 
++/* The swizzle of alpha in the first dword of the state of an image
++ * (TEXSTATE_IMAGE_WORD0.swiz3), and its value for one (SWIZ_SRC_ONE).
++ */
++#define PCO_TEX_STATE_SWIZ_ALPHA_SHIFT 5
++#define PCO_TEX_STATE_SWIZ_MASK 0x7
++#define PCO_TEX_STATE_SWIZ_ONE 4
++
+ struct state {
+    pco_data *data;
+    pco_ctx *ctx;
+@@ -1633,6 +1640,64 @@ bool pco_nir_lower_images(nir_shader *shader, pco_data *data, pco_ctx *ctx)
+                                      &state);
+ }
+ 
++/**
++ * \brief The value of a load that is out of the bounds of a texel buffer, with
++ * robustBufferAccess2.
++ *
++ * It is zero, but the components that the format doesn't have still get their
++ * default value, which is one for alpha. The shader doesn't know the format, but
++ * the swizzle in the descriptor says if alpha is one.
++ *
++ * \param[in] b NIR builder.
++ * \param[in] deref Deref of the texel buffer.
++ * \param[in] type Type of the value.
++ * \param[in] num_components Number of components of the value.
++ * \param[in] bit_size Size of each component.
++ * \return The value.
++ */
++nir_def *pco_nir_texel_buffer_oob_value(nir_builder *b,
++                                        nir_deref_instr *deref,
++                                        nir_alu_type type,
++                                        unsigned num_components,
++                                        unsigned bit_size)
++{
++   nir_def *zero = nir_imm_zero(b, num_components, bit_size);
++   if (num_components < 4)
++      return zero;
++
++   const nir_variable *var = nir_deref_instr_get_variable(deref);
++   assert(var);
++
++   nir_def *elem = deref->deref_type == nir_deref_type_array
++                      ? deref->arr.index.ssa
++                      : nir_imm_int(b, 0);
++
++   nir_def *tex_state =
++      nir_load_tex_state_pco(b,
++                             ROGUE_NUM_TEXSTATE_DWORDS,
++                             elem,
++                             .desc_set = var->data.descriptor_set,
++                             .binding = var->data.binding);
++
++   nir_def *alpha_swiz = nir_iand_imm(b,
++                                      nir_ushr_imm(b,
++                                                   nir_channel(b, tex_state, 0),
++                                                   PCO_TEX_STATE_SWIZ_ALPHA_SHIFT),
++                                      PCO_TEX_STATE_SWIZ_MASK);
++
++   nir_def *one = nir_alu_type_get_base_type(type) == nir_type_float
++                     ? nir_imm_floatN_t(b, 1.0, bit_size)
++                     : nir_imm_intN_t(b, 1, bit_size);
++
++   nir_def *alpha =
++      nir_bcsel(b,
++                nir_ieq_imm(b, alpha_swiz, PCO_TEX_STATE_SWIZ_ONE),
++                one,
++                nir_imm_intN_t(b, 0, bit_size));
++
++   return nir_vector_insert_imm(b, zero, alpha, 3);
++}
++
+ /**
+  * \brief Makes an out of bounds texel fetch return zero.
+  *
+@@ -1710,7 +1775,19 @@ static bool lower_robust_txf(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+       coord = nir_vec(b, comps, tex->coord_components);
+    }
+ 
+-   nir_def *zero = nir_imm_zero(b, tex->def.num_components, tex->def.bit_size);
++   nir_def *oob;
++   if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF &&
++       common->robust_buffer_access_2) {
++      oob = pco_nir_texel_buffer_oob_value(
++         b,
++         nir_def_as_deref(get_src_def(tex, nir_tex_src_texture_deref)),
++         tex->dest_type,
++         tex->def.num_components,
++         tex->def.bit_size);
++   } else {
++      oob = nir_imm_zero(b, tex->def.num_components, tex->def.bit_size);
++   }
++
+    nir_def *texel;
+ 
+    nir_push_if(b, nir_ball(b, nir_ult(b, coord, &txs->def)));
+@@ -1721,7 +1798,7 @@ static bool lower_robust_txf(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+    }
+    nir_pop_if(b, NULL);
+ 
+-   nir_def_rewrite_uses(&tex->def, nir_if_phi(b, texel, zero));
++   nir_def_rewrite_uses(&tex->def, nir_if_phi(b, texel, oob));
+    nir_instr_remove(&tex->instr);
+ 
+    return true;
+diff --git a/src/imagination/vulkan/pds/pvr_pds.h b/src/imagination/vulkan/pds/pvr_pds.h
+index 273b5a4d211..b5ded387d9e 100644
+--- a/src/imagination/vulkan/pds/pvr_pds.h
++++ b/src/imagination/vulkan/pds/pvr_pds.h
+@@ -465,6 +465,11 @@ struct pvr_pds_descriptor_program_input {
+ #define PVR_PDS_VERTEX_FLAGS_DRAW_INDEX_REQUIRED BITFIELD_BIT(6U)
+ #define PVR_PDS_VERTEX_FLAGS_VIEW_INDEX_REQUIRED BITFIELD_BIT(7U)
+ 
++/* The attributes out of bounds are zero (robustBufferAccess2), and not from the
++ * first vertex of the buffer. Needs pds_ddmadt.
++ */
++#define PVR_PDS_VERTEX_FLAGS_OOB_ZERO BITFIELD_BIT(8U)
++
+ #define PVR_PDS_VERTEX_DMA_FLAGS_INSTANCE_RATE BITFIELD_BIT(0U)
+ 
+ struct pvr_pds_vertex_dma {
+@@ -527,6 +532,9 @@ struct pvr_pds_vertex_primary_program_input {
+ #define PVR_PDS_CONST_MAP_ENTRY_TYPE_COND_RENDER (15)
+ #define PVR_PDS_CONST_MAP_ENTRY_TYPE_VERTEX_ATTRIBUTE_STRIDE (16)
+ 
++/* The address of the zeros for the attributes out of bounds. */
++#define PVR_PDS_CONST_MAP_ENTRY_TYPE_ZEROS_ADDRESS (18)
++
+ /* We pack all the following structs tightly into a buffer using += sizeof(x)
+  * offsets, this can lead to data that is not native aligned. Supplying the
+  * packed attribute indicates that unaligned accesses may be required, and the
+diff --git a/src/imagination/vulkan/pds/pvr_pipeline_pds.c b/src/imagination/vulkan/pds/pvr_pipeline_pds.c
+index 50f7ad6e463..2f8a26e204e 100644
+--- a/src/imagination/vulkan/pds/pvr_pipeline_pds.c
++++ b/src/imagination/vulkan/pds/pvr_pipeline_pds.c
+@@ -468,6 +468,8 @@ void pvr_pds_generate_vertex_primary_program(
+    uint32_t base_vertex = 0;
+    uint32_t draw_index = 0;
+ 
++   uint32_t zeros_const = ~0;
++
+    uint8_t const_usage[PVR_MAX_VERTEX_ATTRIB_DMAS] = { 0 };
+ 
+    struct pvr_temp_usage temp_usage = { 0 };
+@@ -736,6 +738,21 @@ void pvr_pds_generate_vertex_primary_program(
+       }
+    }
+ 
++   if (input_program->dma_count && use_robust_vertex_fetch &&
++       (input_program->flags & PVR_PDS_VERTEX_FLAGS_OOB_ZERO)) {
++      struct pvr_const_map_entry *zeros_entry;
++
++      assert(PVR_HAS_FEATURE(dev_info, pds_ddmadt));
++
++      zeros_const =
++         pvr_find_constant(const_usage, RESERVE_64BIT, "zeros address");
++
++      zeros_entry = pvr_prepare_next_pds_const_map_entry(&entry_write_state,
++                                                         sizeof(*zeros_entry));
++      zeros_entry->type = PVR_PDS_CONST_MAP_ENTRY_TYPE_ZEROS_ADDRESS;
++      zeros_entry->const_offset = zeros_const;
++   }
++
+    if (input_program->dma_count && use_robust_vertex_fetch) {
+       PVR_PDS_MODE_TOGGLE(
+          code,
+@@ -1132,6 +1149,9 @@ void pvr_pds_generate_vertex_primary_program(
+                                       ));
+ 
+          if (use_robust_vertex_fetch) {
++            const uint32_t fallback_addr =
++               zeros_const != ~0 ? zeros_const : const_base + 4;
++
+             /* If not out of bounds, skip next DDMAD instructions. */
+             PVR_PDS_MODE_TOGGLE(code,
+                                 instruction,
+@@ -1140,9 +1160,9 @@ void pvr_pds_generate_vertex_primary_program(
+                                    0, /* END */
+                                    R32_C(const_base + 3), /* SRC0 (REGS32) */
+                                    R32_T(zero_temp), /* SRC1 (REGS32T) */
+-                                   R64_C((const_base + 4) >> 1), /* SRC2
+-                                                                  * (REGS64)
+-                                                                  */
++                                   R64_C(fallback_addr >> 1), /* SRC2
++                                                               * (REGS64)
++                                                               */
+                                    R64_C((const_base + 6) >> 1) /* SRC3
+                                                                  * (REGS64C)
+                                                                  */
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index ba64f38c692..8d5e0ff572e 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -5956,6 +5956,19 @@ pvr_setup_vertex_buffers(struct pvr_cmd_buffer *cmd_buffer,
+          break;
+       }
+ 
++      case PVR_PDS_CONST_MAP_ENTRY_TYPE_ZEROS_ADDRESS: {
++         const struct pvr_const_map_entry *const zeros =
++            (const struct pvr_const_map_entry *)entries;
++
++         PVR_WRITE(qword_buffer,
++                   pvr_get_zeros_addr(cmd_buffer->device).addr,
++                   zeros->const_offset,
++                   pds_info->data_size_in_dwords);
++
++         entries += sizeof(*zeros);
++         break;
++      }
++
+       case PVR_PDS_CONST_MAP_ENTRY_TYPE_VERTEX_ATTRIBUTE_STRIDE: {
+          const struct pvr_const_map_entry_vertex_attribute_stride *attribute =
+             (const struct pvr_const_map_entry_vertex_attribute_stride *)entries;
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 235625c3f99..89b81bbcc9b 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -117,6 +117,8 @@ static inline size_t pvr_pds_get_max_vertex_program_const_map_size_in_bytes(
+     *     (pvr_const_map_entry_literal32)
+     *
+     * 4. Size of DOUTU entry (pvr_const_map_entry_doutu_address)
++    *
++    * 5. Size of the entry for the address of the zeros (pvr_const_map_entry)
+     */
+ 
+    const size_t attribute_size =
+@@ -132,7 +134,8 @@ static inline size_t pvr_pds_get_max_vertex_program_const_map_size_in_bytes(
+    const size_t pvr_pds_const_map_vertex_entry_num_ddmad_literals =
+       1U + (size_t)PVR_HAS_FEATURE(dev_info, pds_ddmadt);
+ 
+-   return (sizeof(struct pvr_const_map_entry_base_instance) +
++   return (sizeof(struct pvr_const_map_entry) +
++           sizeof(struct pvr_const_map_entry_base_instance) +
+            PVR_MAX_VERTEX_INPUT_BINDINGS *
+               (attribute_size +
+                (2 + pvr_pds_const_map_vertex_entry_num_ddmad_literals) *
+@@ -285,6 +288,7 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
+       dma_descriptions[static const PVR_MAX_VERTEX_ATTRIB_DMAS],
+    uint32_t dma_count,
+    bool robust_vertex_inputs,
++   bool zero_vertex_inputs,
+    pvr_pds_attrib_programs_array_ptr programs_out_ptr)
+ {
+    struct pvr_pds_vertex_primary_program_input input = {
+@@ -295,6 +299,9 @@ static VkResult pvr_pds_vertex_attrib_programs_create_and_upload(
+    struct pvr_pds_attrib_program *const programs_out = *programs_out_ptr;
+    VkResult result;
+ 
++   if (zero_vertex_inputs)
++      input.flags |= PVR_PDS_VERTEX_FLAGS_OOB_ZERO;
++
+    pco_range *sys_vals = shader_data->common.sys_vals;
+    if (sys_vals[SYSTEM_VALUE_VERTEX_ID].count > 0) {
+       input.flags |= PVR_PDS_VERTEX_FLAGS_VERTEX_ID_REQUIRED;
+@@ -900,6 +907,7 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+    struct pvr_graphics_pipeline *gfx_pipeline,
+    const VkPipelineVertexInputStateCreateInfo *const vertex_input_state,
+    const struct vk_vertex_input_state *vi,
++   const bool zero,
+    struct pvr_pds_vertex_dma *const dma_descriptions,
+    uint32_t *const dma_count)
+ {
+@@ -1006,7 +1014,8 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+        * buffer address to DMA the fallback values from.
+        */
+       dma_desc->robustness_buffer_offset =
+-         pvr_get_robustness_buffer_format_offset(attribute->format);
++         zero ? PVR_ROBUSTNESS_BUFFER_ZEROS_OFFSET
++              : pvr_get_robustness_buffer_format_offset(attribute->format);
+ 
+       /* Used by later on by the driver to figure out if the buffer is being
+        * accessed out of bounds, for robust buffer access.
+@@ -2429,6 +2438,13 @@ pvr_is_robust_buffer_behavior(VkPipelineRobustnessBufferBehavior behavior)
+    return behavior != VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED;
+ }
+ 
++static bool
++pvr_is_robust_buffer_behavior_2(VkPipelineRobustnessBufferBehavior behavior)
++{
++   return behavior ==
++          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_2;
++}
++
+ static void pvr_pipeline_get_robustness(const struct pvr_device *device,
+                                         mesa_shader_stage stage,
+                                         const void *pCreateInfo,
+@@ -2472,6 +2488,9 @@ static void pvr_early_init_shader_data(pco_data *data,
+    data->common.robust_buffer_access =
+       pvr_is_robust_buffer_behavior(rs.storage_buffers) ||
+       pvr_is_robust_buffer_behavior(rs.uniform_buffers);
++   data->common.robust_buffer_access_2 =
++      pvr_is_robust_buffer_behavior_2(rs.storage_buffers) ||
++      pvr_is_robust_buffer_behavior_2(rs.uniform_buffers);
+    data->common.robust_image_access =
+       rs.images != VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED;
+ 
+@@ -3101,9 +3120,16 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+          nir_shader_as_str(nir_shaders[MESA_SHADER_VERTEX], NULL);
+    }
+ 
++   struct vk_pipeline_robustness_state rs;
++   pvr_pipeline_get_robustness(device, MESA_SHADER_VERTEX, pCreateInfo, &rs);
++
++   const bool zero_vertex_fetch =
++      pvr_is_robust_buffer_behavior_2(rs.vertex_inputs);
++
+    pvr_graphics_pipeline_setup_vertex_dma(gfx_pipeline,
+                                           pCreateInfo->pVertexInputState,
+                                           state->vi,
++                                          zero_vertex_fetch,
+                                           vtx_dma_descriptions,
+                                           &vtx_dma_count);
+ 
+@@ -3182,9 +3208,6 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+          goto err_free_pipeline_xfb_state;
+    }
+ 
+-   struct vk_pipeline_robustness_state rs;
+-   pvr_pipeline_get_robustness(device, MESA_SHADER_VERTEX, pCreateInfo, &rs);
+-
+    result = pvr_pds_vertex_attrib_programs_create_and_upload(
+       device,
+       allocator,
+@@ -3192,6 +3215,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+       vtx_dma_descriptions,
+       vtx_dma_count,
+       pvr_is_robust_buffer_behavior(rs.vertex_inputs),
++      zero_vertex_fetch,
+       &vertex_state->pds_attrib_programs);
+    if (result != VK_SUCCESS)
+       goto err_free_fragment_bo;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 493fd39a767..59a8ee70ecf 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -972,8 +972,8 @@ static bool pvr_physical_device_get_properties(
+       .transformFeedbackPreservesTriangleFanProvokingVertex = false,
+ 
+       /* Vulkan 1.1 / VK_KHR_robustness2 */
+-      .robustStorageBufferAccessSizeAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
+-      .robustUniformBufferAccessSizeAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
++      .robustStorageBufferAccessSizeAlignment = 1U,
++      .robustUniformBufferAccessSizeAlignment = 1U,
+ 
+       /* Vulkan 1.2 / VK_KHR_shader_float_controls */
+       .denormBehaviorIndependence =
+-- 
+2.56.1
+

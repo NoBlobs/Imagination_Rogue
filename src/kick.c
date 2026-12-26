@@ -251,6 +251,7 @@ void dm_start(uint32_t dm, fwaddr_t ctxaddr, uint32_t cmd_off, uint32_t evmask,
 	s->bif_slot = slot;
 	s->hwrt = 0;            /* set by the geometry / fragment kick after this call */
 	hwr_progress_arm(dm);
+	perf_job_start(dm);
 	cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) | (1u << dm));
 }
 
@@ -889,6 +890,7 @@ void kick_events(uint32_t ev)
 				return;         /* sched_run() recovers */
 			bvnc_dm_cache_flush(d);
 			cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
+			perf_job_end(s, d);
 			sched_dm_done(d);
 			continue;
 		}
@@ -910,6 +912,7 @@ void kick_events(uint32_t ev)
 		if (pm_error.failed)
 			return;         /* the task still runs: sched_run() recovers */
 		TRACE(s->finish_sfid);
+		perf_job_end(s, d);
 		sched_dm_done(d);
 	}
 }

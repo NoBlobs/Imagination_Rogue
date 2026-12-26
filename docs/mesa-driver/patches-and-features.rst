@@ -73,6 +73,9 @@ What ``EXP-*`` turns on
    * - ``EXP-enable-4444-formats``
      - ``VK_EXT_4444_formats``: 4-bit colors with the alpha in the high bits (:exp:`E089`)
      - K1
+   * - ``EXP-enable-robust-buffer-access2``
+     - ``robustBufferAccess2``: what is out of the bounds of a buffer reads exactly zero (:exp:`E099`)
+     - K1
    * - ``EXP-enable-sparse``
      - Sparse buffers and images
      - K1, K3

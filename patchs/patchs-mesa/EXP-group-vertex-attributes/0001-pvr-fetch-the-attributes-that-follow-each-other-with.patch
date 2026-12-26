@@ -1,4 +1,4 @@
-From 318abd30bf87daa522dd47560b9a9ee0f5eeb09f Mon Sep 17 00:00:00 2001
+From ec7e80a20d74b17e32597825bcba4a8158f7fce4 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Thu, 24 Dec 2026 18:57:51 -0300
 Subject: [PATCH] pvr: fetch the attributes that follow each other with one DMA
@@ -12,10 +12,10 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  1 file changed, 60 insertions(+), 9 deletions(-)
 
 diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
-index 06202c0..952bbc2 100644
+index f2e930b5e47..34ffd0ba57a 100644
 --- a/src/imagination/vulkan/pvr_arch_pipeline.c
 +++ b/src/imagination/vulkan/pvr_arch_pipeline.c
-@@ -1089,9 +1089,58 @@ static void pvr_fragment_state_init(struct pvr_graphics_pipeline *gfx_pipeline)
+@@ -1101,9 +1101,58 @@ static void pvr_fragment_state_init(struct pvr_graphics_pipeline *gfx_pipeline)
     fragment_state->stage_state.pds_temps_count = ~0;
  }
  
@@ -71,10 +71,10 @@ index 06202c0..952bbc2 100644
     struct pvr_graphics_pipeline *gfx_pipeline,
     const struct vk_vertex_input_state *vi,
 +   const bool robust,
+    const bool zero,
     struct pvr_pds_vertex_dma *const dma_descriptions,
     uint32_t *const dma_count)
- {
-@@ -1138,13 +1187,6 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+@@ -1151,13 +1200,6 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
         * section.
         */
  
@@ -88,7 +88,7 @@ index 06202c0..952bbc2 100644
        *dma_desc = (struct pvr_pds_vertex_dma){ 0 };
  
        /* In relation to the Vulkan spec. 22.4. Vertex Input Address Calculation
-@@ -1194,6 +1236,12 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
+@@ -1208,6 +1250,12 @@ static void pvr_graphics_pipeline_setup_vertex_dma(
  
        ++*dma_count;
     }
@@ -101,29 +101,32 @@ index 06202c0..952bbc2 100644
  }
  
  static void pvr_graphics_pipeline_setup_fragment_coeff_program(
-@@ -3627,8 +3675,12 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -4966,11 +5014,15 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
     if (result != VK_SUCCESS)
        goto err_finish_shader_data;
  
 +   const bool robust_vertex_fetch = pvr_is_robust_buffer_behavior(
 +      gfx_info->robustness[MESA_SHADER_VERTEX].vertex_inputs);
 +
+    const bool zero_vertex_fetch = pvr_is_robust_buffer_behavior_2(
+       gfx_info->robustness[MESA_SHADER_VERTEX].vertex_inputs);
+ 
     pvr_graphics_pipeline_setup_vertex_dma(gfx_pipeline,
                                            state->vi,
 +                                          robust_vertex_fetch,
+                                           zero_vertex_fetch,
                                            vtx_dma_descriptions,
                                            &vtx_dma_count);
- 
-@@ -3686,8 +3738,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
+@@ -5029,8 +5081,7 @@ pvr_graphics_pipeline_compile(struct pvr_device *const device,
        &gfx_pipeline->vs_data,
        vtx_dma_descriptions,
        vtx_dma_count,
 -      pvr_is_robust_buffer_behavior(
 -         gfx_info->robustness[MESA_SHADER_VERTEX].vertex_inputs),
 +      robust_vertex_fetch,
+       zero_vertex_fetch,
        &vertex_state->pds_attrib_programs);
     if (result != VK_SUCCESS)
-       goto err_free_fragment_bo;
 -- 
-2.47.3
+2.56.1
 

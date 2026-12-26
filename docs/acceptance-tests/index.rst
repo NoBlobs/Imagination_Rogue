@@ -35,7 +35,7 @@ All of them run on the board with the clean-room firmware only. The host stack
 is the kernel with the patches of ``patchs/patchs-linux/`` and Mesa with the ones
 of ``patchs/patchs-mesa/`` (:doc:`/linux-driver/index`, :doc:`/mesa-driver/index`).
 
-State on 2026-12-25
+State on 2026-12-26
 ===================
 
 .. list-table::
@@ -46,7 +46,7 @@ State on 2026-12-25
      - BXE-2-32 (K1)
      - BXM-4-64 (K3)
    * - testGpuFwVulkan
-     - 90 of 90 pass, 63 of them in ``all``
+     - 93 of 93 pass, 64 of them in ``all``
      - 61 of 61 pass, with version 0.4 and an older firmware
    * - testGpuFwLinuxPvr
      - 112 of 113 pass; ``sys-suspend`` cannot run on this board
@@ -55,7 +55,7 @@ State on 2026-12-25
      - Not run
      - Not run
    * - Vulkan CTS
-     - A sample of 10046 cases: all of the 1964 supported ones pass
+     - A sample of 10046 cases: all of the 1996 supported ones pass
      - Not run
 
 The BXM-4-64 has not run the firmware, the kernel and the Mesa patches of this day yet

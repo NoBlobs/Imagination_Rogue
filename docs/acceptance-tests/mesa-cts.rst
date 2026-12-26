@@ -80,7 +80,7 @@ run.
 BXE-2-32
 --------
 
-A sample of 2026-12-26 with the firmware v1.2 (sha256 ``86a010c618d2301d…``), Linux
+A sample of 2026-12-26 with the firmware v1.2 (sha256 ``3f9db78d894c8a3a…``), Linux
 ``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository, and Mesa ``f725b21c8d5`` with all of
 the patches (``--exp all``). VK-GL-CTS 1.4.7.2, one case of each 320 of ``vk-default``. The preemption of
 fragments and compute was on (``ctx_switch=0xC``, :exp:`E092`), with the GPU at 819.2 MHz.
@@ -95,14 +95,20 @@ fragments and compute was on (``ctx_switch=0xC``, :exp:`E092`), with the GPU at 
      - Fail
      - Crash or reset
    * - 10046
-     - 1964
-     - 8082
+     - 1996
+     - 8050
      - 0
      - 0
 
-The firmware before this one had the same result with the preemption of fragments only, at 307.2 MHz (:exp:`E090`) and
+The firmwares before this one passed all of the 1964 cases that were supported before
+``robustBufferAccess2``, also with the preemption of fragments only, at 307.2 MHz (:exp:`E090`) and
 at 819.2 MHz (:exp:`E091`). Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were
 supported passed.
+
+With the preemption of geometry too (``ctx_switch=0xE``, :exp:`E095`) the result is the same. With six processes of ``deqp-vk`` at
+the same time, the sample takes 4 minutes.
+
+``dEQP-VK.robustness.*``, one case of each 40 (2461 cases): 711 pass, 1750 are not supported (:exp:`E099`).
 
 Other cases:
 

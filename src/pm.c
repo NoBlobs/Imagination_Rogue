@@ -481,6 +481,9 @@ static void pm_pause_ctx(uint32_t ctx, bool on, uint32_t *paused)
 	*paused = on ? *paused | bit : *paused & ~bit;
 }
 
+/** Counts the loads of both PM contexts: the slot with the higher ``seq`` is newer. */
+static uint32_t pm_load_seq;
+
 /**
  * Load an HWRTData's free lists into a PM context, synchronised with the
  * other PM context.
@@ -508,7 +511,6 @@ static void pm_pause_ctx(uint32_t ctx, bool on, uint32_t *paused)
  */
 bool pm_sync_load_freelists(uint32_t c, fwaddr_t hwrt_fw, const void *hwrt)
 {
-	static uint32_t load_seq;
 	uint32_t o = c == PM_CTX_GEOM ? PM_CTX_FRAG : PM_CTX_GEOM;
 	struct pm_slot *cs = &pm_slots[c], *os = &pm_slots[o];
 	uint32_t paused = 0, pb;
@@ -542,7 +544,7 @@ bool pm_sync_load_freelists(uint32_t c, fwaddr_t hwrt_fw, const void *hwrt)
 	}
 	cs->valid = false;
 	cs->dirty = false;
-	cs->seq = ++load_seq;
+	cs->seq = ++pm_load_seq;
 	pm_select(c);
 	for (uint32_t i = 0; i < 2; i++) {
 		const struct pm_freelist *fl = fwptr(nfl[i]);
@@ -1278,6 +1280,14 @@ void spm_pr_done(void)
 	/* the 3D PM context's state is the partial render's: drop the slot */
 	pm_slots[PM_CTX_FRAG].valid = false;
 	pm_slots[PM_CTX_FRAG].dirty = false;
+	/*
+	 * The geometry owns the free lists again, and only the registers know the
+	 * pages that the partial render gave back. If another geometry evicts this
+	 * one, they must be stored: with the copy from before the partial render,
+	 * a resumed geometry has almost no pages, and they are never freed (E095).
+	 */
+	pm_slots[PM_CTX_GEOM].dirty = pm_slots[PM_CTX_GEOM].valid;
+	pm_slots[PM_CTX_GEOM].seq = ++pm_load_seq;
 	if (hwrt)
 		hw_wr32(hwrt, HWRT_STATE, RTDATA_STATE_KICK_GEOM);
 	pm_select(PM_CTX_GEOM);

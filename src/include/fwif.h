@@ -63,6 +63,12 @@ enum {
 	KCCB_PHR_CFG = 213,
 	KCCB_WDG_CFG = 215,
 	KCCB_COUNTER_DUMP = 216,
+	/**
+	 * **Local** to this firmware and to the kernel patches of this
+	 * repository: turns PDVFS on or off. The host sends it only when the
+	 * ``.fw`` header has the PDVFS flag (``tools/mkfw.py``).
+	 */
+	KCCB_DVFS_CONTROL = 240,
 };
 
 /** KCCB return slot: the command was executed. */
@@ -247,6 +253,8 @@ struct kccb_cmd {                        /* rogue_fwif_kccb_cmd, 0x58 bytes */
 		/** ``rogue_fwif_freelists_reconstruction_data``: the rebuilt free lists. */
 		struct { uint32_t freelist_count; uint32_t freelist_ids[18]; } reconstruct;
 		struct { uint32_t new_clock_speed; } coreclk;
+		/** ``DVFS_CONTROL``: the limits of PDVFS in Hz; ``max_hz`` 0 turns it off. */
+		struct { uint32_t min_hz, max_hz; } dvfs;
 		struct { uint32_t config_flags; uint32_t op; } stateflags;
 		struct {                 /* rogue_fwif_slcflushinvaldata (32 bytes) */
 			fwaddr_t context_fw_addr;
@@ -657,6 +665,75 @@ static_assert(sizeof(struct time_corr) == 0x28);
 /** The state bits of ``last_word``; the rest is the time in ns. */
 #define GPU_UTIL_STATE_MASK     0x3ull
 
+/**
+ * Counter blocks of :c:struct:`perf_ctl`. The whole format of the performance
+ * counters is **local** to this firmware and to the kernel patches of this
+ * repository; the host uses it only when the ``.fw`` header has the flag.
+ */
+enum {
+	PERF_BLOCK_TA = 0,      /**< Geometry. */
+	PERF_BLOCK_RASTER = 1,  /**< Rasterisation. */
+	PERF_BLOCK_HUB = 2,     /**< Hub: BIF, PM cache, job starts. */
+	PERF_BLOCK_TPU = 3,     /**< Texture. */
+	PERF_BLOCK_USC = 4,     /**< Shader core. */
+	PERF_BLOCKS = 5,
+};
+/** Counters of each block. */
+#define PERF_COUNTERS           4u
+/** ``perf_ctl.mask``: a record for each job. */
+#define PERF_MASK_JOB           (1u << 0)
+/** ``perf_ctl.mask``: a record for each clock change. */
+#define PERF_MASK_CLOCK         (1u << 1)
+/** Record types. */
+enum { PERF_RECORD_JOB = 1, PERF_RECORD_CLOCK = 2 };
+/** ``perf_record.flags``: a partial render, or the job was stored: it goes on later. */
+#define PERF_FLAG_NOT_FINISHED  (1u << 0)
+/** ``perf_record.flags``: from this bit, a mask of the data masters that ran too. */
+#define PERF_FLAG_WITH_SHIFT    8u
+
+/** A record of the performance counters. */
+struct perf_record {
+	/** ``PERF_RECORD_*``. */
+	uint32_t type;
+	/** The data master (``DM_*``). */
+	uint32_t dm;
+	/** ``PERF_FLAG_*``. */
+	uint32_t flags;
+	/** Process ID of the job's context. */
+	uint32_t pid;
+	/** The references of the job, from its command header. */
+	uint32_t ext_job_ref, int_job_ref;
+	/** Core clock at the end of the job. */
+	uint32_t core_clock_hz;
+	/** Cycles in which the data master was busy (``ROGUE_CR_PERF_*_CYCLE``). */
+	uint32_t cycles;
+	/** Host time in ns (the time base of ``time_corr[]``). */
+	uint64_t start_ns, end_ns;
+	/** What the counters counted between the start and the end. */
+	uint32_t counter[PERF_BLOCKS][PERF_COUNTERS];
+};
+static_assert(sizeof(struct perf_record) == 128);
+
+/** The buffer of the performance counters, allocated by the host. */
+struct perf_ctl {
+	/** Written by the host: ``PERF_MASK_*``, 0 = off. */
+	uint32_t mask;
+	/** Written by the host: size of the ring, a power of two. */
+	uint32_t records;
+	/** Records written so far (free running), by the firmware. */
+	volatile uint32_t write;
+	/** Records read so far (free running), by the host. */
+	volatile uint32_t read;
+	/** Records lost because the ring was full. */
+	uint32_t dropped;
+	uint32_t reserved[7];
+	/** Written by the host: what each counter counts, 0 = nothing. */
+	uint32_t select[PERF_BLOCKS][PERF_COUNTERS];
+	/** The ring. */
+	struct perf_record record[];
+};
+static_assert(sizeof(struct perf_ctl) == 128);
+
 /** Utilisation control block (``rogue_fwif_gpu_util_fwcb``). */
 struct gpu_util_fwcb {
 	struct time_corr time_corr[TIME_CORR_ARRAY_SIZE];
@@ -744,6 +821,8 @@ static_assert(sizeof(struct hwrinfobuf) == 0x920);
 #define CONTEXT_RESET_REASON_GUILTY_OVERRUNING 3u
 /** Context reset reason: another context overran its deadline. */
 #define CONTEXT_RESET_REASON_INNOCENT_OVERRUNING 4u
+/** The context store of the job was forced (``hcs_deadline_ms``). */
+#define CONTEXT_RESET_REASON_HARD_CONTEXT_SWITCH 5u
 
 /** Data of a context reset notification (``rogue_fwif_fwccb_cmd_context_reset_data``). */
 struct fwccb_context_reset {
