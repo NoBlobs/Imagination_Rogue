@@ -84,7 +84,9 @@ bytes of payload; next offset ``(roff + 0x28 + cmd_size) & wrap_mask``):
        a task of this context runs  -> stop
        bad magic                    -> trace MAIN_171, mark context dead
        TASK:
-           DM busy or forced idle   -> stop (retry later)
+           DM busy                  -> ask it to store, if this context has a higher priority; stop
+           stored for another one   -> that one runs first; stop
+           forced idle              -> stop (retry later)
            overlap rules forbid it  -> stop (retry later)
            kick_task() == running   -> stop (command stays at read_offset)
            kick_task() == done      -> retire now (pop cleanup FIFO), continue
@@ -122,13 +124,41 @@ Jobs that must run alone
 The first task that has to wait is remembered in ``overlap_wait``. Tasks of the same or of a lower priority that
 would exclude it don't start until it has run, so it cannot wait for ever.
 
+Preemption
+----------
+
+When a task finds its data master busy with a context of a **lower** priority, the firmware asks the GPU to
+store that job (``frag_csw_request()``, ``cdm_csw_request()``, ``geom_csw_request()``). The host allows it for each data
+master, with ``fw_os_config_flags`` (``ctx_switch`` of the kernel, :doc:`/linux-driver/index`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 34 50
+
+   * - Job
+     - Where it can stop
+     - What is never stored
+   * - Fragment
+     - Between tiles, also in the middle of a layer (:exp:`E090`, :exp:`E095`)
+     - A transfer, a partial render, a render that is ending
+   * - Compute
+     - Between workgroups (:exp:`E092`)
+     - —
+   * - Geometry
+     - Between draw calls (:exp:`E095`). Off by default
+     - A geometry that waits for memory
+
+The stored command stays at the head of its queue. Its context waits until the urgent one has run
+(``*_csw_yield_to()``), and then goes on from where it stopped. ``hcs_deadline_ms`` limits how long a store may
+take (:doc:`power-hwr-and-stats`). Between contexts of the same priority nothing is stored.
+
 Completion and cleanup
 ----------------------
 
 Active kicks store ``{ctx, cmd_off, event_mask, finish_sfid, kick_time,
 bif_slot}`` in ``dms[dm]`` and set bit ``dm`` in scratch ``0x1A78``. When an
 ``EVENT_STATUS`` bit in ``event_mask`` fires (via HW2 IRQ task or timer
-poll), ``kick_events()`` clears the event, runs ``dm_cache_flush(dm)``
+poll), ``kick_events()`` clears the event, runs ``bvnc_dm_cache_flush(dm)``
 (:doc:`../hardware/kicks-compute-3d-transfer`), clears the busy bit, traces the
 finish SFID and calls ``sched_dm_done()`` to advance ``read_offset``, bump
 ``executed_commands`` and re-schedule trailing updates in the same pass.
@@ -171,7 +201,9 @@ Follows :dc:`kick-compute-and-3d`:
    (``0x04A8..0x04C0``) from ``fwcomputecontext.ctxswitch_regs``. The host gives
    two store programs, A and B, each with a buffer: the one that the last resume
    didn't read is used (``CDM_STATE_BUF_B``, :exp:`E092`).
-6. Clear ``COMPUTE_FINISHED``, mark DM 4 busy, and trigger
+6. If the job was stored before, load its resume state and invalidate the MMU caches. The last write is
+   then ``CR_CDM_RESUME`` and not the one of the next step.
+7. Clear ``COMPUTE_FINISHED``, mark DM 4 busy, and trigger
    ``BCAST[0x0478] = 1`` (always the last write).
 
 Unused ``rogue_fwif_compute_regs`` fields (``tpu``, ``cdm_item``,
@@ -261,4 +293,5 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
 * **PM-MMU invalidation** (:exp:`E043`): SLC ``0x10``, ``BIF_CTRL_INVAL = 4``
   and ``0x1348`` at every PM load and every 3D finished; a first geometry
   kick also runs ``0x0258`` and the PM reset pulses ``0x0290``/``0x0198``.
-* **Known gap**: the restart after a second partial render faults (Q30).
+* **Restart after a partial render** (``spm_pr_done()``): works any number of times for the same
+  HWRTData (Q30, :exp:`E049`), also when a geometry of higher priority runs in between (:exp:`E095`).

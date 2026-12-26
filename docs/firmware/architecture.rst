@@ -47,7 +47,7 @@ Source files (``src/``)
        dynamic MIPS TLB flush.
    * - ``src/sched.c``
      - Context table (``ctxs[256]``), client CCB walk (fences, updates,
-       tasks), retirement, cleanup and power-state tracking
+       tasks), what is preempted, retirement, cleanup and power-state tracking
        (:doc:`scheduler-and-kicks`).
    * - ``src/kick.c``
      - BIF catalogue slots and rebuild, compute (``CDM``) kick, transfer
@@ -74,8 +74,11 @@ Source files (``src/``)
    * - ``src/perf.c``
      - Performance counters: a record for each job.
    * - ``src/hwr.c``
-     - Hardware recovery: MMU fault or watchdog (``max_deadline_ms``) →
-       ``SOFT_RESET`` pulse → GPU units re-init → discard guilty commands.
+     - Hardware recovery: page fault, no progress, deadline, error of the PM or forced
+       preemption → ``SOFT_RESET`` → GPU units re-init → discard the commands that ran.
+   * - ``src/bvnc/<bvnc>/seq.c``
+     - Per BVNC. The sequences that differ between the GPUs: unit initialisation, power,
+       reset, cache flushes (:doc:`/firmware-source/bvnc-seq`).
    * - ``src/util.c``
      - ``memset``/``memcpy``, 64-bit unsigned division/modulo, GPU timer,
        delays and polls, write barrier, host notification and trace writer.
@@ -105,7 +108,8 @@ Execution model
 
                  +--------------------------------------------------------+
    HW0 timer --> | irq_dispatch(0): re-arm Compare (1 ms)                 |
-   (CP0 Compare) |   kccb_process(); sched_poll(); sched_run();           |
+   (CP0 Compare) |   kccb_process(); sched_poll(); hwr_watchdog();        |
+                 |   sched_run(); clock_dvfs_tick()                       |
                  +--------------------------------------------------------+
    HW1 BG task > | irq_dispatch(1): kccb_process(); sched_poll();         |
    (MTS)         |   sched_run(); MTS_TASK_END = 0                        |
@@ -136,8 +140,9 @@ entering ``WAIT`` guards itself with ``irq_save()`` / ``irq_restore()``.
 Global state
 ============
 
-All firmware state lives in ``.bss`` at ``0xC0ED0000`` and is zeroed on
-**every** boot (cold or warm; no firmware state persists across power cycles):
+Firmware state lives in ``.bss`` at ``0xC0ED0000`` and is zeroed on **every** boot, cold or
+warm. The exception is ``.persist``, right after it, which holds ``ctxs[]`` and a magic word: a
+warm boot of the BXE-2-32 keeps the contexts that still have commands (:exp:`E086`).
 
 .. list-table::
    :header-rows: 1

@@ -29,6 +29,9 @@ Build commands
    make -C src clean
    make -C src CROSS=/usr/bin/mipsel-elf- GCC=/usr/bin/mipsel-elf-gcc
                                                     # another GCC (14 or later)
+   make -C src CROSS=/usr/bin/mips64-linux-gnu- GCC=/usr/bin/mips64-linux-gnu-gcc \
+        LD="/usr/bin/mips64-linux-gnu-ld -m elf32ltsmip"
+                                                    # the cross compiler of Fedora
 
 Outputs in ``build/`` (git-ignored). Objects and ELF are in one directory per
 GPU, so that a build never links objects of another GPU (it did until
@@ -128,7 +131,7 @@ Its ``seq.c`` follows its own specification in:
   ``ISP_ZLS_END`` wait, ``USC_TRIGGER`` forwarded to the host, the multicore
   compute control, and no ``0x0258`` at the first geometry kick.
 
-It builds; nothing of it has run on a K3 yet. Not resolved (open points at the
+It runs Vulkan on the K3 since 2026-12-24 (:exp:`36.56.104.183/E003`). Not resolved (open points at the
 end of its ``bvnc.h``): the unit bits of the power request (the
 specification does not give the number of units: ``BVNC_POWER_UNITS_MASK``
 is 0), the overalloc controls (``0x4050``, ``0x06D8``: no source for their
@@ -211,8 +214,8 @@ to GCC and binutils removed two LLVM workarounds:
   ``--noinhibit-exec`` and ``tools/ld-wrap.sh`` to filter the false errors.
   GNU ``ld`` links without warnings.
 
-The code GCC 16 generates is about 25 % smaller (``.text`` 27 KiB instead of
-36 KiB).
+At that time the code of GCC 16 was about 25 % smaller (``.text`` 27 KiB instead of
+36 KiB). On 2026-12-26 ``.text`` has 43 KiB, of the 64 KiB that the container reserves.
 
 Compile-time experiment knobs (``EXP=``)
 ========================================
@@ -244,11 +247,6 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
    * - ``EXP_DUMP_RENDER``
      - Dump host ``GEOM``/``FRAG`` render structures to debug trace
        (:exp:`E027`)
-   * - ``EXP_SHARED_PB``
-     - Shared free lists between the PM contexts (``CONTEXT_PB_BASE = 0``,
-       no reload) when PM context 1 holds the same free lists; off by
-       default since it hung the board in :exp:`E040` (it no longer does
-       in :exp:`E042`, but does not fix Q29b either)
    * - ``EXP_PR_FULL_INVAL``
      - Full PM-MMU invalidation (SLC, BIF, PM TLB) in the restart after a
        partial render, as the spec reads; it hung the board in
@@ -258,13 +256,27 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
        ``EXP_PM_ERR_SCREEN`` (the value of ``SCREEN_PIXEL_MAX``;
        ``0x004F005F`` = 96x80), to test the recovery (:exp:`E093`): 1 = wait
        for a value that never comes, 2 = an MLIST address that is not mapped
+   * - ``EXP_CSW_FORCE``
+     - Allow the preemption of geometry, fragments and compute even if the host does not
+       (``ctx_switch=0``)
+   * - ``EXP_WATCHDOG_MS=<n>``
+     - Deadline of every job, instead of the one of its context (:exp:`E025`)
+   * - ``EXP_FORCED_IDLE_DRAIN``
+     - Wait up to 0.5 s for the jobs that run before a forced idle is confirmed
+   * - ``EXP_FRAG_CTRL=<n>``
+     - Value of ``MULTICORE_FRAGMENT_CTRL_COMMON`` for transfers (default 1)
+   * - ``EXP_TQ_FORCE_FAULT``, ``EXP_NO_PDS_BASE``
+     - Cause a page fault on purpose, in transfers or in the PDS programs (:exp:`E025`)
+
+Three values of ``bvnc.h`` can be changed in the same way: ``BVNC_PROGRESS_CHECK``, ``BVNC_KEEP_CTX`` and
+``BVNC_MMU_INVAL_WAIT_US``.
 
 The knobs of the PM bring-up (:exp:`E028`–:exp:`E040`: ``EXP_TA``,
 ``EXP_CANARY``, ``EXP_HS_MODE``, ``EXP_PM_*``, ``EXP_CLK_ON``, ``EXP_SP32``,
 ``EXP_20F8_EDGE``, ``EXP_0388``, ``EXP_RESUME`` (:exp:`E042`), ``EXP_TOP_FIRST``, ``EXP_F320``,
 ``EXP_UNIT_EXTRA``, ``EXP_IDX_AFTER``, ``EXP_NO_FL_LOAD``, ``EXP_*_SP_CMD*``,
 ``EXP_FLAGS_AFTER_SP``, ``EXP_FRAG_*``, ``EXP_MTILE_STRIDE``,
-``EXP_FRAG_DUMP``) were removed in :exp:`E041`, when the working sequence
+``EXP_FRAG_DUMP``, ``EXP_SHARED_PB``) were removed in :exp:`E041` or later, when the working sequence
 became the code. The experiment pages describe what each one did.
 
 Test harness

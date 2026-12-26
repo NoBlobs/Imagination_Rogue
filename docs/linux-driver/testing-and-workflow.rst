@@ -70,6 +70,16 @@ Scripts in ``tools/``
      - Board
      - Stability loop: ``REPS`` × compute basic followed by ``CYCLES``
        runtime-PM cycles (summary in ``/tmp/stab/summary.txt``)
+   * - ``pvr-perf.py``
+     - Board
+     - Show the performance counters, one line for each job, or the totals of a program with
+       ``--summary -- <program>`` (:exp:`E098`)
+   * - ``oracle.sh``
+     - Board
+     - The acceptance checks of ``docsClean/board-testing-oracle.md``: boot, Vulkan, power-off, recovery
+   * - ``fw-preflight.py``
+     - Host
+     - Check a ``.fw`` file before it is copied. ``deploy.sh fw`` runs it
    * - ``parse-dump.py``
      - Host
      - Parse render register dumps from firmware debug trace
@@ -81,7 +91,8 @@ SSH note: if the board alternates between different OS images (for example,
 mainline on SD card and vendor kernel on eMMC) with different SSH host keys,
 pass a dedicated ``known_hosts`` file via ``KH=<known_hosts>``
 (``-o UserKnownHostsFile=$KH``). ``tools/deploy.sh`` reads ``KH`` from the
-environment.
+environment. ``BOARD=<user>@<address>`` and ``LINUX=<kernel tree>``
+replace its other defaults, which are those of one bench.
 
 Booting the ``img-gpu`` GRUB entry
 ==================================

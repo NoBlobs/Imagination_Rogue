@@ -22,9 +22,9 @@ Mainline ``powervr.ko`` considers the GPU idle when
 
    KCCB POW(FORCED_IDLE_REQ) -> power_sync = 1
    KCCB POW(OFF_REQ, forced=1) -> teardown -> power_sync = 1
-   host stops MIPS + powers off K1 APMU GPU domain (K1_PD_GPU)
+   host stops MIPS + powers off K1 APMU GPU domain (K1_PMDOMAIN_GPU)
    ... next job ...
-   host powers on K1_PD_GPU + rewrites BOOT_DATA + releases MIPS at 0xBFC00000 (warm boot)
+   host powers on K1_PMDOMAIN_GPU + rewrites BOOT_DATA + releases MIPS at 0xBFC00000 (warm boot)
 
 Observed teardown order before writing ``1`` to ``power_sync`` ``[spec]``:
 
@@ -52,30 +52,32 @@ Hardware recovery (HWR) reset sequence
 ======================================
 
 HWR is triggered by ``EVENT_STATUS.MMU_PAGE_FAULT`` (bit 9), a failed
-hardware register poll (recorded in ``sysdata.cr_poll_addr/mask/count``,
-``ROGUE_HWRTYPE_POLLFAILURE``), or a DM deadline watchdog
-(``ROGUE_HWRTYPE_OVERRUN``).
+hardware register poll of the PM (recorded in ``sysdata.cr_poll_addr/mask/count``,
+``ROGUE_HWRTYPE_POLLFAILURE``, :exp:`E093`), a job without progress for about 0.1 s (:exp:`E074`),
+a DM deadline watchdog (``ROGUE_HWRTYPE_OVERRUN``), or a context store that takes
+too long (HCS, :exp:`E096`).
 
-Complete ordered reset sequence (:dc:`hardware-recovery` Q11, verified on
-silicon in :exp:`E019` at ~0.28 ms, reference ~0.43 ms):
+Complete ordered reset sequence (:dc:`hardware-recovery` Q11 and Q29b, :exp:`E019`, :exp:`E043`):
 
 1. Hold scheduling: clear ``ROGUE_FWIF_HWR_HARDWARE_OK`` (bit 0) and set
    ``RESET_IN_PROGRESS`` (bit 1) in ``sysdata.hwr_state_flags``.
-2. Flush and invalidate the SLC (``SLC_CTRL_FLUSH_INVAL``) and poll
-   ``SLC_STATUS0`` bit 2 (``FLUSH_INVAL_PENDING``) until clear.
+2. Stall the BIF (``0x1340`` bit 0) and wait until it has no requests (``0x1350``, ``0x1338``).
+   Invalidate the MMU caches and the PM TLB, and wait until the SLC is idle (``0x03C8`` bit 5,
+   ``0x3898``).
 3. Disable partial renders: ``ROGUE_CR_PM_PARTIAL_RENDER_ENABLE (0x0338) = 0``.
 4. Pulse ``ROGUE_CR_SOFT_RESET`` via **XPU broadcast**:
 
-   * Assert: low word (``0x0100``) = ``0x13FFFC1D``, high word (``0x0104``)
-     = ``0xFFEFFE00``;
-   * Release: both words = ``0``.
+   * Assert: low word (``0x0100``) = ``0xF3FFFC1D``, high word (``0x0104``)
+     = ``0xFFEFFFF8``; then the same with bit 2 of the high word;
+   * Release: ``0x13FFFC1D`` / ``0xFFEFFE00``, then both words = ``0``.
 
-   This mask resets the GPU pipelines **without resetting the MIPS core or
+   This resets the GPU pipelines **without resetting the MIPS core or
    the MTS (Garten) wrapper** (under ``LAYOUT_MARS = 1``, MIPS sits in its
-   own MARS domain). ``SOFT_RESET2`` is not used in HWR, and the full
-   power-on mask ``0xF3FFFC1D`` / ``0xFFEFFFF8`` must **not** be used.
-5. Re-run GPU power-on setup, full GPU units init (:doc:`gpu-bringup`) and
-   rebuild BIF catalogue slots ``BIF_CAT_BASE1..7``.
+   own MARS domain). ``SOFT_RESET2`` is not used in HWR.
+5. Re-run GPU power-on setup and full GPU units init (:doc:`gpu-bringup`), end the stall of the
+   BIF, clean the TPU (``0x1608 = 0x78001``) and the SLC, and rebuild BIF catalogue slots
+   ``BIF_CAT_BASE1..7``. If a poll of steps 2 to 5 fails, the reset is done again, three times at most;
+   then the host is asked for a restart (:exp:`E086`).
 6. Clear pending GPU events, discard each busy DM's guilty command (letting
    trailing UFO updates run so host fences do not hang), record
    ``rogue_hwrinfo`` and send FWCCB ``CONTEXT_RESET_NOTIFICATION``

@@ -74,16 +74,17 @@ A context store is forced when it takes longer than ``runtime_cfg.hcs_deadline_m
 forced switch is a recovery: the interrupted job is lost, with the reset reason 5.
 
 ``hwr_recover()`` executes the reset sequence (:dc:`hardware-recovery`,
-verified in :exp:`E019` at ~0.28 ms):
+:exp:`E019`, where it took about 0.28 ms):
 
 1. Clear ``HARDWARE_OK`` and set ``RESET_IN_PROGRESS`` in
    ``sysdata.hwr_state_flags``.
-2. Flush and invalidate the SLC and wait for idle.
+2. Stall the BIF and wait for it, invalidate the MMU caches and the SLC, and wait for idle.
 3. Clear ``PM_PARTIAL_RENDER_ENABLE = 0``.
 4. Pulse ``SOFT_RESET`` via broadcast (leaves the MIPS core and MTS wrapper
    running). On the BXE-2-32: ``0xF3FFFC1D`` / ``0xFFEFFFF8``, then the high word
    with bit 2, then ``0x13FFFC1D`` / ``0xFFEFFE00``, then ``0``.
-5. Re-run ``gpu_power_on()``, ``gpu_units_init()`` and ``bif_rebuild()``.
+5. Re-run ``gpu_power_on()`` and ``gpu_units_init()``, end the stall, then ``bif_rebuild()``. Steps 2 to 5,
+   without the last call, are ``bvnc_hwr_reset()`` (``seq.c``).
 6. Clear all GPU events and discard the running command on every busy DM
    (its trailing UFO updates still execute so host fences complete).
 7. Record a ``rogue_hwrinfo`` entry and queue a FWCCB
@@ -189,3 +190,10 @@ Trace points emitted (``src/util.c``)
      - MMU fault dump and HWR sequence
    * - ``MAIN_90``
      - FWCCB ring full
+   * - ``CSW_*``
+     - Preemption: ``CSW_38`` says who asks whom, ``CSW_11``/``5``/``17`` that the store of a fragment, compute or
+       geometry job started, ``CSW_7``/``1``/``13`` that it was stored, ``CSW_8``/``2``/``14`` that it goes on
+   * - ``HWR_60``, ``MAIN_132``
+     - A store that took longer than ``hcs_deadline_ms``
+   * - ``SPM_*``, ``PM_*``, ``RTD_*``
+     - Out of memory, partial renders, loads and stores of the free lists

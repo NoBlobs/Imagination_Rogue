@@ -215,7 +215,7 @@ BXM-4-64
 Run on 2026-12-24 on the K3 Pico-ITX, with the firmware v1.2 of that day, Linux 7.4 and the same
 Mesa (:exp:`36.56.104.183/E005`). ``all`` of version 0.4: **61 pass, 0 fail**, without a reset.
 
-The firmware, the kernel and the Mesa patches of 2026-12-25 have not run there yet, nor the
+The firmware, the kernel and the Mesa patches since 2026-12-25 have not run there yet, nor the
 tests that are not in ``all``, nor the three that were added since (``xfer-msaa``, ``alone`` and ``robust2``).
 
 Older results

@@ -5,40 +5,29 @@
 Kernel integration
 ==================
 
-The mainline ``powervr`` driver requires no architectural modifications to run
-the free firmware. Three small commits (~205 lines total) on branch
-``IMG-BXE-2-32`` (based on ``v7.4-rc1``) wire up the SpacemiT K1 GPU power
-domain, device-tree node and experimental BVNC entry.
+What Linux 7.4 needs to start the GPU of the K1 and the K3, and how to build it. The patches are in
+``patchs/patchs-linux/``, and ``apply-patchs.py`` puts them on the ``v7.4`` tag, in the branch ``k1-gpu``.
+It is one kernel for both boards. What each group adds is in :doc:`index`.
 
-Commits on branch ``IMG-BXE-2-32``
-==================================
+What each SoC needs
+===================
 
-1. ``pmdomain: spacemit: add K1 APMU power domain driver (GPU domain)``
------------------------------------------------------------------------
+The power domain
+----------------
 
-* Adds ``drivers/pmdomain/spacemit/k1-apmu-pd.c``, an auxiliary driver
-  (``spacemit_ccu.k1-apmu-pd``) spawned by the APMU clock controller via a
-  new ``pd_name`` field in the common CCU code.
-* Registers a ``genpd`` onecell provider on the APMU syscon node. Domain IDs
-  live in ``include/dt-bindings/power/spacemit,k1-power.h`` (VPU 1, **GPU 2**,
-  LCD 3, ISP 4, AUDIO 5, GNSS 6, HDMI 7); only **GPU** is implemented.
-* Controls the GPU domain through APMU ``+0xD0`` (control) and APMU ``+0xF0``
-  bit 0 (status):
+``drivers/pmdomain/spacemit/spacemit-pm-domains.c`` (by Yixun Lan, not in Linux yet) turns the units of the SoC on
+and off. The clock controller of the APMU creates its device. The GPU has the control register at APMU
+``+0xD0``. On the K1 the status is in APMU ``+0xF0``:
 
-  * **Power on**: set bit 2 (``SLEEP1``), wait 20 µs; set bit 3 (``SLEEP2``),
-    wait 20 µs; set bit 1 (``ISO`` release); poll status bit 0.
-  * **Power off**: perform the same steps in reverse.
+* **Power on**: the two sleep bits (``SLEEP1``, bit 2, and ``SLEEP2``, bit 3), then the isolation (``ISO``, bit 1).
+* **Power off**: the same steps in reverse.
 
-* Mainline lacked a K1 power-domain driver; the sequence was derived by
-  observing the SoC APMU registers on the vendor kernel while the GPU was
-  active (observing the SoC's power controller, not the GPU firmware).
+On the K3 the hardware does these steps by itself.
 
-2. ``riscv: dts: spacemit: k1: add the IMG BXE-2-32 GPU node``
---------------------------------------------------------------
+The device tree
+---------------
 
-Adds the GPU node under ``multimedia-bus`` (whose ``dma-ranges`` map the
-GPU's DMA view ``0x80000000 → 0x1_00000000``) and enables it in
-``k1-bananapi-f3.dts``:
+The node of the K1, without the table of frequencies:
 
 .. code-block:: dts
 
@@ -48,40 +37,43 @@ GPU's DMA view ``0x80000000 → 0x1_00000000``) and enables it in
        interrupts = <75>;
        clocks = <&syscon_apmu CLK_GPU>;
        clock-names = "core";
+       assigned-clocks = <&syscon_apmu CLK_GPU>;
+       assigned-clock-rates = <819200000>;
        resets = <&syscon_apmu RESET_GPU>;
-       power-domains = <&syscon_apmu K1_PD_GPU>;
-       status = "disabled";
+       power-domains = <&syscon_apmu K1_PMDOMAIN_GPU>;
+       operating-points-v2 = <&gpu_opp_table>;
    };
 
-A later patch, ``06-k1-gpu-clock``, adds ``assigned-clocks`` and
-``assigned-clock-rates = <819200000>``. Without them the GPU stays at the 307.2 MHz
-that it has after reset (:exp:`E091`).
+* It is under ``multimedia-bus``, whose ``dma-ranges`` map the view of the GPU (``0x80000000 → 0x1_00000000``).
+* ``06-k1-gpu-clock`` sets 819.2 MHz. Without it the GPU stays at the 307.2 MHz that it has after
+  reset (:exp:`E091`).
+* ``patchs-performance/01-dvfs`` adds the table: 307.2, 409.6, 491.52, 614.4 and 819.2 MHz. The driver
+  uses it only with ``powervr.dvfs=linux`` or ``powervr.dvfs=firmware`` (:exp:`E097`).
 
-``patchs-performance/01-dvfs`` adds an OPP table with the frequencies of the K1. The
-driver uses it only with ``powervr.dvfs=linux`` or ``powervr.dvfs=firmware`` in the
-command line of the kernel (:exp:`E097`). ``dvfs_min_mhz`` and ``dvfs_max_mhz`` limit it.
+The node of the K3 has the same address and interrupt, ``K3_PMDOMAIN_GPU``, and neither a frequency nor
+a table: nobody has measured its clock.
 
-3. ``drm/imagination: add BXE-2-32 (36.29.52.182) as experimental``
--------------------------------------------------------------------
+The number of the GPU
+---------------------
 
-* Adds BVNC ``36.29.52.182`` to the driver's GPU table with
-  ``PVR_GPU_EXPERIMENTAL`` (requiring ``exp_hw_support=1`` when loading the
-  module).
-* Adds the matching ``MODULE_FIRMWARE`` entry for
-  ``powervr/rogue_36.29.52.182_v1.fw``.
+The driver only accepts the GPUs of its list. The patches add ``36.29.52.182`` and
+``36.56.104.183`` as experimental, so the module needs ``exp_hw_support=1``, and the names of their firmware
+files (``powervr/rogue_<b.v.n.c>_v1.fw``).
 
 Building the kernel
 ===================
 
-Start from a working mainline RISC-V kernel configuration for the K1 board
-and enable ``CONFIG_SPACEMIT_K1_APMU_PD=y`` and ``CONFIG_DRM_POWERVR=m``:
+With a clone of Linux that has the ``v7.4`` tag in ``patchs/patchs-linux/linux``:
 
 .. code-block:: sh
 
-   make -C <linux-tree> ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- LOCALVERSION= \
-       -j$(nproc) Image modules dtbs
+   cd patchs/patchs-linux && ./apply-patchs.py
+   cd linux
+   make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe defconfig
+   make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe -j$(nproc) Image modules dtbs
 
-The resulting kernel release is ``7.4.0-rc1-img``.
+With another configuration, ``CONFIG_SPACEMIT_PM_DOMAINS`` and ``CONFIG_DRM_POWERVR=m`` have to be on.
+A module that is built alone needs the configuration of the kernel that loads it (:exp:`E097`).
 
 Debug boot-dump patch
 ---------------------
@@ -99,9 +91,9 @@ a non-default boot entry with ``powervr`` blacklisted:
 
 .. code-block:: text
 
-   menuentry "Debian 13 - Linux 7.4.0-rc1-img (GPU clean-room FW, powervr blacklisted)" --id img-gpu
-       linux /vmlinuz-7.4.0-rc1-img root=UUID=… … modprobe.blacklist=powervr
-       devicetree /spacemit/7.4.0-rc1-img/k1-bananapi-f3.dtb
+   menuentry "Debian 13 - Linux <release> (GPU clean-room FW, powervr blacklisted)" --id img-gpu
+       linux /vmlinuz-<release> root=UUID=… … modprobe.blacklist=powervr
+       devicetree /spacemit/<release>/k1-bananapi-f3.dtb
 
 Because ``powervr`` is blacklisted at boot, a broken firmware image can never
 prevent the board from booting; every test begins with a manual:
@@ -123,4 +115,4 @@ firmware loader searches before ``/lib/firmware/powervr/``.
    example after an unclean power cycle following a SoC hang), the kernel
    silently falls back to ``/lib/firmware/powervr/`` (:exp:`E010`). Always
    check the SHA-256 hash and verify that ``dmesg`` prints
-   ``FW version v1.0 (build 1 OS)``.
+   ``FW version v1.2 (build 1 OS)``.

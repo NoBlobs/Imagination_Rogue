@@ -58,7 +58,7 @@ State on 2026-12-26
      - A sample of 10046 cases: all of the 1996 supported ones pass
      - Not run
 
-The BXM-4-64 has not run the firmware, the kernel and the Mesa patches of this day yet
+The BXM-4-64 has not run the firmware, the kernel and the Mesa patches since 2026-12-25 yet
 (:doc:`/firmware/status-and-experiments`).
 
 Mesa has more tests of its own, for the features that the patches add: see

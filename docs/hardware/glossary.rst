@@ -44,7 +44,8 @@ those of the BXE-2-32.
      - Data Master: independently queued GPU work unit indexed by
        ``PVR_FWIF_DM_*`` (0 GP, 1 TDM, 2 GEOM, 3 FRAG, 4 CDM, 6 GEOM2).
    * - **DVFS**
-     - Dynamic Voltage and Frequency Scaling (``KCCB_CORECLKSPEEDCHANGE``).
+     - Dynamic Voltage and Frequency Scaling (``KCCB_CORECLKSPEEDCHANGE``). Here only the
+       frequency changes (:exp:`E097`).
    * - **FWCCB**
      - Firmware CCB: firmware-to-host asynchronous notification ring.
    * - **FW common context**
@@ -57,8 +58,8 @@ those of the BXE-2-32.
      - Hard Context Switch: watchdog forcing a switch if a context store
        does not finish in time.
    * - **HWPerf**
-     - Hardware performance-counter packet stream (optional / unused by
-       mainline ``powervr``).
+     - Hardware performance counters. Mainline ``powervr`` does not use them; our kernel
+       patches do, with a record format of their own (:exp:`E098`).
    * - **HWR**
      - Hardware Recovery: detects MMU faults, poll failures or lockups and
        resets the GPU pipelines without rebooting the MIPS core.

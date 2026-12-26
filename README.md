@@ -25,7 +25,7 @@ The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/t
 | [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | not run with this version |
 | Vulkan CTS, a sample of 10046 cases | all of the 1996 supported ones pass | not run |
 
-**The BXM-4-64 has not run the firmware and the patches of 2026-12-26 yet.** The details are in
+**The BXM-4-64 has not run the firmware and the patches since 2026-12-25 yet.** The details are in
 [docs/acceptance-tests/](docs/acceptance-tests/index.rst).
 
 ## Status
@@ -139,11 +139,13 @@ make -C src                        # BXE-2-32 (default BVNC=36.29.52.182)
 make -C src BVNC=36.56.104.183     # BXM-4-64
 ```
 
-The Debian 13 cross compiler (`gcc-14-mipsel-linux-gnu`) works too, and is the one used for
-the results above:
+Cross compilers of the distributions work too, that of Debian 13 (`gcc-14-mipsel-linux-gnu`) and that of
+Fedora (`gcc-mips64-linux-gnu`). The BXE-2-32 results above are of a build with the one of Fedora, GCC 16.2.1:
 
 ```bash
-make -C src CROSS=/usr/bin/mipsel-linux-gnu- GCC=/usr/bin/mipsel-linux-gnu-gcc-14
+make -C src CROSS=/usr/bin/mipsel-linux-gnu- GCC=/usr/bin/mipsel-linux-gnu-gcc-14    # Debian
+make -C src CROSS=/usr/bin/mips64-linux-gnu- GCC=/usr/bin/mips64-linux-gnu-gcc \
+     LD="/usr/bin/mips64-linux-gnu-ld -m elf32ltsmip"                                # Fedora
 ```
 
 The output is `build/free_rogue_<b.v.n.c>_v<FWIF>.fw` (`FWIF ?= 1.2`, the FWIF ABI

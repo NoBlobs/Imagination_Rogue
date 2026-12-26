@@ -95,12 +95,7 @@ Order matters wherever a poll is indicated:
       * - ``BCAST[0x13F8]``
         - ``7``
 
-   .. note::
-
-      ``[spec]`` Q16i: on the reference firmware, registers
-      ``0x1500 = 0x80``, ``0x1780 = 0x21``, ``0x1788 = 0x20``,
-      ``0x178C = 0x20`` and ``0x0FA0 = 0x88`` also change alongside the unit
-      defaults at the first load.
+   The rows from ``0x18E8`` on are written after the handshakes of step 7.
 
 7. **Init-done handshakes** (both polls must succeed before any kick):
 
@@ -108,7 +103,11 @@ Order matters wherever a poll is indicated:
    * ``BCAST[0x0660] = 1`` and ``BCAST[0x0670] = 1``;
    * ``BCAST[0x0CD8] = 1``, then poll ``0x0CD8`` until bit 0 = ``0``.
 
-8. **TPU filter flags**: ``BCAST[0x17B8] = sysinit.filter_flags``.
+8. **TPU filter mode**: ``BCAST[0x17B8]`` = ``4`` if ``sysinit.filter_flags`` has bit 3 and not
+   bit 2, else ``8``; then set bit 1. After it, the TPU, PBE, ISP and TE defaults (:exp:`E042`):
+   ``0x1780 = 0x21``, ``0x0C90/94 = 0x3089705F``, ``0x1500 = 0x80``, ``0x1710 = 0x90000000``,
+   ``0x0C78 = 0x88``, ``0x0708 = 1``, ``0x0FA0 = 0x88``, ``0x0244 = 0x80``, ``0x1788/8C = 0x20``, and ``0``
+   in ``0x1714``, ``0x06B0``, ``0x0470``, ``0x0240`` and the 16 registers from ``0x15A0``.
 9. **Multicore index registers** (``0xF318`` / ``0xF338``, no public names):
    not needed on single-core BXE-2-32.
 10. Emit trace ``MAIN_69`` (``GPU Units init (# mask: …)``).
@@ -209,7 +208,7 @@ barrier, and sets ``sysinit.firmware_started = 1`` (polled by the host with a
 D. Dust / power-island control
 ==============================
 
-While the host controls the external SoC power domain (APMU ``K1_PD_GPU``),
+While the host controls the external SoC power domain (APMU ``K1_PMDOMAIN_GPU``),
 internal GPU dust gating is controlled by the firmware (:dc:`boot-gpu-init`,
 :exp:`E013`):
 

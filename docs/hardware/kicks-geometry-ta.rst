@@ -7,7 +7,7 @@ Geometry (TA) kick registers
 
 Register-level hardware specification of the **Geometry / Tiling Accelerator
 (TA / VDM, DM 2)** kick (:dc:`kick-geometry-ta`, experimentally verified in
-:exp:`E027`–:exp:`E040` under ``-DEXP_TA``).
+:exp:`E027`–:exp:`E043`).
 
 Register-bank addressing note: geometry registers sit at fixed offsets
 (``0x0400``, ``0x0C00``, …) in the geometry core's bank
@@ -51,9 +51,11 @@ B. Load render target into PM context 0
 * **Non-first kick on the same HWRTData** (``First kick:0``, e.g. layered
   renders): **skip** the PM load — PM context 0 keeps its live stack
   pointers, catalogues and freelist state (:exp:`E039`, ``[spec]`` Q16m).
-* **PM handshakes** (after PM writes, never around them; :exp:`E032`):
-  ``CR[0x0250] = 1`` (poll bit 0 = ``1``); ``CR[0x0258] = 1`` (poll bit 0 =
-  ``0``).
+* **PM handshakes** (after PM writes, never around them; :exp:`E032`): the first kick writes
+  ``CR[0x0258] = 1``, a later one ``CR[0x0250] = 1``; poll bit 0 until ``0``. The first kick then
+  pulses ``0x0290`` and ``0x0198`` (:exp:`E043`).
+* **PM MMU**: before the first kick, and when the HWRTData changes, flush the SLC and invalidate the
+  page catalogue and the PM TLB (``0x1348``). Without it a second render faults (:exp:`E043`).
 
 C. Geometry (TE / PPP / VDM) registers
 --------------------------------------
@@ -83,8 +85,11 @@ Compiled from ``rogue_fwif_cmd_geom`` (``0x70`` B),
      - Hardware geometry kick counter (``+1`` per kick)
      - Read-only telemetry (:exp:`E029`)
    * - ``0x0428``
-     - Candidate ``VDM_CONTEXT_STATE_BASE`` ``[open]``
+     - VDM context-state base, from the static state of the render context
      - 40-bit 16 B mask (:exp:`E008`)
+   * - ``0x0C00``
+     - ``hwrtdata_common.te_aa``
+     - ``TE_AA``
    * - ``0x0C08`` / ``0x0C10``
      - ``hwrtdata_common.te_mtile1`` / ``te_mtile2``
      - Scales ×4 per side (``0x100000`` at 256×256, ``0x400000`` at
@@ -108,38 +113,48 @@ Compiled from ``rogue_fwif_cmd_geom`` (``0x70`` B),
    * - ``0x0C40`` / ``0x0C44``
      - ``hwrtdata.tail_ptrs_dev_addr`` (64-bit)
      - ``TE_TPC_ADDR`` (tail pointer cache)
-   * - ``0x0C48`` / ``0x0C70`` / ``0x0CA0``
-     - Constants ``8`` / ``3`` / ``0x10``
-     - Fixed geometry unit constants (:exp:`E029`)
-   * - ``0x0C78`` / ``0x0C80``
-     - ``hwrtdata_common.multi_sample_ctl`` / ``flipped_multi_sample_ctl``
-     - Observed ``0x88`` (:exp:`E027`)
+   * - ``0x0C48``
+     - ``hwrtdata_common.tpc_stride``
+     - Only with an RTC (layered renders)
+   * - ``0x0C70`` / ``0x0CA0``
+     - Constants ``3`` / ``0x10``
+     - Not written by our firmware (:exp:`E029`)
+   * - ``0x0C80``
+     - ``hwrtdata_common.multi_sample_ctl``, or ``flipped_multi_sample_ctl``
+     - ``0x0C78`` is for one sample, a unit default (``0x88``)
    * - ``0x0C88``
      - ``geom_regs.ppp_ctrl``
      - ``PPP_CTRL`` (observed ``0x202``)
    * - ``0x0C90`` / ``0x0C94``
      - ``0x3089_705F`` / ``0x3089_705F``
-     - Constant 64-bit pattern (:exp:`E029`)
+     - Unit default (:doc:`gpu-bringup`)
    * - ``0x0C98``
      - ``hwrtdata_common.screen_pixel_max``
      - ``PPP_SCREEN``: ``(width - 1) | ((height - 1) << 16)``
    * - ``0x0CB0``
-     - ``geom_reg_ta_context_state_base_addr`` (64-bit)
-     - TA context-state base; read at ``+0x200`` on context enable (found
-       via canary probe in :exp:`E028`)
+     - ``hwrtdata.rtc_dev_addr`` (64-bit), ``0`` without layers
+     - Render-target cache; read at ``+0x200`` on context enable (:exp:`E028`)
+   * - ``0x0CC0``
+     - TA context-state base (64-bit)
+     - Only to store and resume (section D)
+   * - ``0x0CB8`` / ``0x0D20``
+     - ``1`` / ``hwrtdata.active_render_targets``
+     - RTC control; layers that are in use
    * - ``0x0CE0``
-     - ``1`` for a new kick
-     - Context-switch control
+     - ``1`` first kick, ``3`` later ones, ``0`` with an RTC
+     - —
    * - ``0x17A0`` / ``0x17A4``
      - ``geom_regs.tpu_border_colour_table`` (64-bit)
      - Shared register with fragment kick
 
-D. Context-switch state and post-HWR zeroing ``[spec]``
--------------------------------------------------------
+D. Context-switch state and post-HWR zeroing
+--------------------------------------------
 
-* New kick vs. resume programs ``0x0CE0``, ``0x0CB0``, ``0x0CB8 = 1``,
-  ``0x0C48`` and ``0x0D20`` (state buffer address, ``0`` if none); on resume
-  the TA state buffer flips between A and B.
+* **Store** (:exp:`E095`): write the state bases ``0x0428`` and ``0x0CC0``, the store tasks
+  ``0x0438``–``0x0448`` and the resume tasks ``0x0450``–``0x0460``, then ``0x0468 = 1``. After
+  ``TA_FINISHED``, ``0x0430`` has bit 0 (done) and bit 1 (stored).
+* **Resume**: the control stream is the stored VDM state, ``0x0418`` is the address that the store
+  left there, and ``TE_PSG`` has bit 19. The state buffer changes between A and B.
 * After HWR, if ``hwrtdata.geom_caches_need_zeroing`` is set, the first kick
   zeroes the TPC (``tail_ptrs_dev_addr``, ``tpc_size`` bytes) and the RTC
   (``rtc_dev_addr``, ``0x300`` bytes) with the CPU, through the GPU MMU
@@ -149,8 +164,8 @@ D. Context-switch state and post-HWR zeroing ``[spec]``
 E. Context enable (mandatory poll)
 ----------------------------------
 
-Write ``CR[0x0C68] = 1`` and poll ``CR[0x0C68]`` until bit 0 = ``1``
-(context acceptance, must succeed before trigger). On hardware, ``0x0C68``
+At the first kick of an HWRTData, write ``CR[0x0C68] = 1`` and poll it until bit 0 = ``0``: the
+region headers are then initialised. On hardware, ``0x0C68``
 reads ``1`` for ≤ 20 µs while ``0x0D00`` drops from ``0x3F`` to ``0x1F``,
 then returns to ``0`` about 60 µs before ``0x0420`` increments
 (``[spec]`` Q16l, :exp:`E028`, :exp:`E038`).
@@ -173,9 +188,10 @@ Geometry completion
 * ``MTS_DM2_INTERRUPT_ENABLE = 0xA0`` routes only ``TA_FINISHED`` (bit 5)
   and ``PM_OUT_OF_MEMORY`` (bit 7) to HW2; ``TA_TERMINATE`` (bit 6) is not
   routed.
-* Geometry completion updates ``hwrtdata.state``, flushes the TA caches
-  (``0x0688 = 1``, ``0x0668 = 5``, ``SLC_CTRL_FLUSH_INVAL = DM_TA``
-  ``[spec]``), retires the cCCB command and applies UFO updates.
+* Geometry completion flushes the TPC (``0x0C50``, bit 30) and, with layers, the RTC (``0x0CB8 = 2``).
+  After a kick that is not the last one it also stores the VHeap (``0x0260 = 1``). Then it updates
+  ``hwrtdata.state``, flushes the caches (:doc:`kicks-compute-3d-transfer`), retires the cCCB
+  command and applies UFO updates (:exp:`E042`).
 * The freelist state reached by geometry is stored back from PM context 0 at
   the subsequent **fragment kick** of the same HWRTData (not at
   ``TA_FINISHED``).

@@ -31,7 +31,7 @@ firmware per GPU core (``make BVNC=<b.v.n.c>``, :doc:`firmware/build-and-toolcha
        (:exp:`36.56.104.183/E003`)
 
 The documentation is written directly from the implementation in ``src/``,
-the host integration on the ``IMG-BXE-2-32`` Linux branch, and black-box
+the patches for Linux and Mesa in ``patchs/``, and black-box
 board experiments recorded in :lr:`docs/logRefs/ <>`. It complements — and
 never modifies — the read-only clean-room specifications, one per GPU:
 :dc:`docsClean/BXE-2-32/ <README>` and :dcm:`docsClean/BXM-4-64/ <README>`.
@@ -63,10 +63,10 @@ or investigated through experiments on our own firmware.
 Current status
 ==============
 
-State on 2026-12-25, for both GPUs unless noted: the BXE-2-32 on a Banana Pi BPI-F3
+State on 2026-12-26, for both GPUs unless noted: the BXE-2-32 on a Banana Pi BPI-F3
 (SpacemiT K1) and the BXM-4-64 on a K3 Pico-ITX (SpacemiT K3), Linux 7.4 with the
 patches of ``patchs/patchs-linux``, and Mesa ``pvr`` with the ones of
-``patchs/patchs-mesa``. The BXM-4-64 has not run the firmware and the patches of that day yet:
+``patchs/patchs-mesa``. The BXM-4-64 has not run the firmware and the patches since 2026-12-25:
 its last run is of 2026-12-24.
 
 .. list-table::

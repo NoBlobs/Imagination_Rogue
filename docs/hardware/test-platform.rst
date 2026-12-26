@@ -26,8 +26,8 @@ Reference board
    * - Serial console
      - UART console at 115200 baud
    * - OS & boot chain
-     - Debian 13 (RISC-V) with mainline Linux kernels booted via U-Boot /
-       GRUB EFI
+     - Arch Linux (RISC-V) since :exp:`E045`, Debian 13 before. Linux 7.4 with the patches of
+       ``patchs/patchs-linux``, booted via U-Boot / GRUB EFI
    * - Display
      - None in mainline: all Vulkan and dEQP tests run headless (off-screen)
    * - Mesa
@@ -53,8 +53,8 @@ every script and manual test:
   unloading the module.
 * **Verify the installed** ``.fw`` **file after any hang or hard reset.** A
   truncated file in ``/lib/firmware/updates/powervr/`` causes the kernel to
-  silently fall back to ``/lib/firmware/powervr/``, which contains the vendor
-  firmware that the clean team must never run (:exp:`E010`). Always verify
+  silently fall back to ``/lib/firmware/powervr/``. A distribution can have the vendor
+  firmware there, which the clean team must never run (:exp:`E010`). Always verify
   the SHA-256 hash and check for ``FW version v1.2 (build 1 OS)`` in
   ``dmesg``.
 * **Run risky address-fetch experiments only when a power cycle is available.**

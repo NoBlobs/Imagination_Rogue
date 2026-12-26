@@ -56,6 +56,10 @@ The driver asks once, when it opens the GPU. If something is missing, it goes on
      - An empty ``VM_BIND``
      - The CPU waits for the semaphores, and then uses ``VM_MAP``
 
+The preemption is the other way around: the kernel turns it on and cannot see if this Mesa has the
+patches for it. With another Mesa, compute must not be preempted: ``ctx_switch=0x4``
+(:doc:`/linux-driver/index`, :exp:`E092`).
+
 Sparse resources
 ================
 

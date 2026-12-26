@@ -5,7 +5,7 @@
 
 This folder holds the documentation of the free Imagination Rogue B-Series
 GPU firmware: the **BXE-2-32** (BVNC `36.29.52.182`, SpacemiT K1) and the
-**BXM-4-64** (BVNC `36.56.104.183`, SpacemiT K3, in progress). It is written
+**BXM-4-64** (BVNC `36.56.104.183`, SpacemiT K3). It is written
 by the clean team in reStructuredText (`.rst`) and built with Sphinx. It
 complements, and never modifies, the clean-room specifications in
 [`../docsClean/BXE-2-32/`](../docsClean/BXE-2-32/README.md) and
@@ -33,10 +33,10 @@ docs/
 | Part | License (SPDX) | Contents |
 |---|---|---|
 | `hardware/` | `CC-BY-SA-4.0` | GPU architecture (BVNC `36.29.52.182`, MIPS32r2 microMIPS core, data masters), two-stage MIPS translation and wrapper remap, RGX register map with provenance and writable-bit probe, GPU bring-up / Parameter Manager / flush / HWR hardware behaviour, reference board (`BPI-F3`) and bench safety rules. |
-| `linux-driver/` | `GPL-2.0-only` | Host side of the contract with mainline `drm/imagination` (`powervr.ko`) and Mesa `pvr`, kernel branch `IMG-BXE-2-32` (K1 APMU power domain, DT node, experimental BVNC), `.fw` container and FWIF ABI, host-firmware protocol (KCCB, FWCCB, IRQ, runtime PM, stats, HWR log, debugfs trace), the UAPI with the local additions, scripts and test workflow. |
+| `linux-driver/` | `GPL-2.0-only` | Host side of the contract with mainline `drm/imagination` (`powervr.ko`) and Mesa `pvr`, with the patches of `patchs/patchs-linux` (K1 APMU power domain, DT node, experimental BVNC), `.fw` container and FWIF ABI, host-firmware protocol (KCCB, FWCCB, IRQ, runtime PM, stats, HWR log, debugfs trace), the UAPI with the local additions, scripts and test workflow. |
 | `mesa-driver/` | `MIT` | The Vulkan driver `pvr`: architecture, the PCO compiler, how it uses the kernel, build and debug, the patches and the features they turn on. |
 | `firmware-source/` | `GPL-3.0-or-later` | Reference of every source file, function, structure and constant in `src/`, generated from their Google-style `/** */` comments: C with Hawkmoth (libclang), `boot.S` / `vectors.S` with a directive in `conf.py`. |
-| `firmware/` | `GPL-3.0-or-later` | Clean-room implementation (`src/`): source files, interrupt-driven execution model, GCC microMIPS toolchain and experiment knobs, `boot.S` / TLB refill / `gpu_init.c`, client CCB scheduler and data-master kicks (CDM, TQ_3D, experimental GEOM/FRAG), power / HWR / stats, current status and experiment findings. |
+| `firmware/` | `GPL-3.0-or-later` | Clean-room implementation (`src/`): source files, interrupt-driven execution model, GCC microMIPS toolchain and experiment knobs, `boot.S` / TLB refill / `gpu_init.c`, client CCB scheduler and data-master kicks (CDM, TQ_3D, GEOM, FRAG), preemption, power / HWR / stats, current status and experiment findings. |
 
 ### Licenses
 

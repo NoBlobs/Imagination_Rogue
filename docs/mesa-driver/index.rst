@@ -1,9 +1,9 @@
 .. SPDX-License-Identifier: MIT
 .. Copyright (C) 2026 Thalles Campagnani
 
-===========
-Mesa Driver
-===========
+======================
+Mesa Driver (Overview)
+======================
 
 ``pvr`` is the Vulkan driver of Mesa for PowerVR GPUs, in ``src/imagination/``. It
 compiles the shaders, writes the commands for the GPU, and gives them to the kernel.
@@ -26,10 +26,65 @@ BXM-4-64. Mesa has its own page about the driver:
       │  registers
    GPU
 
-.. note::
+What the patches add
+====================
 
-   The driver does not know our firmware. It works with any firmware that the kernel
-   accepts, and only timestamps need this one (:doc:`kernel-interface`).
+.. list-table::
+   :header-rows: 1
+   :widths: 24 60 16
+
+   * - Group
+     - What it has
+     - By default
+   * - ``patchs-bug-fix``
+     - 13 bugs of the driver. The last two are for the preemption of compute and geometry
+     - On
+   * - ``patchs-vk1.4``
+     - 36 folders: what Vulkan 1.3 and 1.4 require, and optional features, up to ``robustBufferAccess2``
+     - The code is there, but not reported
+   * - ``patchs-performance``
+     - 10 folders: a pipeline cache, multi draw, dynamic states, pipeline libraries, multisampling that stays in the tiles
+     - In part
+   * - ``EXP-*``
+     - 20 patches that turn the new features on
+     - Off: ``apply-patchs.py --exp all``
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Built with
+     - Reports
+   * - The numbered patches only
+     - Vulkan 1.2
+   * - ``--exp all``
+     - Vulkan 1.4. OpenGL 3.3 and OpenGL ES 3.1 with Zink
+
+An ``EXP-*`` patch stays off until its feature passes the tests on both boards. The complete list is in
+:doc:`patches-and-features`.
+
+What it needs from the kernel and the firmware
+==============================================
+
+The driver works with any firmware that the kernel accepts, and asks for each feature when it opens the
+GPU (:doc:`kernel-interface`). With our kernel and firmware there are two things to know:
+
+* **Timestamps** need both of them. Without them the driver reports Vulkan 1.3 and not 1.4.
+* **Preemption** needs this Mesa. Our kernel lets the firmware stop compute jobs by default, and another
+  Mesa loses the device at the first one (:exp:`E092`). Load the module with ``ctx_switch=0x4`` to use one.
+  The preemption of geometry, which is off, needs this Mesa too (:exp:`E095`).
+
+State
+=====
+
+On the BXE-2-32, with ``--exp all``, all of the tests of testGpuFwVulkan pass, and all of the supported cases of a
+sample of the Vulkan CTS (:doc:`/acceptance-tests/index`). The complete CTS never ran, so the driver
+is **not conformant**. The BXM-4-64 ran an older version of the patches.
+
+Geometry and tessellation shaders are missing: we know of no support for them in the hardware.
+
+Pages
+=====
 
 .. toctree::
    :maxdepth: 1

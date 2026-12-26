@@ -50,7 +50,7 @@ Core, MTS, BIF, SLC, timer and debug registers
    * - ``0x0100`` / ``0x0104``
      - ``SOFT_RESET``
      - P, S
-     - HWR pulse ``0x13FFFC1D`` / ``0xFFEFFE00`` → ``0`` (:exp:`E019`)
+     - Two-stage HWR pulse (:doc:`power-hwr-and-events`, :exp:`E043`)
    * - ``0x0128``
      - ``EVENT_ENABLE``
      - E, S
@@ -162,7 +162,11 @@ Core, MTS, BIF, SLC, timer and debug registers
    * - ``0x6008..0x6030``
      - ``PERF_{TA,3D,COMPUTE}_{PHASE,CYCLE}``
      - P
-     - Pipeline phase and cycle counters (lockup detection)
+     - Pipeline phase and cycle counters (lockup detection, performance counters)
+   * - ``0x7600``, ``0x7700``, ``0x7800``, ``0x7900``, ``0x8100``
+     - ``{TA,RASTERISATION,HUB,TPU_MCU_L0,USC}_PERF``
+     - P
+     - Performance counters: control, selection at ``+0x08``, 4 counters at ``+0x50`` (:exp:`E098`)
    * - ``0x17B0``, ``0x6300`` / ``0x6330``
      - Power monitor / energy counters
      - S

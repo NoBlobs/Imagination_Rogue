@@ -17,7 +17,7 @@ Responsibilities on the host side
 Around firmware boot and normal operation, ``powervr.ko`` performs the
 following tasks:
 
-#. **SoC enablement**: powers on the K1 APMU GPU domain (``K1_PD_GPU``),
+#. **SoC enablement**: powers on the K1 APMU GPU domain (``K1_PMDOMAIN_GPU``),
    enables the core clock (``CLK_GPU``), de-asserts ``RESET_GPU``, maps the
    512 KiB MMIO window at ``0xCAC00000`` and claims IRQ 75
    (:doc:`kernel-integration`).
@@ -25,7 +25,7 @@ following tasks:
    ``powervr/rogue_36.29.52.182_v1.fw`` via the kernel firmware loader
    (``/lib/firmware/updates/powervr/`` overrides ``/lib/firmware/powervr/``),
    parses the trailing 4 KiB header, layout table and device-info block, and
-   prints ``FW version v1.0 (build 1 OS)`` (:doc:`fw-container-and-abi`).
+   prints ``FW version v1.2 (build 1 OS)`` (:doc:`fw-container-and-abi`).
 #. **Device feature discovery**: constructs its entire feature, BRN and ERN
    view of the GPU from the firmware's device-info block. Missing flags change
    host behaviour directly — for example, ``SYS_BUS_SECURE_RESET`` is required
@@ -41,7 +41,7 @@ following tasks:
 #. **MIPS reset release and handshake**: clears ``SYS_BUS_SECURE`` and
    releases the MIPS core at ``0xBFC00000``, then polls
    ``firmware_started == 1`` before registering the DRM device
-   (``[drm] Initialized powervr 1.0.0 for cac00000.gpu``).
+   (``[drm] Initialized powervr 1.2.0 for cac00000.gpu``).
 #. **Command submission and completion**: writes Kernel CCB (KCCB) entries,
    pokes ``ROGUE_CR_MTS_SCHEDULE``, waits on KCCB return slots and GPU
    interrupts (IRQ 75, disambiguated via ``osdata.interrupt_count[0]``),
@@ -52,6 +52,9 @@ following tasks:
    ``FORCED_IDLE_REQ`` → ``OFF_REQ`` handshake over ``KCCB_POW``, powers down
    the APMU domain, and performs a full warm boot on the next job
    (:exp:`E005`).
+#. **Core clock**: sets it, because it belongs to Linux. It is fixed by default. With
+   ``powervr.dvfs=linux`` the driver chooses it by the load, and with ``powervr.dvfs=firmware`` it sets
+   what the firmware asks for (:exp:`E097`).
 
 Userspace stack (Mesa ``pvr``)
 ==============================

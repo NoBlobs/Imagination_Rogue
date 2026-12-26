@@ -8,8 +8,8 @@
 The BXM-4-64 of the SpacemiT K3, from its own specification
 (:dcm:`docsClean/BXM-4-64/ <README>`). The device information and the kick
 constants are complete, and the sequences that differ from other GPUs are in
-its ``seq.c`` (:doc:`bvnc-seq`); ``make BVNC=36.56.104.183`` builds, but
-nothing has run on a K3 yet. The open points for the specification team are listed at
+its ``seq.c`` (:doc:`bvnc-seq`). It runs on the K3 since 2026-12-24
+(:exp:`36.56.104.183/E003`). The open points for the specification team are listed at
 the end of the header.
 
 .. c:namespace:: bvnc_36_56_104_183

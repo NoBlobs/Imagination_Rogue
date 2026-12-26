@@ -161,7 +161,8 @@ ALIST, MLIST, VHeap and PM catalogue registers
      - ``PM_PAGE_MANAGEOP`` (``1`` pauses TA allocation during freelist
        updates; ``0x02A8`` acknowledges within one read; :exp:`E032`)
    * - ``0x0250`` / ``0x0258``
-     - PM handshakes: must run **after** PM register writes — writing PM
+     - PM handshakes (``0x0258`` at the first geometry kick, ``0x0250`` at later ones,
+       :exp:`E043`): must run **after** PM register writes — writing PM
        registers while ``0x0250 = 1`` causes an MMU fault at address 0
        (:exp:`E032`, ``[spec]`` Q16j: ``TAG_ID = 0x30`` PM allocator,
        ``TAG_SB = 0x6`` ``MAVP``)
@@ -198,12 +199,12 @@ If ``0x0288``/``0x0190`` were not pulsed to make ``0x0280``/``0x02D0`` live,
 ``0x0350`` stays stuck after the render and subsequent draws fault
 (:exp:`E036`, :exp:`E037`).
 
-Out-of-memory and partial render (SPM) ``[spec]``
-=================================================
+Out-of-memory and partial render (SPM)
+======================================
 
 When geometry exhausts PB pages, the PM asserts
 ``EVENT_STATUS.PM_OUT_OF_MEMORY`` (bit 7). The SPM subsystem
-(:dc:`partial-render-spm`) follows a three-tier decision tree:
+(:dc:`partial-render-spm`, implemented in :exp:`E042`–:exp:`E049`) follows a three-tier decision tree:
 
 1. **Consume reserved ready pages** (no host round trip):
 
@@ -212,10 +213,12 @@ When geometry exhausts PB pages, the PM asserts
      freelist total, lower the freelist base GPU VA by **4 bytes per added
      page** (the page stack grows downward), reload the global bank
      (``0x20B8`` / ``0x20C0`` + load command), unpause (``0x02A0 = 0``), and
-     resume TA without a new ``Kick TA``.
+     resume TA with ``0x0328 = 1``, without a new ``Kick TA``.
 
 2. **Grow the freelist** (host round trip):
 
+   * Stop the TA: ``0x0320 = 1``, wait for ``TA_TERMINATE`` (bit 6), then ``0x0CF0 = 1`` and
+     poll it until ``0``.
    * Enter SPM state ``wait for grow`` (trace ``SPM_34``), set
      ``freelist.grow_pending`` and ``os_runtime_flags.fl_grow_pending``, and
      send FWCCB ``ROGUE_FWIF_FWCCB_CMD_FREELIST_GROW`` (103).
@@ -224,7 +227,8 @@ When geometry exhausts PB pages, the PM asserts
      ``new_pages`` and ``ready_pages``).
    * The firmware holds back ``ready_pages`` for the next OOM (setting
      ``current_total = new_pages - ready_pages``), updates the PM under
-     ``PM_PAGE_MANAGEOP``, sets ``SPM State = PR avoided``, and resumes TA.
+     ``PM_PAGE_MANAGEOP``, sets ``SPM State = PR avoided``, and resumes TA with
+     ``0x0328 = 1`` and ``0x0CF8 = 1``.
 
 3. **Partial render** (``FRAG_PR``) (when the global freelist is at
    ``max_pages``):
@@ -239,10 +243,10 @@ When geometry exhausts PB pages, the PM asserts
      and ``0x0388 = 1``, and kick the context's ``FRAG_PR`` command
      (``SPM State = PR running``).
    * On ``PIXELBE_END_RENDER`` (and ``ZLS_FINISHED``), live stack pointers
-     climb back to full. Clear ``0x0338 = 0``, reload PM context 0 with zero
-     ALIST/MLIST SPs (``PM_CAT_BASE_VCE0`` gets new pages and non-zero
-     ``INIT_PAGE`` high word), transition ``PR executed`` → ``none``, and
-     restart TA without a new ``Kick TA``.
+     climb back to full. Clear ``0x0338 = 0``, select PM context 0, pulse ``0x0290`` and
+     ``0x0198``, invalidate the PM TLB (``0x1348``), write ``0x01B8 = 1`` and poll it until ``0``.
+     Then ``0x0328 = 1`` and ``0x0CA8 = 1`` restart the TA without a new ``Kick TA``
+     (``PR executed`` → ``none``).
 
 SPM states (trace group ``SPM``): ``32 = none``, ``33 = PR blocked``,
 ``34 = wait for grow``, ``35 = wait for HW``, ``36 = PR running``,

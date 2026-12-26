@@ -51,7 +51,7 @@ Target summary
        IRQ 75, under ``multimedia-bus`` (``dma-ranges`` mapping
        ``0x80000000 → 0x1_00000000``)
    * - Power domain
-     - APMU GPU domain (``K1_PD_GPU``), control at APMU ``+0xD0``, status at
+     - APMU GPU domain (``K1_PMDOMAIN_GPU``), control at APMU ``+0xD0``, status at
        APMU ``+0xF0`` bit 0
    * - Firmware core
      - MIPS32r2 in **microMIPS** mode, o32 ABI, soft-float, little-endian,

@@ -9,7 +9,8 @@ sudo timeout 60 modprobe powervr exp_hw_support=1 ${PVR_ARGS:-}
 echo "modprobe exit: $?"
 sleep 1
 sudo dmesg | grep -v "^$" | tail -60
-D=$(ls -d /sys/kernel/debug/dri/*/ 2>/dev/null | while read d; do [ -e "$d/trace_mask" ] && echo "$d"; done | head -1)
+# debugfs is only for root, so the search needs sudo too
+D=$(sudo sh -c 'ls -d /sys/kernel/debug/dri/*/pvr_fw' 2>/dev/null | head -1)
 if [ -n "$D" ]; then
 	echo "--- debugfs: $D"
 	sudo cat "$D/trace_mask" 2>/dev/null

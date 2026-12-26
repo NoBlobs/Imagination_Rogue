@@ -26,7 +26,7 @@ Start-up handshake
    ``MAIN_176``.
 4. It writes ``firmware_started_timestamp``, executes a write barrier, and
    sets ``firmware_started = 1``. The host polls this word and then prints
-   ``[drm] Initialized powervr 1.0.0 for cac00000.gpu``.
+   ``[drm] Initialized powervr 1.2.0 for cac00000.gpu``.
 
 Kernel CCB (host → firmware)
 ============================
@@ -75,7 +75,15 @@ HW1 (BG task) and waits for the entry's return slot to have
      - Acknowledged; ``log_type`` is read live from the trace control block
    * - ``SLCFLUSHINVAL`` (105)
      - Full SLC flush/inval (:exp:`E026`); not sent by mainline ``powervr``
-   * - ``HEALTH_CHECK``, ``BP``, freelist/ZS updates, ``REGCONFIG``, the rest of HWPerf,
+   * - ``FREELIST_GROW_UPDATE`` (110)
+     - The host gave more pages to a free list, or none: the geometry goes on, or a partial
+       render starts
+   * - ``FREELISTS_RECONSTRUCTION_UPDATE`` (112)
+     - The free lists were built again after a recovery: the renders that were held can run
+   * - ``ZSBUFFER_BACKING_UPDATE`` (108), ``ZSBUFFER_UNBACKING_UPDATE`` (109)
+     - Memory for depth and stencil of a partial render. ``powervr`` never sends it
+       (:exp:`E052`)
+   * - ``HEALTH_CHECK``, ``BP``, ``REGCONFIG``, the rest of HWPerf,
        PDVFS, ``PHR_CFG``, ``WDG_CFG``, …
      - Acknowledged with ``CMD_EXECUTED``
 
@@ -122,11 +130,29 @@ The FWCCB is a ring of ``0x58``-byte firmware-to-host notifications
 (:dc:`firmware-ccb`). If the ring is full, the firmware notifies the host,
 traces ``MAIN_90`` once, and spins in 10 µs steps until a slot frees up.
 
-Currently used for ``CONTEXT_RESET_NOTIFICATION`` (105) after HWR
-(:exp:`E025`), carrying ``server_common_context_id``, reset reason
-(``GUILTY_LOCKUP`` or ``GUILTY_OVERRUNING``), DM, ``ext_job_ref``, page
-catalogue and (on MMU fault) the ``PF`` flag with fault address. Mainline
-``powervr`` decodes and logs it:
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - What the firmware sends
+     - When
+   * - ``FREELIST_GROW`` (103)
+     - A geometry has no more pages
+   * - ``FREELISTS_RECONSTRUCTION`` (104)
+     - A recovery lost the free lists of a render
+   * - ``CONTEXT_RESET_NOTIFICATION`` (105)
+     - A job was lost in a recovery
+   * - ``CORE_CLK_RATE_CHANGE`` (108)
+     - With ``powervr.dvfs=firmware``, to ask for another clock (:exp:`E097`)
+   * - ``REQUEST_GPU_RESTART`` (109)
+     - The reset of the GPU failed three times (:exp:`E086`)
+   * - ``ZSBUFFER_BACKING`` (101), ``ZSBUFFER_UNBACKING`` (102)
+     - A partial render needs memory for depth and stencil, if the host left it out. ``powervr`` never does
+
+``CONTEXT_RESET_NOTIFICATION`` (:exp:`E025`) has the ``server_common_context_id``, the reason, the DM,
+``ext_job_ref``, the page catalogue and, if this context caused a page fault, the ``PF`` flag with the
+address. The reasons are guilty or innocent, of a lockup (1, 2) or of a job over its deadline (3, 4), and a
+forced preemption (5). ``powervr`` decodes and logs it:
 
 .. code-block:: text
 
@@ -167,7 +193,7 @@ for non-zero):
    * - ``NUM_UNITS_CHANGE``, ``APM_LATENCY_CHANGE``
      - Sync = ``1``
 
-Once ``OFF_REQ`` completes, the kernel powers off ``K1_PD_GPU`` in the APMU.
+Once ``OFF_REQ`` completes, the kernel powers off ``K1_PMDOMAIN_GPU`` in the APMU.
 When new work arrives, it powers the domain back on, rewrites ``BOOT_DATA``
 without reloading the firmware image, and releases the MIPS reset vector. The
 firmware executes a complete cold boot and rebuilds all state from

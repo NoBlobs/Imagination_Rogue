@@ -94,8 +94,8 @@ older one the store still faults.
 
 #### Q57 — Which errors of the parameter manager end in a GPU restart, and how are they found? (answered in `085e960`: a poll that ends without its value, or a page fault of the PM; recovery at once: [E093](logRefs/36.29.52.182/E093-pm-errors.md))
 
-The answer to Q55 says that `FW_FAULT` is also set outside of a recovery, by "an error of the parameter manager". The specification does not say
-what that error is, so it is **not implemented**. `ROGUE_CR_EVENT_STATUS` only has `PM_OUT_OF_MEMORY` and `PM_3D_MEM_FREE` for the PM, and both
+The answer to Q55 says that `FW_FAULT` is also set outside of a recovery, by "an error of the parameter manager". The specification did not say
+what that error is, so it was not implemented then. `ROGUE_CR_EVENT_STATUS` only has `PM_OUT_OF_MEMORY` and `PM_3D_MEM_FREE` for the PM, and both
 are normal. The only public name with "PM" and "fault" is `ROGUE_CR_BIF_MMU_STATUS_PM_FAULT` (bit 28), a page fault of the PM.
 
 1. **Which conditions** count as this error? For example: a poll that never ends (`PM_PAGE_MANAGEOP` and its ack, `0x1348`, `0x01B8`, the load or
@@ -285,9 +285,9 @@ transfer, all of the polls succeed, and a page fault at address 0 follows at onc
 - Is there another step between `0x3818` and `0x12A0`, or after them, on this GPU?
 
 **Assumption until then:** the running jobs finish first: the firmware waits for them for at most 100 ms and starts no new one
-meanwhile. This is a workaround, not yet confirmed on the board.
+meanwhile. This was a workaround.
 
-**Answer (`6007b5e`, `kernel-ccb.md`):** the command is executed at once, with the three writes that we have. The wait of `drain_tasks()` stays on the BXM-4-64 until it passes there without it ([E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md)).
+**Answer (`6007b5e`, `kernel-ccb.md`):** the command is executed at once, with the three writes that we have. The BXE-2-32 no longer waits. The wait of `drain_tasks()` stays on the BXM-4-64 until it passes there without it ([E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md)).
 
 #### Q47 — Power-off between a geometry and its fragment: which state must be kept? (answered in `6007b5e`: the PM state is saved at `POW_OFF_REQ`; implemented in E075)
 
@@ -677,7 +677,7 @@ does not initialise. Mesa never writes them. So something in the firmware sets t
 
 Our choice until answered (E045): at the fragment kick, if `active_render_targets == 0`
 and `max_rts > 1`, fill `valid[i] = i`, set `active_render_targets = max_rts`, and clear it
-again after the last layer; `make EXP=-DEXP_RTA_ACTIVE_ONLY` turns this off.
+again after the last layer.
 
 #### Q32 — Occlusion queries: which register takes `isp_oclqry_base`? (answered in `dd37220`: `CR[0x0FC0/0x0FC4]`; `queries` passes, E045)
 
@@ -712,7 +712,7 @@ is written to layer 0: a 6-layer colour image shows the layer-5 clear colour in 
 3. Is the `RENDER_TGT_ID` for a 3D image (`TWIDDLE_3D`) the same value, with the `zslice`
    add as an extra?
 
-#### Q30 — Restart after the second partial render on the same HWRTData (answered in `50055ae` and `partial-render-spm.md`; implemented in E049, `bigpb` passes; item 4, on-demand ZS backing, not implemented)
+#### Q30 — Restart after the second partial render on the same HWRTData (answered in `50055ae` and `partial-render-spm.md`; implemented in E049, `bigpb` passes; item 4, on-demand ZS backing, in E052 and E056)
 
 [E043](logRefs/36.29.52.182/E043-pm-mmu-inval-first-kick-reset-hwr.md), `testGpuFwVulkan bigpb` frame 3 (4 M
 triangles). The partial render now runs:
@@ -1262,7 +1262,7 @@ deallocation" for a partial render.
 
 ### C. Parameter buffer exhaustion (SPM) (2026-11-09; answered)
 
-#### Q23 — Out-of-memory, free-list grow, partial render, ZS backing (answered in `partial-render-spm.md`, Q28, Q30; implemented E037–E049 except on-demand ZS backing)
+#### Q23 — Out-of-memory, free-list grow, partial render, ZS backing (answered in `partial-render-spm.md`, Q28, Q30; implemented E037–E049, on-demand ZS backing in E052 and E056)
 
 `partial-render-spm.md` gives the protocol but no registers:
 - **Detecting OOM:** `PM_OUT_OF_MEMORY` (bit 7, `MTS_DM2`). How does the firmware tell
@@ -1280,7 +1280,7 @@ deallocation" for a partial render.
   `freelist_hwr_snapshot[]` and send in `FREELISTS_RECONSTRUCTION`, and what does it do
   on the reply?
 
-### D. Preemption (2026-11-09; answered, not implemented)
+### D. Preemption (2026-11-09; answered and implemented)
 
 #### Q24 — Context store and resume (CDM, TA, 3D) (answered in `scheduler.md` and `kick-compute-and-3d.md`; implemented: fragments in E056 and E057, compute in E092, geometry in E058 and E095)
 
@@ -1309,7 +1309,7 @@ deallocation" for a partial render.
 | Q1 MTS init / event routing | `MTS_DMn_INTERRUPT_ENABLE` (DM0 `0x89200`, DM2 `0xA0`, DM3 `0x08`, DM4 `0x04`), `EVENT_ENABLE = 0`, `INTCTX = 0xFFFF`, `BGCTX = 1`. **Implemented**, but see Q9. | `docsClean/boot-gpu-init.md` B/C; [E011](logRefs/36.29.52.182/E011-event-enable-0x0128.md) |
 | Q2 device info | values of the open image (SLC 16 KiB, 6 ERNs, `LAYOUT_MARS`, `XE_MEMORY_HIERARCHY`, …). **Implemented** in `tools/mkfw.py`. | `docsClean/memory-model.md`; [E001](logRefs/36.29.52.182/E001-sys-bus-secure-reset.md) |
 | Q3 remap order | low word, high word, read back the high word. **Implemented.** | `docsClean/memory-model.md` |
-| Q4 geometry register set | `rogue_fwif_geom_regs` field → `CR[set+0xC..]` mapping | `docsClean/kick-geometry-ta.md` (not implemented yet) |
+| Q4 geometry register set | `rogue_fwif_geom_regs` field → `CR[set+0xC..]` mapping. **Implemented.** | `docsClean/kick-geometry-ta.md`; [E028](logRefs/36.29.52.182/E028-ta-kick-bringup.md) |
 | Q5 3D start | RMW `ISP_RENDER \| 0x10`, readiness `(ISP_RENDER & 3) == 3`. Tried for TQ, see Q8. | `docsClean/kick-compute-and-3d.md` |
 | Q6 dust power | firmware-controlled: `0x0050` mask, `0x0038` request plus `POWER_COMPLETE` poll. **Implemented** at boot; per job only with `POW_RASCALDUST`, which mainline does not set. | `docsClean/boot-gpu-init.md` D |
 | Q8 TQ_3D start | second launch write `BCAST[0x0F00] = 1`, mandatory BIF gate, `0x06B0` not written, completion on `PIXELBE_END_RENDER`. **Implemented: the pipe starts.** Output is still wrong, see Q12. | `docsClean/kick-compute-and-3d.md`; [E017](logRefs/36.29.52.182/E017-tq3d-launch-fault-at-zero.md) |

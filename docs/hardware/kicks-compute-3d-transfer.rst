@@ -25,7 +25,7 @@ Common kick skeleton
    8. Trace entry + arm watchdog + record DM state
    9. TRIGGER (last write):
         TA:   CR[0x0400] = 1
-        CDM:  BCAST[0x0478] = 1
+        CDM:  BCAST[0x0478] = 1   (CR[0x0490] = 1 on resume)
         3D:   BCAST[0x0F00] = 1   (ISP_RENDER left at 0; |= 0x10 on resume only)
         TQ:   BCAST[0x0F08] = isp_render ; then BCAST[0x0F00] = 1
   10. ON COMPLETION:
@@ -53,8 +53,9 @@ Verified in :exp:`E013`, :exp:`E019`, :exp:`E021`, :exp:`E023`:
      - 64-bit ``cdm_ctrl_stream_base``, ``tpu_border_colour_table``,
        ``cdm_context_state_base_addr`` (from ``rogue_fwif_cmd_compute``)
    * - C
-     - Snapshot buffer ``[spec]``
-     - Context-switch resume only (unused when CSW flags are 0)
+     - ``CR[0x04D8/DC]``, ``CR[0x04E0]``
+     - Only to resume a stored job: the state buffer (A or B) and ``cdm_resume_pds1``; then
+       invalidate the MMU caches (:exp:`E092`)
    * - D
      - Trace ``MAIN_122``, ``ROGUE_CR_TIMER``
      - Arm DM 4 watchdog; poke ``MTS_SCHEDULE = 0``
@@ -65,7 +66,7 @@ Verified in :exp:`E013`, :exp:`E019`, :exp:`E021`, :exp:`E023`:
    * - F
      - ``BCAST[0x0478] = 1``
      - **CDM run trigger** (last write); completes on
-       ``EVENT_STATUS.COMPUTE_FINISHED`` (bit 2)
+       ``EVENT_STATUS.COMPUTE_FINISHED`` (bit 2). A resumed job uses ``CR[0x0490] = 1``
 
 * **Unused fields on BXE-2-32**: ``tpu`` (BRN 49927), ``cdm_item``
   (``COMPUTE_MORTON_CAPABLE``), ``compute_cluster`` (``CLUSTER_GROUPING``),
@@ -78,8 +79,8 @@ Verified in :exp:`E013`, :exp:`E019`, :exp:`E021`, :exp:`E023`:
 Fragment kick (3D / DM 3)
 =========================
 
-Verified for colour and depth/stencil renders under ``-DEXP_TA``
-(:exp:`E036`–:exp:`E040`, :dc:`kick-compute-and-3d`):
+Verified for colour and depth/stencil renders
+(:exp:`E036`–:exp:`E045`, :dc:`kick-compute-and-3d`):
 
 A. Preconditions
 ----------------
@@ -120,17 +121,29 @@ B–D. ISP, ZLS, MSAA and PBE registers (broadcast)
      - Target pixel max & macrotile size (do **not** put ``mtile_stride`` in
        ``0x0F18``, :exp:`E039`)
    * - ``0x0F28``
-     - ``4 * hwrtdata_common.mtile_stride``
-     - ``0x10`` for 64×64, ``0x40`` for 256×256 (:exp:`E038`, ``[spec]`` Q16l)
+     - ``hwrtdata_common.rgn_header_size``
+     - ``0x10`` for 64×64, ``0x40`` for 256×256 (:exp:`E038`)
    * - ``0x0F30`` / ``0x0F38``
      - ``isp_aa`` / ``isp_ctl``
      - ``0x0F38`` reverts to ``0x21000`` after render
    * - ``0x0F80`` / ``0x0F88``
      - ``isp_bgobjdepth`` / ``isp_bgobjvals``
      - ``0x0F88`` reverts to ``0x200`` after render
-   * - ``0x0FA0`` / ``0x0FA8``
-     - ``multi_sample_ctl`` / ``flipped_multi_sample_ctl``
-     - Observed ``0x88``; required for ``point_list.45`` (:exp:`E038`)
+   * - ``0x0FA8``
+     - ``multi_sample_ctl``, or ``flipped_multi_sample_ctl``
+     - For 2 samples or more. ``0x0FA0`` is for one sample, a unit default (``0x88``; Q52)
+   * - ``0x0FC0`` / ``0x0FC4``
+     - ``isp_oclqry_base``
+     - Only with an occlusion query (Q32, :exp:`E045`)
+   * - ``0x0FD8``
+     - ``min(((isp_ctl >> 12) & 0xF) + 1, 2)``
+     - Tiles in flight, as in a transfer
+   * - ``0x03D8`` / ``0x03E0``
+     - Layer / ``1`` for the last one, else ``0``
+     - Renders with layers: one launch for each layer. ``0`` keeps the pages of the PM (Q33, :exp:`E045`)
+   * - ``0x01C0``
+     - ``1`` in a partial render, else ``0``
+     - Q30, :exp:`E049`
    * - ``0x0FB0/B4`` / ``0x0FB8/BC``
      - ``isp_scissor_base`` / ``isp_dbias_base``
      - 64-bit scissor & depth-bias bases
@@ -167,14 +180,14 @@ F. Trigger and resume
 * Resuming a stored context (``ROGUE_FWIF_CONTEXT_FLAGS_NEED_RESUME``):
   reload per-core saved state into ``CR[0x1020]``, set
   ``ROGUE_CR_ISP_RENDER |= 0x10``, reload ``CR[0x0298]``/``0x01C8``, then
-  launch with ``BCAST[0x0F00] = 1`` ``[spec]``.
+  launch with ``BCAST[0x0F00] = 1`` (:exp:`E090`).
 * **Unused** ``FRAG_PR``: when geometry finishes without OOM, the ``FRAG_PR``
   entry sitting ahead of ``FRAG`` in the fragment cCCB is skipped without
   launching the 3D pipe — its ``read_offset`` advances and its trailing UFO
   updates still run (``[spec]`` Q16m).
 
-Input-attachment subpasses ``[open]``
--------------------------------------
+Input-attachment subpasses
+--------------------------
 
 Multi-subpass render passes (such as
 ``dEQP-VK.renderpasses.renderpass1…d32_sfloat.input.clear.dont_care.draw``)
@@ -183,7 +196,8 @@ region headers at ``+0x80``, with its own MLIST, VDM stream and PM
 catalogues, using ``CONTEXT_PB_BASE = 0`` shared-PB mode). A fault at VA
 ``0x2000`` decodes as ``TAG_ID = 0x25`` (**IPF control request**) reading an
 invalid region-header, MLIST or catalogue base (:dc:`input-attachment-dump`,
-:exp:`E039`, :exp:`E040`).
+:exp:`E039`, :exp:`E040`). The cause was the MMU of the PM, which kept the addresses of the first
+HWRTData. It is now invalidated when the HWRTData changes (:exp:`E043`).
 
 Transfer kick (``TQ_3D`` / DM 3)
 ================================
@@ -313,15 +327,17 @@ verified in :exp:`E023`). All writes are broadcast:
      - ``SLC_CTRL_FLUSH_INVAL = 8`` (``DM_COMPUTE``), poll ``SLC_STATUS0``
        bit 2
 
-A geometry variant also exists (``0x0688 = 1``, ``0x0668 = 5``, SLC
-``DM_TA``) ``[spec]``.
+Geometry (DM 2) uses the steps of compute, and the barrier of step 8, with ``0x0688 = 1``,
+``0x0668 = 5``, ``0x1608 = 0x10001``, ``MCU_FENCE = 0x080_00000000``, ``0x1720 = 0x27`` and
+``SLC_CTRL_FLUSH_INVAL = 2`` (``DM_TA``) (:exp:`E042`).
 
-Context switching (preemption) and overlap rules ``[spec]``
-===========================================================
+Context switching (preemption) and overlap rules
+================================================
 
 Preemption only occurs when OS config flags enable it
 (``ROGUE_FWIF_INICFG_OS_CTXSWITCH_{FRAG,CDM,GEOM,TDM}_EN``; mainline leaves
-all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Observed behaviour on BXE-2-32 (:dc:`scheduler` Q24):
+all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Behaviour on the BXE-2-32 (:dc:`scheduler` Q24,
+:exp:`E090`, :exp:`E092`, :exp:`E095`):
 
 * **Fragment (DM 3)**: store requested via ``BCAST[0x1000] = 1`` while
   ``(ISP_RENDER & 3) != 3``; completes on normal ``PIXELBE_END_RENDER``, sets
@@ -336,7 +352,8 @@ all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Observed behaviour o
 * **Layers**: a render with several layers stops inside a layer, and goes on
   there. Before the next layer, the state of the resumed one is cleared
   (``CR_ISP_RENDER``, ``0x0298``, ``0x01C8``).
-* **Compute (DM 4)**: no new workgroup starts, and those that run go to their
+* **Compute (DM 4)**: store requested via ``BCAST[0x0488] = 1``; ``0x04A0`` then has bit 0 (done) and
+  bit 1 (stored). No new workgroup starts, and those that run go to their
   end, so the wait depends on their length. Only the shared registers are saved, by
   a program of the host. With a Mesa without
   ``patchs-bug-fix/12-compute-context-store`` this program faults at ``0xD0``
