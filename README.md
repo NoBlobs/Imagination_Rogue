@@ -45,7 +45,7 @@ Both GPUs, unless noted:
 | Hardware recovery (HWR) | works, also for errors of the parameter manager: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
 | Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
-| Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental` and, for compute, our Mesa. With fragments and compute (`ctx_switch=0xC`), @@R@@ |
+| Preemption (context switch) | works for fragments and compute, and is on by default with our kernel patches (`ctx_switch=0xC` of `patchs/patchs-linux/patchs-experimental`). **Compute needs our Mesa**: with another one, load `powervr` with `ctx_switch=0x4`. Both of our suites pass on the BXE-2-32 ([E092](docs/logRefs/36.29.52.182/E092-compute-preemption.md)); not tested on the BXM-4-64 |
 
 Known problems:
 

@@ -321,7 +321,7 @@ Context switching (preemption) and overlap rules ``[spec]``
 
 Preemption only occurs when OS config flags enable it
 (``ROGUE_FWIF_INICFG_OS_CTXSWITCH_{FRAG,CDM,GEOM,TDM}_EN``; mainline leaves
-all at ``0``). Observed behaviour on BXE-2-32 (:dc:`scheduler` Q24):
+all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Observed behaviour on BXE-2-32 (:dc:`scheduler` Q24):
 
 * **Fragment (DM 3)**: store requested via ``BCAST[0x1000] = 1`` while
   ``(ISP_RENDER & 3) != 3``; completes on normal ``PIXELBE_END_RENDER``, sets

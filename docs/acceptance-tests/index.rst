@@ -46,7 +46,7 @@ State on 2026-12-25
      - BXE-2-32 (K1)
      - BXM-4-64 (K3)
    * - testGpuFwVulkan
-     - 89 of 89 pass, 63 of them in ``all``
+     - 90 of 90 pass, 63 of them in ``all``
      - 61 of 61 pass, with version 0.4 and an older firmware
    * - testGpuFwLinuxPvr
      - 112 of 113 pass; ``sys-suspend`` cannot run on this board

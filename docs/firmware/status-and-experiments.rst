@@ -33,7 +33,7 @@ What works
      - :exp:`E019`, :exp:`E043`, :exp:`E070`, :exp:`E074`, :exp:`E084`,
        :exp:`E085`, :exp:`E086`, :exp:`E093`
    * - Preemption of fragments and compute
-     - :exp:`E090`, :exp:`E092`; off by default
+     - :exp:`E090`, :exp:`E092`; on by default with the patches for Linux. Not run on the BXM-4-64
    * - Statistics, HWR log, time correlation, timestamps
      - :exp:`E025`, :exp:`E072`
    * - ``testGpuFwVulkan all``
@@ -74,7 +74,8 @@ Still different on the BXM-4-64:
 
 Not measured: the clock of the GPU of the K3. The mainline driver doesn't change
 it, and it was only measured on the K1 (:exp:`E046`, :exp:`E055`). There, every suite passes at
-307.2 and 819.2 MHz, and 1 GHz corrupts data (:exp:`E091`), so the device tree of our
+307.2 and 819.2 MHz, and 1 GHz corrupts data (:exp:`E091`) unless the core gets more
+voltage than its documents allow (:exp:`E094`), so the device tree of our
 kernel sets 819.2 MHz.
 
 Clean-room rules

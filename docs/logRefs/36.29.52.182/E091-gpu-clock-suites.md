@@ -15,7 +15,7 @@ firmware of November, few tests, and without a record of the voltage. Does every
 
 - **819.2 MHz: everything passes**, as at 307.2 MHz.
 - **819.2 MHz with the core at 0.95 V: everything passes too.**
-- **1 GHz: corrupts data, also with 1.05 V.** It is not usable on this board.
+- **1 GHz: corrupts data, also with 1.05 V.** It is not usable on this board. With 1.10 V, above the limit of the documents, it has no error ([E094](E094-1ghz-core-voltage.md)).
 
 | Suite | 307.2 MHz ([E090](E090-fragment-preemption-suites.md)) | 819.2 MHz |
 |---|---|---|
@@ -59,10 +59,13 @@ The same two tests that failed in E046, with the CPU at 1.6 GHz (`performance`) 
 
 - No document found names a supply for the GPU alone. The K1 datasheet has one digital core supply, `VCC_M1`. In the reference schematic of the hardware design guide,
   BUCK1 and BUCK2 of the PMIC are joined to one supply of 0.9 V (`CORE_0V9`), with the feedback of BUCK1 only, and every other output is for something else. That the GPU uses it is
-  a **deduction**, and the schematic of the Banana Pi itself was not checked.
+  a deduction here; [E094](E094-1ghz-core-voltage.md) confirms it with a test. The schematic of the Banana Pi itself was not checked.
+- The public K1 User Manual fits this. `VCC_M1` is the only supply pin for digital logic of the core, and the GPU is a power domain behind a switch (`GPU_SLEEP1`, `GPU_SLEEP2`
+  in `PMU_GPU_PWR_CTRL`), like the CPU cores and the VPU. It gives no voltage for the GPU alone, and no table of voltage by frequency. The power domain driver only moves these bits.
 - The mainline kernel changes it with the CPU: 0.95 V up to 1.23 GHz, 1.05 V at 1.6 GHz.
-- The documents do not agree on the limit: 1.05 V in the design guide, but 1.0 V recommended and 1.035 V absolute maximum in the datasheet. We did not go above
-  1.05 V.
+- The documents do not agree on the limit: 1.05 V in the design guide, but 0.85 to 1.0 V recommended and 1.035 V absolute maximum in the datasheet and in
+  the user manual. This experiment did not go
+  above 1.05 V.
 - The datasheet gives the GPU up to 819 MHz.
 
 ## Time

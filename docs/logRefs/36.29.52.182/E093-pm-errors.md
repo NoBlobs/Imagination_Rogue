@@ -36,7 +36,14 @@ In the trace of the first error, the reset starts 0.2 ms after the limit of the 
 
 ## Tests
 
-@@T093@@
+The final firmware (sha256 `86a010c618d2301d…`), with preemption of fragments and compute (`ctx_switch=0xC`) and the GPU at 819.2 MHz:
+
+- testGpuFwVulkan: **90 of 90** pass, 63 of them in `all`.
+- testGpuFwLinuxPvr: **112 of 113** pass; `sys-suspend` can't run on this board. `soak` did 8918 rounds in 600 s with 106623 checks. `fuzz-stream` passes 40 of 40 runs, `pm-load` 25 of 25.
+- The recoveries of testGpuFwLinuxPvr also pass with the test firmware whose GPU resets always fail, which end in a GPU restart.
+- No warning in the kernel log.
+
+testGpuFwVulkan got the clock from a test module, testGpuFwLinuxPvr from the device tree ([E091](E091-gpu-clock-suites.md)).
 
 ## Not tested
 

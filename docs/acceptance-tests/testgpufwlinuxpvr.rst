@@ -35,15 +35,15 @@ Results
 BXE-2-32
 --------
 
-Run on 2026-12-25 with the firmware v1.2 (sha256 ``9d27b85e2fc5891f…``) and Linux
+Run on 2026-12-26 with the firmware v1.2 (sha256 ``86a010c618d2301d…``) and Linux
 ``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository and the two test patches of the
 suite. The recordings were made on the board, of ``testGpuFwVulkan`` ``multiframe`` and ``pre-cdm``.
-The preemption of fragments was on (``ctx_switch=0x4``, :exp:`E090`). Without it, the suite had the same result
-with the firmware before the overlap rules (:exp:`E086`).
+The preemption of fragments and compute was on (``ctx_switch=0xC``, :exp:`E092`), and the device tree set the GPU to
+819.2 MHz. Older firmwares had the same result without preemption (:exp:`E086`) and with that of the fragments only
+(:exp:`E090`).
 
-**112 of the 113 tests pass**, without a warning in the kernel log, at 307.2 MHz and at 819.2 MHz
-(:exp:`E091`). ``sys-suspend`` did not run: the board
-has no alarm that wakes it up.
+**112 of the 113 tests pass**, without a warning in the kernel log. ``sys-suspend`` did not run: the
+board has no alarm that wakes it up.
 
 .. list-table::
    :header-rows: 1
@@ -84,7 +84,7 @@ has no alarm that wakes it up.
      - ``fuzz-stream``, 40 runs: 800 replays with mutated registers
    * - ``stress``
      - 1/1
-     - ``soak``: 600 s, 7678 rounds, 90535 checks, no leak
+     - ``soak``: 600 s, 8918 rounds, 106623 checks, no leak
 
 The group ``hwr`` also passes with the test firmware whose recoveries all fail and end in a GPU restart
 (``TEST_FW_GPU_RESTART_ON_HWR``, :exp:`E086`).

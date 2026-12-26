@@ -99,5 +99,6 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E091](E091-gpu-clock-suites.md) | 2026-12-25 | Does everything pass with the GPU at 819.2 MHz? Is 1 GHz usable at 1.05 V? | 819.2 MHz: yes, all of the suites, with the core at 1.05 V and at 0.95 V, up to 2.67 times faster. 1 GHz: no, single bits are wrong |
 | [E092](E092-compute-preemption.md) | 2026-12-26 | Does the store of a compute context work with the corrections of Q58? | Yes, with three more in our Mesa. An urgent dispatch waits for 2.8 ms and not 1445 ms, if the workgroups are short |
 | [E093](E093-pm-errors.md) | 2026-12-26 | Does the firmware recover at once from an error of the parameter manager? | Yes, from both errors that we caused. The renders next to it are right |
+| [E094](E094-1ghz-core-voltage.md) | 2026-12-26 | Does 1 GHz work with a higher core voltage? Does the GPU use the supply of the CPU? | Yes to both: no error at 1.10 V, wrong bits again at 1.05 V. But 1.10 V is above the limit of the documents, so 819.2 MHz stays |
 
 The raw data is in [data/](data/).

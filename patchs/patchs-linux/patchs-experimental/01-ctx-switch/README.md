@@ -7,7 +7,7 @@
 
 Mainline leaves `rogue_fwif_osdata.fw_os_config_flags` at 0, so the firmware never turns on the
 context switch (preemption) on any data master. This patch creates the `ctx_switch` parameter
-(default 0) and writes its value to that field, masked with `ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL`:
+(default `0xC`, fragment and compute) and writes its value to that field, masked with `ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL`:
 
 | Bit | Data master | Macro |
 |---|---|---|
@@ -17,6 +17,15 @@ context switch (preemption) on any data master. This patch creates the `ctx_swit
 | `0x8` | compute (CDM) | `ROGUE_FWIF_INICFG_OS_CTXSWITCH_CDM_EN` |
 
 The macros and the field already exist in v7.4; only something to write to it was missing.
+
+## The default
+
+It was 0 until 2026-12-26. It is `0xC` since both of our suites and the CTS sample pass with it on the BXE-2-32
+([E092](../../../../docs/logRefs/36.29.52.182/E092-compute-preemption.md)). The BXM-4-64 has not run it.
+
+- Compute needs `patchs-bug-fix/12-compute-context-store` in Mesa. Without it, use `ctx_switch=0x4`, or the first store loses the device.
+- Geometry is off: the suites of today have not run with it.
+- `ctx_switch=0` gives the behaviour of mainline.
 
 ## Result on the BPI-F3 (E060, free firmware, default build)
 

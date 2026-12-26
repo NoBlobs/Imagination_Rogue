@@ -112,7 +112,7 @@ Tests
      - ``hwr-lockup``, ``hwr-frag``, ``hwr-fault``, ``hwr-3d-fault``, and others
      - Recovery from endless shaders and page faults. Then new devices have to work
    * - ``prio``
-     - ``prio-3d``, ``prio-ta``, ``prio-cdm``
+     - ``prio-3d``, ``prio-ta``, ``prio-cdm``, ``prio-cdm-shared``
      - A long job of low priority, with short ones of high priority next to it. With
        ``--require-preempt``, a late one is a failure
 
@@ -126,17 +126,21 @@ BXE-2-32
    :widths: 24 76
 
    * - Date
-     - 2026-12-25
+     - 2026-12-26
    * - Board
      - Banana Pi BPI-F3 (SpacemiT K1)
    * - Firmware
-     - v1.2 of this repository (sha256 ``9d27b85e2fc5891f…``)
+     - v1.2 of this repository (sha256 ``86a010c618d2301d…``)
    * - Kernel
      - ``7.4.0-00022-gc83ecaf35c99``, with ``patchs/patchs-linux``
    * - Mesa
      - ``f725b21c8d5`` with all of ``patchs/patchs-mesa`` (``--exp all``)
+   * - GPU clock
+     - 819.2 MHz
+   * - Preemption
+     - Fragments and compute (``ctx_switch=0xC``)
 
-All of the 89 tests pass. ``all``: **63 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
+All of the 90 tests pass. ``all``: **63 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
 in the kernel log.
 
 .. list-table::
@@ -169,7 +173,7 @@ in the kernel log.
      - 3/3
      - 7/7
 
-The other 26 are not in ``all``. They pass too:
+The other 27 are not in ``all``. They pass too:
 
 .. list-table::
    :header-rows: 1
@@ -190,17 +194,16 @@ The other 26 are not in ``all``. They pass too:
    * - ``contexts-many``, ``xfer-crowd``, ``kill-busy``
      - 20 and 12 devices at once, and 8 processes killed while their jobs run
    * - the other ``bench-*`` (7)
-     - The time of small and of long jobs. A small dispatch takes 0.8 ms from the submission to the
-       fence, a render 2.2 ms, a copy 0.7 ms; 0.9 ms more when the GPU was powered off
-   * - ``prio-3d``, ``prio-ta``, ``prio-cdm``
-     - The results are right. There is no preemption by default, so work of high priority waits for
-       the job that runs: 1.4 s at worst here
+     - The time of small and of long jobs. At 307.2 MHz, a small dispatch takes 0.8 ms from the
+       submission to the fence, a render 2.2 ms, a copy 0.7 ms; 0.9 ms more when the GPU was powered off
+   * - ``prio-3d``, ``prio-ta``, ``prio-cdm``, ``prio-cdm-shared``
+     - The results are right. With preemption, an urgent render waits for 0.1 s at worst, and an urgent
+       dispatch for 2 ms if the long job has short workgroups (:exp:`E092`)
 
-All of the 89 tests also pass with preemption of the fragments (``ctx_switch=0x4``). The worst wait of
-``prio-3d`` is 0.1 s then (:exp:`E090`).
-
-These runs had the GPU at 307.2 MHz. All of the 89 tests also pass at 819.2 MHz, where long jobs are up
-to 2.67 times faster (:exp:`E091`).
+Our kernel turns this preemption on by default. The 89 tests of the version before, without ``prio-cdm-shared``, passed without it at
+307.2 MHz (firmware ``9d27b85e2fc5891f…``) and with ``ctx_switch=0x4`` at 307.2 and 819.2 MHz (:exp:`E090`,
+:exp:`E091`). Without preemption, work of high priority waits for the job that runs, 1.4 s at worst. Long jobs are up to 2.67 times
+faster at 819.2 MHz.
 
 BXM-4-64
 --------

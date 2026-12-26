@@ -6,11 +6,15 @@ Subject: [PATCH] drm/imagination: Add ctx_switch module parameter
 
 The driver leaves rogue_fwif_osdata.fw_os_config_flags at 0, so the
 firmware never enables context switching (preemption) for any data
-master. Add a ctx_switch module parameter, 0 by default, whose value is
-written to fw_os_config_flags, masked with
-ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL:
+master, and urgent work waits for the job that runs. Add a ctx_switch
+module parameter, whose value is written to fw_os_config_flags, masked
+with ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL:
 
   0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute
+
+The default is 0xc, fragment and compute. Compute needs a Mesa whose
+programs for the context store are right; with one that lacks the fix, the
+first store loses the device. Use ctx_switch=0x4 there.
 
 The value is read once, when the firmware's OS data is initialised at
 probe, so it is a load-time parameter (0400).
@@ -21,26 +25,27 @@ the right interface for this policy.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
- drivers/gpu/drm/imagination/pvr_fw.c | 6 ++++++
- 1 file changed, 6 insertions(+)
+ drivers/gpu/drm/imagination/pvr_fw.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
 
 diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
 index c7988278df3f..f824eeb4e2b6 100644
 --- a/drivers/gpu/drm/imagination/pvr_fw.c
 +++ b/drivers/gpu/drm/imagination/pvr_fw.c
-@@ -307,6 +307,11 @@ fw_osinit_init(void *cpu_ptr, void *priv)
+@@ -307,6 +307,12 @@ fw_osinit_init(void *cpu_ptr, void *priv)
  	rogue_fwif_compchecks_bvnc_init(&fwif_osinit->rogue_comp_checks.fw_bvnc);
  }
  
-+static unsigned int pvr_ctx_switch;
++static unsigned int pvr_ctx_switch = ROGUE_FWIF_INICFG_OS_CTXSWITCH_FRAG_EN |
++				      ROGUE_FWIF_INICFG_OS_CTXSWITCH_CDM_EN;
 +module_param_named(ctx_switch, pvr_ctx_switch, uint, 0400);
 +MODULE_PARM_DESC(ctx_switch,
-+		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; default 0 = off)");
++		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; 0 = off; default 0xc)");
 +
  static void
  fw_osdata_init(void *cpu_ptr, void *priv)
  {
-@@ -315,6 +320,7 @@ fw_osdata_init(void *cpu_ptr, void *priv)
+@@ -315,6 +321,7 @@ fw_osdata_init(void *cpu_ptr, void *priv)
  	struct pvr_fw_mem *fw_mem = &pvr_dev->fw_dev.mem;
  
  	pvr_fw_object_get_fw_addr(fw_mem->power_sync_obj, &fwif_osdata->power_sync_fw_addr);

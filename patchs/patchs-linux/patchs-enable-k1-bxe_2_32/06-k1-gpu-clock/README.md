@@ -23,9 +23,21 @@ framework applies them when `powervr` probes.
 | **819.2 MHz** (`pll1_d3_819p2`) | pass | pass |
 | 1 GHz | not tested | **corrupts data** |
 
+At 1.10 V, 1 GHz has no errors ([E094](../../../../docs/logRefs/36.29.52.182/E094-1ghz-core-voltage.md)), but that is above the limit of the documents of the K1.
+
 Long jobs are about 2.6 times as fast as at 307.2 MHz. The tests are in
 [E091](../../../../docs/logRefs/36.29.52.182/E091-gpu-clock-suites.md) and the first ones in
 [E046](../../../../docs/logRefs/36.29.52.182/E046-gpu-clock.md).
+
+## Booted
+
+On 2026-12-26, on the BPI-F3, with the device tree of this patch: 307.2 MHz before `powervr` probes, 819.2 MHz after it, and also after the GPU was powered off and on again.
+`prio-3d`, `prio-cdm-shared`, `prio-mix`, `stress`, `xfer` and `bench-hw` of testGpuFwVulkan pass.
+
+## Fixed clock
+
+Nothing changes the clock with the load: `powervr` has no devfreq, and the firmware only learns the rate from the host. An idle GPU is powered off. The device tree has no supply for the GPU,
+because it shares the supply of the CPU ([E094](../../../../docs/logRefs/36.29.52.182/E094-1ghz-core-voltage.md)), which the kernel keeps at 0.95 V or more.
 
 ## Not tested
 

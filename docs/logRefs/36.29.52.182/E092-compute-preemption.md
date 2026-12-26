@@ -48,10 +48,28 @@ the state of the context. A host that gives no B gets A always.
 
 ## Tests
 
-@@T092@@
+The final firmware (sha256 `86a010c618d2301d…`), with preemption of fragments and compute (`ctx_switch=0xC`) and the GPU at 819.2 MHz:
+
+- testGpuFwVulkan: **90 of 90** pass, 63 of them in `all`.
+- testGpuFwLinuxPvr: **112 of 113** pass; `sys-suspend` can't run on this board. `soak` did 8918 rounds in 600 s with 106623 checks. `fuzz-stream` passes 40 of 40 runs, `pm-load` 25 of 25.
+- The recoveries of testGpuFwLinuxPvr also pass with the test firmware whose GPU resets always fail, which end in a GPU restart.
+- No warning in the kernel log.
+
+testGpuFwVulkan got the clock from a test module, testGpuFwLinuxPvr from the device tree ([E091](E091-gpu-clock-suites.md)).
+
+With `--require-preempt`, `prio-3d` passes 3 of 3 (worst wait 90 to 93 ms) and `prio-cdm-shared` 3 of 3 (1.9 to 2.2 ms). The three programs of Mesa for Vulkan 1.4 pass too (`vk1.4-test`,
+`vk1.4-options`, `perf-test`).
+
+The sample of the conformance tests (CTS), 10046 cases with the same settings: 1964 pass, 8082 are not supported, none fails. All of the 99 supported cases of interpolation pass too.
+
+## The default
+
+After these tests, our kernel patch turns fragments and compute on by default (`ctx_switch=0xC`). With that driver, loaded without the parameter: `all` passes
+63 of 63, `prio-3d` and `prio-cdm-shared` pass 3 of 3 each with `--require-preempt`, and `prio-mix` passes. With `ctx_switch=0`, `prio-3d` waits for 1.4 s at worst again, so the parameter still
+turns it off. No warning in the kernel log.
 
 ## Not tested
 
 - The BXM-4-64: the firmware builds, but did not run there.
 - GPUs that need the software fence (GX6250, GX6650, BXM-8-256, AXM-8-256): the program for them is as before.
-- A Mesa without the patch still faults at the first store. The kernel can't tell, so `ctx_switch` stays 0 by default.
+- A Mesa without the patch still faults at the first store. The kernel can't tell which Mesa runs, so such a system needs `ctx_switch=0x4` or `0`.

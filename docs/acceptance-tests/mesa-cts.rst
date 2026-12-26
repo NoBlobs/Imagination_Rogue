@@ -80,10 +80,10 @@ run.
 BXE-2-32
 --------
 
-A sample of 2026-12-25 with the firmware v1.2 (sha256 ``9d27b85e2fc5891f…``), Linux
+A sample of 2026-12-26 with the firmware v1.2 (sha256 ``86a010c618d2301d…``), Linux
 ``7.4.0-00022-gc83ecaf35c99`` with the patches of this repository, and Mesa ``f725b21c8d5`` with all of
 the patches (``--exp all``). VK-GL-CTS 1.4.7.2, one case of each 320 of ``vk-default``. The preemption of
-fragments was on (``ctx_switch=0x4``, :exp:`E090`).
+fragments and compute was on (``ctx_switch=0xC``, :exp:`E092`), with the GPU at 819.2 MHz.
 
 .. list-table::
    :header-rows: 1
@@ -100,12 +100,13 @@ fragments was on (``ctx_switch=0x4``, :exp:`E090`).
      - 0
      - 0
 
-Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were supported passed.
-The GPU was at 307.2 MHz; the sample has the same result at 819.2 MHz (:exp:`E091`).
+The firmware before this one had the same result with the preemption of fragments only, at 307.2 MHz (:exp:`E090`) and
+at 819.2 MHz (:exp:`E091`). Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were
+supported passed.
 
-Other cases that ran on the same day:
+Other cases:
 
-* 1490 cases with the 4444 formats: 880 pass, 610 are not supported (:exp:`E089`);
+* 1490 cases with the 4444 formats, with the firmware before this one: 880 pass, 610 are not supported (:exp:`E089`);
 * 271 cases of interpolation with several samples: 99 pass, 172 are not supported. 7 of them failed before
   ``11-centroid`` (:exp:`E087`).
 

@@ -25,9 +25,9 @@ diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/
 index f824eeb4e2b6..06b2ca35227a 100644
 --- a/drivers/gpu/drm/imagination/pvr_fw.c
 +++ b/drivers/gpu/drm/imagination/pvr_fw.c
-@@ -312,6 +312,11 @@ module_param_named(ctx_switch, pvr_ctx_switch, uint, 0400);
+@@ -313,6 +313,11 @@ module_param_named(ctx_switch, pvr_ctx_switch, uint, 0400);
  MODULE_PARM_DESC(ctx_switch,
- 		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; default 0 = off)");
+ 		 "Firmware context switch (preemption) per data master: OR of 0x1 TDM, 0x2 geometry, 0x4 fragment, 0x8 compute (ROGUE_FWIF_INICFG_OS_CTXSWITCH_*_EN; 0 = off; default 0xc)");
  
 +static unsigned int pvr_hcs_deadline_ms;
 +module_param_named(hcs_deadline_ms, pvr_hcs_deadline_ms, uint, 0400);
@@ -37,7 +37,7 @@ index f824eeb4e2b6..06b2ca35227a 100644
  static void
  fw_osdata_init(void *cpu_ptr, void *priv)
  {
-@@ -416,6 +421,8 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
+@@ -417,6 +422,8 @@ fw_runtime_cfg_init(void *cpu_ptr, void *priv)
  
  	/* Keep watchdog timer disabled. */
  	runtime_cfg->wdg_period_us = 0;
