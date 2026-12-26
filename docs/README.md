@@ -24,7 +24,7 @@ docs/
 ├── firmware-source/     reference generated from the /** */ comments in src/ (Hawkmoth)
 ├── logRefs/<b.v.n.c>/   experiment log per GPU (E001…), raw dumps in logRefs/<b.v.n.c>/data/
 ├── questions.md         questions for the clean-room spec maintainer (dirty team)
-├── steps.md             roadmap: the remaining steps to finish the firmware
+├── steps.md             what is left to finish the firmware
 ├── conf.py              Sphinx configuration (Read the Docs theme + dark mode)
 ├── Makefile             build entry points
 └── requirements.txt     Python packages for the build (Sphinx, RTD theme, dark mode)

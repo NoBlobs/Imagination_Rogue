@@ -17,13 +17,8 @@ the BXM-4-64 yet.
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
-- **Still to implement:**
-  - preemption (Q24, `steps.md` phase 8, optional): the 3D store and resume work (E056,
-    E057, behind `OS_CTXSWITCH_FRAG_EN` or `EXP_CSW_FORCE`), and the CDM store and resume work
-    with our Mesa (E092). The TA store (E058) is implemented and behaves like the original
-    firmware on this host: the TA always finishes before storing;
-  - on-demand `ZSBUFFER_BACKING` (Q23, Q30 item 4): implemented in E052 and revised with
-    the Q41 answer in E056, but the mainline stack never uses it, so it is untested.
+- What is left to do is in [`steps.md`](steps.md). Of the answers here, two are implemented but no real program uses them: the on-demand `ZSBUFFER_BACKING` (Q23, Q30 item 4, Q41;
+  E052, E056), and the store of the geometry (Q24, E058), which always ends before it stores.
 
 Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-core bank and
 `BCAST[x]` the broadcast bank, as in the spec.
@@ -490,7 +485,7 @@ The mainline kernel never fills `pr_buffer_fw_addr[]` (it only sets `frame_num` 
 
 #### Q40 — 3D context store and resume: what is saved, and how a store is told from a normal end? (answered in `05cfa90`: `0x0130` bit 3 and `0x1038` bit 0; `0x1008`, `0x0360`, `0x0370` saved; implemented in E056)
 
-Implementing preemption (`steps.md` phase 8, Q24). [E051](logRefs/36.29.52.182/E051-3d-store-probe.md)
+Implementing preemption (phase 8 of the old roadmap, Q24). [E051](logRefs/36.29.52.182/E051-3d-store-probe.md)
 requested a 3D store on our firmware (`BCAST[0x1000] = 1` while `(ISP_RENDER & 3) != 3`,
 when a higher-priority 3D waited, `testGpuFwVulkan prio-3d`):
 - the low-priority render ended about 40 k timer ticks after the request (instead of
@@ -1284,7 +1279,7 @@ deallocation" for a partial render.
 
 ### D. Preemption (2026-11-09; answered, not implemented)
 
-#### Q24 — Context store and resume (CDM, TA, 3D) (answered in `scheduler.md` and `kick-compute-and-3d.md`; not implemented: `steps.md` phase 8, optional)
+#### Q24 — Context store and resume (CDM, TA, 3D) (answered in `scheduler.md` and `kick-compute-and-3d.md`; implemented: fragments in E056 and E057, compute in E092, geometry in E058)
 
 - **When** does the firmware decide to store a running context (priority of a newly
   ready context, deadline, host request)?

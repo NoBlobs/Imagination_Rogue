@@ -56,7 +56,8 @@ Known problems:
   ([E073](docs/logRefs/36.29.52.182/E073-partial-render-mesa.md)).
 - **A reset takes innocent work with it.** What runs or waits next to the job at fault can be lost, and its application gets
   `VK_ERROR_DEVICE_LOST` ([E085](docs/logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)).
-- **No preemption** by default: work of high priority waits for the job that runs.
+- **No preemption of geometry and transfers:** urgent work waits for the end of that part of the job that runs. With a Mesa without our
+  patches, that of compute must be off too (`ctx_switch=0x4`), or programs lose the device.
 - **BXM-4-64 only**, fixed or changed since the last run on the board, but not tested there yet:
   - a power-off between a geometry and its fragment loses the render
     ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)). The kernel patch
