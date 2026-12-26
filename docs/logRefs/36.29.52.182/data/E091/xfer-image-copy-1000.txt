@@ -1,0 +1,24 @@
+state: performance performance 1600000 1600000 buck1=1050000
+xfer 1: FAIL xfer 247.2 ms 256x256 upload: 1 of 65536 pixels wrong
+xfer 48: FAIL xfer 566.4 ms 256x256 mirrored blit: 1 of 65536 pixels wrong
+xfer 61: FAIL xfer 564.3 ms 256x256 mirrored blit: 1 of 65536 pixels wrong
+xfer 87: FAIL xfer 246.0 ms 256x256 upload: 1 of 65536 pixels wrong
+xfer 99: FAIL xfer 415.5 ms 137x91 mirrored blit: 1 of 12467 pixels wrong
+xfer: 95 of 100
+image-copy 12: FAIL image-copy 168.0 ms array copy L2 (10,11): got 0x68e79792 exp 0x68e7979a
+image-copy 16: FAIL image-copy 174.1 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy 20: FAIL image-copy 168.6 ms R32_UINT->RGBA8 texel 403: got 0x9f5ac400 exp 0x9f5ac408
+image-copy 34: FAIL image-copy 173.0 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy 43: FAIL image-copy 169.3 ms array copy L3 (19,20): got 0x18a11817 exp 0x18a1181f
+image-copy 44: FAIL image-copy 169.2 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy 46: FAIL image-copy 164.8 ms array copy L2 (26,28): got 0x68581e73 exp 0x68581e7b
+image-copy 50: FAIL image-copy 174.2 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy 53: FAIL image-copy 167.0 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy 58: FAIL image-copy 168.1 ms R32_UINT->RGBA8 texel 147: got 0x25733300 exp 0x25733308
+image-copy: 90 of 100
+clock at the end: 1000000000, performance performance 1600000 1600000 buck1=1050000
+  256x256 upload: (138,10) got 6083a874 expected 6883a874
+  256x256 mirrored blit: (89,168) got c110d5ff expected c910d5ff
+  256x256 mirrored blit: (153,148) got 81d0741c expected 89d0741c
+  256x256 upload: (138,10) got 6083a874 expected 6883a874
+  137x91 mirrored blit: (131,48) got 23531b48 expected 2b531b48

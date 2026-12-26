@@ -53,6 +53,10 @@ GPU's DMA view ``0x80000000 → 0x1_00000000``) and enables it in
        status = "disabled";
    };
 
+A later patch, ``06-k1-gpu-clock``, adds ``assigned-clocks`` and
+``assigned-clock-rates = <819200000>``. Without them the GPU stays at the 307.2 MHz
+that it has after reset (:exp:`E091`).
+
 3. ``drm/imagination: add BXE-2-32 (36.29.52.182) as experimental``
 -------------------------------------------------------------------
 

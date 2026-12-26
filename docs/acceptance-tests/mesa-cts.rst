@@ -101,6 +101,7 @@ fragments was on (``ctx_switch=0x4``, :exp:`E090`).
      - 0
 
 Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were supported passed.
+The GPU was at 307.2 MHz; the sample has the same result at 819.2 MHz (:exp:`E091`).
 
 Other cases that ran on the same day:
 

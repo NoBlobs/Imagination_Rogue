@@ -1,0 +1,7 @@
+cpu 1600000 buck1 1050000 gpu 819200000: real 58.500 user 58.337 sys 0.147   Pass (Result comparison and counter values are OK)
+cpu 1228800 buck1 950000 gpu 819200000: real 72.585 user 72.269 sys 0.298   Pass (Result comparison and counter values are OK)
+cpu 1600000 buck1 1050000 gpu 819200000: real 58.698 user 58.474 sys 0.205   Pass (Result comparison and counter values are OK)
+cpu 1228800 buck1 950000 gpu 819200000: real 73.098 user 72.740 sys 0.337   Pass (Result comparison and counter values are OK)
+cpu 1600000 buck1 1050000 gpu 819200000: real 58.638 user 58.430 sys 0.190   Pass (Result comparison and counter values are OK)
+cpu 1228800 buck1 950000 gpu 819200000: real 72.647 user 72.349 sys 0.278   Pass (Result comparison and counter values are OK)
+end: cpu 1600000 1600000 buck1 1050000 gpu 307200000

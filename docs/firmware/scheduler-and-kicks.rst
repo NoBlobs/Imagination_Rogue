@@ -168,7 +168,9 @@ Follows :dc:`kick-compute-and-3d`:
    (``cdm_context_state_base_addr``).
 4. Emit trace ``MAIN_122``.
 5. Write ``CDM_CONTEXT_PDS0/1`` and ``CDM_TERMINATE_PDS/1``
-   (``0x04A8..0x04C0``) from ``fwcomputecontext.ctxswitch_regs``.
+   (``0x04A8..0x04C0``) from ``fwcomputecontext.ctxswitch_regs``. The host gives
+   two store programs, A and B, each with a buffer: the one that the last resume
+   didn't read is used (``CDM_STATE_BUF_B``, :exp:`E092`).
 6. Clear ``COMPUTE_FINISHED``, mark DM 4 busy, and trigger
    ``BCAST[0x0478] = 1`` (always the last write).
 
@@ -226,13 +228,13 @@ old behaviour); developed in :exp:`E027`–:exp:`E041`:
   positions ``0x0FA8`` (normal or flipped), ISP and PBE banks, launches via
   ``ISP_RENDER`` + ``0x0F00 = 1``, waits for ``PIXELBE_END_RENDER`` and
   ``PM_3D_MEM_FREE`` (:exp:`E038`), and writes back updated free-list counts.
-  The wait for ``PM_3D_MEM_FREE`` is bounded by ``PM_3D_MEM_FREE_TIMEOUT_US``
-  (20 ms, :exp:`E066`): a partial render at the free list maximum needs about
-  9 ms, and giving up earlier lets the geometry reload a free list the PM is
-  still writing. A layered render waits for it after every layer, before it
+  The wait for ``PM_3D_MEM_FREE`` is bounded by ``2 * PM_POLL_TICKS`` (130 ms at
+  307.2 MHz, :exp:`E093`): a partial render at the free list maximum needs about
+  9 ms (:exp:`E066`), and giving up earlier lets the geometry reload a free list
+  the PM is still writing. A layered render waits for it after every layer, before it
   launches the next one; otherwise the PM loses pages (:exp:`E068`). If the
   event does not come after a final render, ``pm_3d_timeout()`` makes the PM
-  return the pages (:exp:`E067`).
+  return the pages (:exp:`E067`); if that fails too, the GPU is reset.
 * **PM contexts** (``src/pm.c``, :exp:`E041`): ``pm_slots[]`` records which
   HWRTData and free lists each PM context holds. Before another HWRTData is
   loaded into a context, its live free-list state is stored back

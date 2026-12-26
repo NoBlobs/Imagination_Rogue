@@ -331,8 +331,9 @@ and resumes without faults.
   bug of E037 came from this; a build-time check in `gen_sfids.py` would catch it.
 - **Clock:** done (E055). `gpu_clk` runs at 307.2 MHz (`pll1_d4_614p4` / 2, no OPP
   table in the DT); the firmware follows the rate the host gives it. Running at 819.2 MHz
-  like the oracle is a device-tree change (`pll1_d3_819p2` and the regulator), outside the
-  firmware.
+  like the oracle is a device-tree change (`pll1_d3_819p2`), outside the firmware. Every suite
+  passes at that rate with the core at 1.05 V and at 0.95 V; 1 GHz corrupts data (E091).
+  The patch is `patchs/patchs-linux/patchs-enable-k1-bxe_2_32/06-k1-gpu-clock`.
 
 ---
 

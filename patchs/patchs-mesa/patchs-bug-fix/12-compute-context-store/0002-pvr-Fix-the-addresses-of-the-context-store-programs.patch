@@ -1,0 +1,77 @@
+From aa03ed3d47c254be0f9929e7c6fc6fb9cbb18c20 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 01:00:41 -0300
+Subject: [PATCH] pvr: Fix the addresses of the context store programs
+
+With compute context switching on, the first store ended in a page fault:
+
+ - The shared registers were stored at an address with its two halves
+   swapped. The first DOUTW of the shader expects the low half first.
+ - The upload of the data of a program sets the offset of its code to zero,
+   so the store and the resume had no code. Set the offset after the upload.
+   This came with the conversion of the programs to pdsc.
+
+Fixes: a45a3bf34ef ("pvr: convert sync programs to pdsc")
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/programs/pdsc_fence.c    |  2 +-
+ src/imagination/vulkan/pvr_arch_job_context.c | 12 ++++++++----
+ 2 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_fence.c b/src/imagination/pdsc/programs/pdsc_fence.c
+index 73099bded0f..b79072cf3eb 100644
+--- a/src/imagination/pdsc/programs/pdsc_fence.c
++++ b/src/imagination/pdsc/programs/pdsc_fence.c
+@@ -138,7 +138,7 @@ void pdsc_patch_shared_storing(pdsc_program *p,
+ 
+       patches[patch++] = (pdsc_patch){
+          .patch_id = PVR_SHARED_STORING_PATCH_ID_SHARED_VALUE(i),
+-         .value = (args->values[i] << 32ull) | (args->values[i] >> 32ull),
++         .value = args->values[i],
+       };
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_job_context.c b/src/imagination/vulkan/pvr_arch_job_context.c
+index 2ad37d208a7..385459dd3d5 100644
+--- a/src/imagination/vulkan/pvr_arch_job_context.c
++++ b/src/imagination/vulkan/pvr_arch_job_context.c
+@@ -220,8 +220,6 @@ static VkResult pvr_pds_render_ctx_sr_program_create_and_upload(
+    struct pvr_pds_upload *const pds_upload_out)
+ {
+    pdsc_program *p = device->pdsc_precomp_programs.shared_storing;
+-   pds_upload_out->code_offset =
+-      device->pdsc_precomp_programs.shared_storing_code.code_offset;
+ 
+    struct pdsc_shared_storing_arguments args = {
+       .values[0] = sr_addr.addr,
+@@ -247,6 +245,10 @@ static VkResult pvr_pds_render_ctx_sr_program_create_and_upload(
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   /* The upload above has no code, and sets this to zero. */
++   pds_upload_out->code_offset =
++      device->pdsc_precomp_programs.shared_storing_code.code_offset;
++
+    uint32_t *pds_data = pvr_bo_suballoc_get_map_addr(pds_upload_out->pvr_bo);
+    pdsc_patch_shared_storing(p, &args, pds_data);
+    return result;
+@@ -265,8 +267,6 @@ static VkResult pvr_pds_compute_ctx_sr_program_create_and_upload(
+    struct pvr_pds_upload *const pds_upload_out)
+ {
+    pdsc_program *p = device->pdsc_precomp_programs.shared_storing;
+-   pds_upload_out->code_offset =
+-      device->pdsc_precomp_programs.shared_storing_code.code_offset;
+ 
+    struct pdsc_shared_storing_arguments args = {
+       .values[0] = sr_addr.addr,
+@@ -292,6 +292,10 @@ static VkResult pvr_pds_compute_ctx_sr_program_create_and_upload(
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   /* The upload above has no code, and sets this to zero. */
++   pds_upload_out->code_offset =
++      device->pdsc_precomp_programs.shared_storing_code.code_offset;
++
+    uint32_t *pds_data = pvr_bo_suballoc_get_map_addr(pds_upload_out->pvr_bo);
+    pdsc_patch_shared_storing(p, &args, pds_data);
+    return result;

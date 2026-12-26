@@ -74,8 +74,8 @@ static void hwr_request_restart(void);
  *    failed (:c:func:`hwr_request_restart`).
  *
  * Args:
- *     reason: ``HWR_REASON_MMU_FAULT``, ``HWR_REASON_LOCKUP`` or
- *         ``HWR_REASON_OVERRUN``.
+ *     reason: ``HWR_REASON_MMU_FAULT``, ``HWR_REASON_LOCKUP``,
+ *         ``HWR_REASON_OVERRUN`` or ``HWR_REASON_POLL``.
  *     mmu_status: ``BIF_FAULT_BANK0_MMU_STATUS`` of a page fault, else 0.
  *     req_status: ``BIF_FAULT_BANK0_REQ_STATUS`` of a page fault, else 0;
  *         its address field is reported as the fault address.
@@ -88,6 +88,7 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 	uint32_t busy = 0;
 	uint32_t ev = cr_read32(CR_EVENT_STATUS);
 	uint64_t reset_start = gpu_timer();
+	struct pm_poll_error poll = pm_error;
 	struct {
 		fwaddr_t ctx;
 		uint64_t kick_time, pc;
@@ -129,6 +130,7 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 	if (!bvnc_hwr_reset())
 		g.fault = true;         /* the host is asked for a restart at the end (Q55) */
 	bif_rebuild();
+	pm_error.failed = false;        /* the reset cured it */
 
 	/* PM allocation and deallocation unpaused */
 	bcast_write32(CR_PM_PAGE_MANAGEOP, cr_read32(CR_PM_PAGE_MANAGEOP) & ~3u);
@@ -198,7 +200,13 @@ void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint
 			(g_dm ? CONTEXT_RESET_REASON_GUILTY_OVERRUNING :
 				CONTEXT_RESET_REASON_INNOCENT_OVERRUNING);
 
-		stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : reason == HWR_REASON_OVERRUN ?
+		if (reason == HWR_REASON_POLL)
+			/* rogue_pollinfo: thread, register, mask, last value */
+			stats_hwr_log(d, HWRTYPE_POLLFAILURE, (uint64_t)poll.reg << 32,
+				      (uint64_t)poll.last << 32 | poll.mask, 0, ev,
+				      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);
+		else
+			stats_hwr_log(d, pf ? HWRTYPE_BIF0FAULT : reason == HWR_REASON_OVERRUN ?
 			      HWRTYPE_OVERRUN : HWRTYPE_UNKNOWNFAILURE,
 			      pf ? req_status : 0, pf ? mmu_status : 0, lost[d].pc, ev,
 			      lost[d].kick_time, reset_start, reset_finish, lost[d].pid);

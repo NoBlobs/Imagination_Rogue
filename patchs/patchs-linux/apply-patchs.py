@@ -5,7 +5,7 @@
 of Linux v7.4.
 
 Order:
-  1. patchs-enable-k1-bxe_2_32  (power domain, powervr, DT, defconfig)
+  1. patchs-enable-k1-bxe_2_32  (power domain, powervr, DT, defconfig, clock)
   2. patchs-community-k1        (only 05-bpif3-eeprom-mac: MAC from the EEPROM)
   3. patchs-community-k3        (only 07-ufs: UFS host driver, for the K3 rootfs)
   4. patchs-enable-k3-bxm_4_64  (only 04, 05 and 07: powervr BXM-4-64, K3 GPU and UFS DT)

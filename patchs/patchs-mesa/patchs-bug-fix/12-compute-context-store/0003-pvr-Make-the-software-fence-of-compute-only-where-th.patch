@@ -1,0 +1,141 @@
+From e6d84c46429a4c9bc11b3bd9bad2373680500306 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 01:00:41 -0300
+Subject: [PATCH] pvr: Make the software fence of compute only where the GPU
+ needs it
+
+The program that ends the store of a compute context has a fence in software:
+it counts the clusters in a persistent temp, and waits until all of them are
+there. The conversion to pdsc turned it on for every GPU. Those with
+ERN 45493, or without Morton order in compute, don't need it, and on them
+nothing zeroes the counter in time: the first store of a context never ended,
+and the device was lost.
+
+Make it a feature of the programs again. Also zero the counter in each fence
+kernel, as before the conversion.
+
+Fixes: a45a3bf34ef ("pvr: convert sync programs to pdsc")
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/pdsc.h                  |  2 ++
+ src/imagination/pdsc/pdsc_precomp.c          |  4 ++--
+ src/imagination/pdsc/pdsc_print.c            |  3 +++
+ src/imagination/pdsc/programs/pdsc_fence.c   | 15 +++++++++------
+ src/imagination/vulkan/pvr_physical_device.c |  3 +++
+ 5 files changed, 19 insertions(+), 8 deletions(-)
+
+diff --git a/src/imagination/pdsc/pdsc.h b/src/imagination/pdsc/pdsc.h
+index 74cc210d034..d906cb9783e 100644
+--- a/src/imagination/pdsc/pdsc.h
++++ b/src/imagination/pdsc/pdsc.h
+@@ -35,6 +35,8 @@ enum ENUM_PACKED pdsc_feature {
+    PDSC_FEATURE_DDMADT = BITFIELD_BIT(3),
+    PDSC_FEATURE_CACHE_HIERARCHY = BITFIELD_BIT(4),
+    PDSC_FEATURE_MCU_CACHE_CONTROLS = BITFIELD_BIT(5),
++   /** The fence between the clusters is made by the programs. */
++   PDSC_FEATURE_SW_COMPUTE_BARRIER = BITFIELD_BIT(6),
+ };
+ static_assert(sizeof(enum pdsc_feature) == sizeof(uint8_t),
+               "sizeof(enum pdsc_feature) != sizeof(uint8_t)");
+diff --git a/src/imagination/pdsc/pdsc_precomp.c b/src/imagination/pdsc/pdsc_precomp.c
+index fbeb16e9f2b..1211565e2ab 100644
+--- a/src/imagination/pdsc/pdsc_precomp.c
++++ b/src/imagination/pdsc/pdsc_precomp.c
+@@ -65,7 +65,7 @@ static const struct pdsc_precomp_info pdsc_precomp_infos[] = {
+    PRECOMP_ALIGNS(draw_indirect, 0),
+    PRECOMP_ALIGNS(draw_indexed_indirect, 0),
+    PRECOMP(fence, 0),
+-   PRECOMP(fence_terminate, 0),
++   PRECOMP(fence_terminate, PDSC_FEATURE_SW_COMPUTE_BARRIER),
+    PRECOMP(kick_usc, 0),
+    PRECOMP(pixel_event, 0),
+    PRECOMP(pixel_event_eor, 0),
+@@ -124,7 +124,7 @@ static void pdsc_precomp_print_header(FILE *fp, const char *filename, bool hdr)
+       fputs("      if ((f & ~feature_variants) != 0)\n", fp);
+       fputs("         continue;\n", fp);
+       fputs("\n", fp);
+-      fputs("      if (f == features)\n", fp);
++      fputs("      if (f == (features & feature_variants))\n", fp);
+       fputs("         return index;\n", fp);
+       fputs("\n", fp);
+       fputs("      ++index;\n", fp);
+diff --git a/src/imagination/pdsc/pdsc_print.c b/src/imagination/pdsc/pdsc_print.c
+index 4959c3aed61..4900479647c 100644
+--- a/src/imagination/pdsc/pdsc_print.c
++++ b/src/imagination/pdsc/pdsc_print.c
+@@ -1948,6 +1948,9 @@ static void pdsc_print_program_features(FILE *fp, const pdsc_program *p)
+ 
+    if (PDSC_HAS(p, MCU_CACHE_CONTROLS))
+       fputs(" mcu_cache_controls", fp);
++
++   if (PDSC_HAS(p, SW_COMPUTE_BARRIER))
++      fputs(" sw_compute_barrier", fp);
+ }
+ 
+ void pdsc_print_program(FILE *fp,
+diff --git a/src/imagination/pdsc/programs/pdsc_fence.c b/src/imagination/pdsc/programs/pdsc_fence.c
+index b79072cf3eb..76a7bde7d9c 100644
+--- a/src/imagination/pdsc/programs/pdsc_fence.c
++++ b/src/imagination/pdsc/programs/pdsc_fence.c
+@@ -41,9 +41,10 @@ pdsc_program *pdsc_fence_gen(void *mem_ctx, enum pdsc_feature features)
+    DECL_PTEMP64(p, fence_ptemp, PVR_CDM_PTEMP_FENCE);
+    ALLOC_VAL_CONST64(p, zero, 0);
+ 
+-   pdsc_instr_t branch = pdsc_branch_push(p, PDSC_PRED_IF1, true);
++   /* Zero the persistent temp (SW fence for context switch). The task of a
++    * fence kernel isn't a coefficient task, so this can't depend on if1.
++    */
+    pdsc_add64(p, fence_ptemp, zero, zero);
+-   pdsc_branch_pop(p, branch);
+ 
+    pdsc_doutc(p, .end = false);
+    pdsc_halt(p);
+@@ -56,21 +57,23 @@ void pdsc_patch_fence(pdsc_program *p, uint32_t *const_buffer)
+    pdsc_patch_program(p, 0, NULL, const_buffer);
+ }
+ 
+-#define SW_FENCE true
+-
+ pdsc_program *pdsc_fence_terminate_gen(void *mem_ctx,
+                                        enum pdsc_feature features)
+ {
+    pdsc_program *p = pdsc_program_create(mem_ctx, features, "fence_terminate");
+ 
+-   DECL_PTEMP64(p, fence_ptemp, PVR_CDM_PTEMP_FENCE);
++   /* The DOUTC doesn't use its sources, but they must be valid: the program
++    * needs a data segment also without the SW fence.
++    */
+    ALLOC_VAL_CONST64(p, one, 1);
+ 
+    pdsc_bra(p, 1, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF1);
+    pdsc_halt(p, .cc = true);
+    pdsc_bra(p, 3, .srcc = PDSC_PRED_IF0, .setc = PDSC_PRED_IF0);
+ 
+-   if (SW_FENCE) {
++   if (features & PDSC_FEATURE_SW_COMPUTE_BARRIER) {
++      DECL_PTEMP64(p, fence_ptemp, PVR_CDM_PTEMP_FENCE);
++
+       pdsc_lock(p);
+       pdsc_add64(p, fence_ptemp, fence_ptemp, one);
+       pdsc_release(p);
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 1f467929886..5ad242c6e21 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -26,6 +26,7 @@
+ 
+ #include "hwdef/pvr_hw_utils.h"
+ #include "hwdef/rogue_hw_utils.h"
++#include "pds/pvr_pds.h"
+ 
+ #include "pco/pco.h"
+ #include "pco_uscgen_programs.h"
+@@ -1191,6 +1192,8 @@ static void pvr_physical_device_init_pdsc(struct pvr_physical_device *pdevice)
+    pdevice->pdsc_features = 0;
+    if (PVR_HAS_FEATURE(&pdevice->dev_info, pds_ddmadt))
+       pdevice->pdsc_features |= PDSC_FEATURE_DDMADT;
++   if (PVR_NEED_SW_COMPUTE_PDS_BARRIER(&pdevice->dev_info))
++      pdevice->pdsc_features |= PDSC_FEATURE_SW_COMPUTE_BARRIER;
+ 
+    pdsc_init();
+ }

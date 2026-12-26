@@ -81,8 +81,84 @@ static const uint16_t cat_base[2][3] = {
 /** What each PM context holds (see :c:struct:`pm_slot`). */
 struct pm_slot pm_slots[2];
 
+/** The poll of the PM that failed (:c:func:`pm_poll`). */
+struct pm_poll_error pm_error;
+
 /**
- * Run a PM load command: write 1 and wait (10 ms at most) until bit 0 clears.
+ * Wait for a register of the PM.
+ *
+ * A page fault ends the wait at once: the PM never finishes after one
+ * (``hardware-recovery.md``, Q57 item 1).
+ *
+ * Args:
+ *     off: Register offset.
+ *     mask: Bits to compare.
+ *     value: Expected value of ``reg & mask``.
+ *     ticks: Longest wait, in ``CR_TIMER`` ticks.
+ *
+ * Returns:
+ *     ``true`` when the value came.
+ */
+bool pm_wait(uint32_t off, uint32_t mask, uint32_t value, uint32_t ticks)
+{
+	uint64_t start = gpu_timer();
+
+	for (;;) {
+		if ((cr_read32(off) & mask) == value)
+			return true;
+		if ((cr_read32(CR_BIF_FAULT_BANK0_MMU_STATUS) & MMU_STATUS_FAULT) ||
+		    gpu_timer() - start >= ticks)
+			return false;
+	}
+}
+
+/**
+ * Ask for a recovery because the PM did not answer.
+ *
+ * The recovery comes from :c:func:`pm_error_recover`, outside of the code that
+ * programs the PM. Until then nothing starts. Only the first error counts.
+ *
+ * Args:
+ *     off: Register offset.
+ *     mask: Bits that were compared.
+ *     value: Value that did not come.
+ */
+void pm_poll_fail(uint32_t off, uint32_t mask, uint32_t value)
+{
+	if (pm_error.failed)
+		return;
+	pm_error.failed = true;
+	pm_error.reg = off;
+	pm_error.mask = mask;
+	pm_error.last = cr_read32(off);
+	cr_poll_failed(off, mask, value);
+}
+
+/**
+ * Poll a register of the PM; a failure asks for a recovery
+ * (:c:func:`pm_poll_fail`). After a failure the next polls don't wait.
+ *
+ * Args:
+ *     off: Register offset.
+ *     mask: Bits to compare.
+ *     value: Expected value of ``reg & mask``.
+ *
+ * Returns:
+ *     ``true`` when the value came.
+ */
+bool pm_poll(uint32_t off, uint32_t mask, uint32_t value)
+{
+	if (pm_error.failed)
+		return false;
+	if (pm_wait(off, mask, value, PM_POLL_TICKS))
+		return true;
+	pm_poll_fail(off, mask, value);
+	return false;
+}
+
+/**
+ * Run a PM load command: write 1 and wait until bit 0 clears
+ * (:c:func:`pm_poll`).
  *
  * Args:
  *     reg: The command register.
@@ -93,7 +169,7 @@ struct pm_slot pm_slots[2];
 static bool pm_cmd(uint32_t reg)
 {
 	cr_write32(reg, 1);
-	return cr_poll32(reg, 1, 0, 10000);
+	return pm_poll(reg, 1, 0);
 }
 
 /**
@@ -400,7 +476,7 @@ static void pm_pause_ctx(uint32_t ctx, bool on, uint32_t *paused)
 	if (on == !!(*paused & bit) || (on && !pm_ctx_running(ctx)))
 		return;
 	cr_write32(CR_PM_PAGE_MANAGEOP, on ? v | bit : v & ~bit);
-	if (!cr_poll32(CR_PM_PAGE_MANAGEOP_ACK, bit, on ? bit : 0, 10000))
+	if (!pm_poll(CR_PM_PAGE_MANAGEOP_ACK, bit, on ? bit : 0))
 		TRACE(SFID_DBG_2, 0xE04802A8u | bit);
 	*paused = on ? *paused | bit : *paused & ~bit;
 }
@@ -491,7 +567,7 @@ bool pm_sync_load_freelists(uint32_t c, fwaddr_t hwrt_fw, const void *hwrt)
 static void pm_pause(bool on)
 {
 	cr_write32(CR_PM_PAGE_MANAGEOP, on ? 1 : 0);
-	cr_poll32(CR_PM_PAGE_MANAGEOP_ACK, 1, on ? 1 : 0, 10000);
+	pm_poll(CR_PM_PAGE_MANAGEOP_ACK, 1, on ? 1 : 0);
 	TRACE(on ? SFID_PM_11 : SFID_PM_12, on ? 1u : 0u);
 }
 
@@ -1213,7 +1289,7 @@ void spm_pr_done(void)
 	cr_write32(CR_PM_TLB_INVAL, 1);
 #endif
 	cr_write32(CR_PM_PR_RESTART_C, 1);
-	if (!cr_poll32(CR_PM_PR_RESTART_C, 1, 0, 10000))
+	if (!pm_poll(CR_PM_PR_RESTART_C, 1, 0))
 		TRACE(SFID_DBG_2, 0xE04201B8u);
 	cr_write32(CR_PM_RESUME, 1);
 	cr_write32(CR_TA_RESTART, 1);

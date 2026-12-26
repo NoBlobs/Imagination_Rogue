@@ -119,6 +119,8 @@ static inline volatile uint32_t *boot_data_word(uint32_t off)
 
 /* Poll a register; returns true when (reg & mask) == value. */
 bool cr_poll32(uint32_t off, uint32_t mask, uint32_t value, uint32_t timeout_us);
+/* Record a poll that failed (sysdata and trace). */
+void cr_poll_failed(uint32_t off, uint32_t mask, uint32_t value);
 
 /* ------------------------------------------------------------ addresses */
 /**

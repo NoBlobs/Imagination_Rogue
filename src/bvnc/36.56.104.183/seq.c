@@ -467,7 +467,7 @@ bool bvnc_mmu_cache_inval(uint32_t bif_bits, bool pm_tlb)
 	}
 	if (pm_tlb) {
 		bcast_write32(CR_PM_TLB_INVAL, 1);
-		ok &= cr_poll32(CR_PM_TLB_INVAL, 1, 0, 10000);
+		ok &= pm_poll(CR_PM_TLB_INVAL, 1, 0);
 	}
 	write_barrier();
 	return ok;

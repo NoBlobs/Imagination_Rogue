@@ -58,7 +58,11 @@ enum {
 	HWR_REASON_LOCKUP = 2,
 	/** A data master overran its deadline, or a context store its HCS deadline. */
 	HWR_REASON_OVERRUN = 3,
+	/** A poll of the PM failed (:c:func:`pm_poll`). */
+	HWR_REASON_POLL = 4,
 };
+/* Recover from a poll of the PM that failed, if one did. */
+bool pm_error_recover(void);
 void hwr_recover(uint32_t reason, uint64_t mmu_status, uint64_t req_status, uint32_t guilty);
 uint64_t kick_bif_pc(uint32_t slot);
 void hwr_watchdog(void);

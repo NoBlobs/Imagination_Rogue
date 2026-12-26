@@ -674,6 +674,8 @@ static_assert(offsetof(struct gpu_util_fwcb, stats_counters) == 0x2810);
 #define HWRTYPE_UNKNOWNFAILURE  0u
 /** HWR log type: a data master overran its deadline. */
 #define HWRTYPE_OVERRUN         1u
+/** HWR log type: a register did not get the expected value (``rogue_pollinfo``). */
+#define HWRTYPE_POLLFAILURE     2u
 /** HWR log type: an MMU fault on BIF bank 0. */
 #define HWRTYPE_BIF0FAULT       3u
 /** Size of the per-DM counters in the HWR buffer (``PVR_FWIF_DM_MAX``). */

@@ -199,6 +199,9 @@ The other 26 are not in ``all``. They pass too:
 All of the 89 tests also pass with preemption of the fragments (``ctx_switch=0x4``). The worst wait of
 ``prio-3d`` is 0.1 s then (:exp:`E090`).
 
+These runs had the GPU at 307.2 MHz. All of the 89 tests also pass at 819.2 MHz, where long jobs are up
+to 2.67 times faster (:exp:`E091`).
+
 BXM-4-64
 --------
 

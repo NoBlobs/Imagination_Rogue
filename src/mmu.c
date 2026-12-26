@@ -80,7 +80,7 @@ bool mmu_inval_seq(uint32_t bits, bool pm_tlb)
 	}
 	if (pm_tlb) {
 		bcast_write32(CR_PM_TLB_INVAL, 1);
-		if (!cr_poll32(CR_PM_TLB_INVAL, 1, 0, 10000))
+		if (!pm_poll(CR_PM_TLB_INVAL, 1, 0))
 			failed |= 4;
 	}
 	if (failed)

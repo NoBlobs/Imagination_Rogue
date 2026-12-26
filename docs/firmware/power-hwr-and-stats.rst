@@ -51,7 +51,12 @@ Triggered by either:
   registers and the USC slots of the DM every 31250 ticks of ``CR_TIMER``: about
   0.1 s for a geometry, fragment or transfer, and 0.4 s for compute. A shader that
   waits for memory changes the state of its slots in few of the reads, so a check
-  reads them up to 32 times before it says that nothing moved (:exp:`E084`).
+  reads them up to 32 times before it says that nothing moved (:exp:`E084`), or
+* ``pm_error_recover()``, when a poll of the parameter manager ends without its value
+  (``pm_poll()``: 78125 ticks of ``CR_TIMER``, twice as many for ``PM_3D_MEM_FREE``;
+  Q57, :exp:`E093`). The kick or the completion stops there, its job stays marked as
+  running, and the scheduler resets the GPU before it starts anything else. All of the
+  jobs that run are innocent, and the log of recoveries has the register.
 
 Every data master that runs at the reset loses its command. Only the one that
 caused it is reported as guilty, with the fault address; the others are

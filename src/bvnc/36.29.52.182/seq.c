@@ -399,7 +399,7 @@ void bvnc_frag_end_sync(uint32_t ev)
 void bvnc_geom_first_kick_pm(void)
 {
 	cr_write32(CR_TA_CACHE_INIT_FIRST, 1);
-	if (!cr_poll32(CR_TA_CACHE_INIT_FIRST, 1, 0, 10000))
+	if (!pm_poll(CR_TA_CACHE_INIT_FIRST, 1, 0))
 		TRACE(SFID_DBG_2, 0xE0430258u);
 }
 

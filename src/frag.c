@@ -116,31 +116,14 @@
  * TA finished (active_render_targets, valid_render_targets[]; geom.c, Q31).
  */
 /**
- * How long :c:func:`pm_3d_mem_free_wait` waits for ``PM_3D_MEM_FREE``, in microseconds
- * (the experiment knob ``EXP_MEM_FREE_US`` until :exp:`E066`).
+ * How long :c:func:`pm_3d_timeout` waits for the PM to return the pages, in
+ * microseconds. About twice the longest return measured: 9 ms, for the partial
+ * render at the free list maximum (:exp:`E066`).
  *
- * This value fixes a bug. It used to be 3 ms (the specification saw the event
- * 0.4 to 2.5 ms after the render). A partial render at the free list maximum
- * takes about 9 ms to return its pages, so the firmware gave up waiting
- * (trace ``0xE0410D01``) and let the geometry restart and load the same free
- * list while the PM was still writing it back. The free list was left
- * inconsistent, with no error at that moment.
- *
- * Why 20 ms (:exp:`E066`):
- *
- * - Measured waits: 0 for most renders (the event comes with the interrupt),
- *   up to 60 us for small ones, about 2.6 ms for ``bigpb``, and 8.5 to 9.0 ms
- *   for the partial render at the free list maximum, the largest page return.
- * - 10 ms would leave only about 11 % over that maximum. The count is also a
- *   little below wall time (it adds 10 us per ``udelay(10)`` and leaves out
- *   the register reads), and only one free list maximum (65536 pages), one
- *   board and the current clocks were measured.
- * - The two errors cost differently: too short brings this bug back silently;
- *   too long only costs time when the event is late or never comes (the
- *   layered render that never raised it was a bug of the layer loop,
- *   :exp:`E068`).
- *
- * So the bound is about twice the longest wait measured.
+ * The normal wait, :c:func:`pm_3d_mem_free_wait`, has the limit of the other
+ * waits for the PM, doubled (Q57): 156250 ticks of ``CR_TIMER``, 130 ms at
+ * 307.2 MHz and 49 ms at 819.2 MHz. A wait that is too short is a silent error:
+ * the geometry loads a free list that the PM still writes.
  */
 #define PM_3D_MEM_FREE_TIMEOUT_US 20000
 
@@ -372,7 +355,7 @@ static uint32_t rta_setup(const uint8_t *cmd, const uint8_t *r, uint8_t *hwrt,
  * (Q16k/Q16l). In a small render both arrive together, so the interrupt task
  * may already have seen and cleared it (E038): its copy of the event is then
  * consumed, so that the next layer does not take it for its own. The wait
- * is at most :c:macro:`PM_3D_MEM_FREE_TIMEOUT_US`.
+ * is at most ``2 * PM_POLL_TICKS``, and ends early at a page fault (Q57).
  *
  * Returns:
  *     ``true`` when the event came. It is cleared.
@@ -384,11 +367,9 @@ static bool pm_3d_mem_free_wait(void)
 
 	if (freed)
 		cr_write32(CR_DBG_IRQ_LASTEV, seen & ~EV_PM_3D_MEM_FREE);
-	for (uint32_t us = 0; !freed && us < PM_3D_MEM_FREE_TIMEOUT_US; us += 10) {
-		if ((freed = cr_read32(CR_EVENT_STATUS) & EV_PM_3D_MEM_FREE))
-			break;
-		udelay(10);
-	}
+	if (!freed)
+		freed = pm_wait(CR_EVENT_STATUS, EV_PM_3D_MEM_FREE, EV_PM_3D_MEM_FREE,
+				2 * PM_POLL_TICKS);
 	cr_write32(CR_EVENT_CLEAR, EV_PM_3D_MEM_FREE);
 	return freed;
 }
@@ -427,8 +408,11 @@ bool frag_rta_next(struct dm_state *s)
 		hw_wr32(hwrt, HWRT_RTA_CTL, 0);
 		return false;
 	}
-	if (!pm_3d_mem_free_wait())
+	if (!pm_3d_mem_free_wait()) {
 		TRACE(SFID_DBG_2, 0xE0680000u | idx);
+		pm_poll_fail(CR_EVENT_STATUS, EV_PM_3D_MEM_FREE, EV_PM_3D_MEM_FREE);
+		return true;            /* still running: the recovery skips it (Q57) */
+	}
 	valid = fwptr(rd32(hwrt, HWRT_RTA_VALID_RTS));
 	idx++;
 	hw_wr32(hwrt, HWRT_RTA_CTL, idx);
@@ -670,6 +654,8 @@ bool kick_frag(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	cr_write32(CR_EVENT_CLEAR, EV_PIXELBE_END_RENDER | EV_PM_3D_MEM_FREE);
 	dm_start(DM_FRAG, ctxaddr, cmd_off, EV_PIXELBE_END_RENDER, SFID_MAIN_4, slot);
 	dms[DM_FRAG].hwrt = hwrt_fw;
+	if (pm_error.failed)
+		return true;    /* counts as running: the recovery skips it (Q57) */
 	bcast_write32(CR_PIXEL_LAUNCH, 1);              /* last write */
 	if (resume)
 		ctx->fw_com_ctx_flags &= ~0xFFu;        /* resumed (Q40 item 3) */
@@ -808,6 +794,8 @@ bool frag_csw_end(struct dm_state *s, uint32_t ev)
 		TRACE(SFID_MAIN_2, RTDATA_STATE_FRAG_CONTEXT_STORED, 0u);
 	}
 	pm_mmu_inval();
+	if (pm_error.failed)
+		return true;            /* not stored: the recovery skips it (Q57) */
 	bcast_write32(CR_EVENT_CLEAR, (ev & 0x4000u) ? 0x4008u : 0x8u);
 	csw.stored = s->ctx;
 	s->keep = true;         /* the FRAG stays at the head: it is resumed later */
@@ -884,8 +872,11 @@ static bool frag_csw_resume(fwaddr_t ctxaddr, const struct fwcommoncontext *ctx)
  *
  * Traces ``0xE067xxxx``: bit 15 = the event came, bits 14..0 = the wait in
  * microseconds.
+ *
+ * Returns:
+ *     ``true`` when the event came.
  */
-static void pm_3d_timeout(void)
+static bool pm_3d_timeout(void)
 {
 	uint32_t free_on_end = cr_read32(CR_PM_FREE_ON_END);
 	bool freed = false;
@@ -906,6 +897,7 @@ static void pm_3d_timeout(void)
 		cr_write32(CR_EVENT_CLEAR, EV_PM_3D_MEM_FREE);
 	cr_write32(CR_PM_FREE_ON_END, free_on_end);
 	TRACE(SFID_DBG_2, 0xE0670000u | (freed ? 0x8000u : 0) | us);
+	return freed;
 }
 
 /**
@@ -913,10 +905,11 @@ static void pm_3d_timeout(void)
  *
  * The PM returns the pages by itself and raises ``PM_3D_MEM_FREE`` after
  * ``PIXELBE_END_RENDER`` (Q16k/Q16l); in a small render both arrive together,
- * so the interrupt task may already have seen it (E038). It is awaited for
- * at most :c:macro:`PM_3D_MEM_FREE_TIMEOUT_US`; if it does not come after a
- * final render, :c:func:`pm_3d_timeout` makes the PM return the pages. Then
- * the PM MMU is invalidated.
+ * so the interrupt task may already have seen it (E038).
+ * :c:func:`pm_3d_mem_free_wait` waits for it; if it does not come after a
+ * final render, :c:func:`pm_3d_timeout` makes the PM return the pages. If that
+ * fails too, or the render is a partial one, the GPU is reset (Q57). Then the
+ * PM MMU is invalidated.
  *
  * - A partial render sets ``HWRT_FLAGS_PRIOR_PR`` (the next partial renders
  *   and the final render load what it stored), tells the SPM, and keeps the
@@ -933,10 +926,12 @@ void frag_done(struct dm_state *s)
 
 	if (!pm_3d_mem_free_wait()) {
 		TRACE(SFID_DBG_2, 0xE0410D01u);
-		if (hwrt && !frag_is_pr)
-			pm_3d_timeout();
+		if (!hwrt || frag_is_pr || !pm_3d_timeout())
+			pm_poll_fail(CR_EVENT_STATUS, EV_PM_3D_MEM_FREE, EV_PM_3D_MEM_FREE);
 	}
 	pm_mmu_inval();         /* every 3D finished (kick-geometry-ta.md B step 3) */
+	if (pm_error.failed)
+		return;         /* still running: the recovery skips it (Q57) */
 
 	if (frag_is_pr) {
 		frag_is_pr = false;

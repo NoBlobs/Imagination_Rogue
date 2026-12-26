@@ -96,5 +96,8 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E088](E088-overlap-rules.md) | 2026-12-25 | Does the firmware follow the jobs that ask to run alone? | It did not: a dispatch with a barrier ran beside a render. Fixed, 18 of 18 run alone |
 | [E089](E089-4444-formats.md) | 2026-12-25 | Can `VK_EXT_4444_formats` use the hardware format of `B4G4R4A4`? | Yes, with another place in the border table for opaque black |
 | [E090](E090-fragment-preemption-suites.md) | 2026-12-25 | Does everything pass with preemption of the fragments? | Yes, all of the suites. The worst wait of an urgent render is 102 ms and not 1435 ms |
+| [E091](E091-gpu-clock-suites.md) | 2026-12-25 | Does everything pass with the GPU at 819.2 MHz? Is 1 GHz usable at 1.05 V? | 819.2 MHz: yes, all of the suites, with the core at 1.05 V and at 0.95 V, up to 2.67 times faster. 1 GHz: no, single bits are wrong |
+| [E092](E092-compute-preemption.md) | 2026-12-26 | Does the store of a compute context work with the corrections of Q58? | Yes, with three more in our Mesa. An urgent dispatch waits for 2.8 ms and not 1445 ms, if the workgroups are short |
+| [E093](E093-pm-errors.md) | 2026-12-26 | Does the firmware recover at once from an error of the parameter manager? | Yes, from both errors that we caused. The renders next to it are right |
 
 The raw data is in [data/](data/).

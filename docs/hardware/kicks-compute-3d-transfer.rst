@@ -330,8 +330,11 @@ all at ``0``). Observed behaviour on BXE-2-32 (:dc:`scheduler` Q24):
   ``ISP_RENDER |= 0x10``.
 * **Geometry (DM 2)**: **not preempted mid-pass** — the store completes only
   when ``TA_FINISHED`` arrives naturally.
-* **Compute (DM 4)**: on mainline + Mesa, a CDM store faults at low VA
-  ``0xD0`` and triggers HWR (making CDM CSW unusable on this stack).
+* **Compute (DM 4)**: no new workgroup starts, and those that run go to their
+  end, so the wait depends on their length. Only the shared registers are saved, by
+  a program of the host. With a Mesa without
+  ``patchs-bug-fix/12-compute-context-store`` this program faults at ``0xD0``
+  (Q58, :exp:`E092`).
 * **Inter-DM overlap rules**: scheduling blocks a DM while HWR is active,
   when ``DISABLE_DM_OVERLAP`` is set and another DM runs, or while a partial
   render is pending (final fragment cannot start ahead of ``FRAG_PR``).

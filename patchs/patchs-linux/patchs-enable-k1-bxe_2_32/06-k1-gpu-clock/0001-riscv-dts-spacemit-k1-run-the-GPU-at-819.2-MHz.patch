@@ -1,0 +1,31 @@
+From 27a426b78862d9e74237aa8e65266b24ee0cb4d6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 00:54:49 -0300
+Subject: [PATCH] riscv: dts: spacemit: k1: run the GPU at 819.2 MHz
+
+Nothing sets the rate of the GPU clock, so the GPU runs at the rate that is
+there after reset, 307.2 MHz. Set it to 819.2 MHz, which makes long jobs
+about 2.6 times as fast.
+
+It was tested on a Banana Pi BPI-F3, with the core supply at 0.95 V and at
+1.05 V, the two voltages that the CPU operating points ask for. The next
+rate, 1 GHz, corrupts data on the same board even at 1.05 V.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 15bee2137..31b732991 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -1127,6 +1127,8 @@ gpu: gpu@cac00000 {
+ 				interrupts = <75>;
+ 				clocks = <&syscon_apmu CLK_GPU>;
+ 				clock-names = "core";
++				assigned-clocks = <&syscon_apmu CLK_GPU>;
++				assigned-clock-rates = <819200000>;
+ 				resets = <&syscon_apmu RESET_GPU>;
+ 				power-domains = <&syscon_apmu K1_PMDOMAIN_GPU>;
+ 			};

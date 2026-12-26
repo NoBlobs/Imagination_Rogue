@@ -9,19 +9,19 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-25: open are Q57 (errors of the parameter manager), Q58 (compute store), Q59 (pipeline statistics), Q60 (BC textures) and Q61 (depth bounds), all for both
-GPUs, and Q46 (values missing for the BXM-4-64).** Q57 comes first, then Q58. Q59 to Q61 are for optional features of Vulkan, and "the GPU does not have it" is a useful answer. Q44, Q45 and Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in
-`5003478`, in the specification of the BXE-2-32. They are implemented and tested on the BXE-2-32 (E074–E076, E083–E086); nothing of it ran on the
-BXM-4-64 yet.
+**State on 2026-12-26: only Q46 is open (values missing for the BXM-4-64).** Nothing is open for the BXE-2-32. Q57–Q61 were answered in `085e960`, in the
+specification of the BXE-2-32: Q57 and Q58 are implemented and tested on the BXE-2-32 (E092, E093), and Q59–Q61 end without an implementation. Q44, Q45 and
+Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are implemented and tested on the BXE-2-32 (E074–E076, E083–E086). Nothing of all this ran on
+the BXM-4-64 yet.
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
   (48 pass / 2 skip) and gives the manufacturer firmware's results on every test (E049).
 - **Still to implement:**
   - preemption (Q24, `steps.md` phase 8, optional): the 3D store and resume work (E056,
-    E057, behind `OS_CTXSWITCH_FRAG_EN` or `EXP_CSW_FORCE`). The CDM store (E057) and
-    the TA store (E058) are implemented and behave like the original firmware on this host:
-    the CDM store faults, and the TA always finishes before storing;
+    E057, behind `OS_CTXSWITCH_FRAG_EN` or `EXP_CSW_FORCE`), and the CDM store and resume work
+    with our Mesa (E092). The TA store (E058) is implemented and behaves like the original
+    firmware on this host: the TA always finishes before storing;
   - on-demand `ZSBUFFER_BACKING` (Q23, Q30 item 4): implemented in E052 and revised with
     the Q41 answer in E056, but the mainline stack never uses it, so it is untested.
 
@@ -30,7 +30,7 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 
-#### Q61 — Does the GPU have a depth bounds test? (open)
+#### Q61 — Does the GPU have a depth bounds test? (answered in `085e960`: no sign of it, so `depthBounds` stays off)
 
 Vulkan has the optional feature `depthBounds`: a fragment is discarded if the depth that is **already in the depth buffer** at its position is outside of a range
 `[min, max]`. No field for it is in the public files (`csbgen/rogue/ppp.xml`, `ipf.xml`, `cr.xml` of Mesa), so Mesa does not report it.
@@ -40,9 +40,9 @@ Vulkan has the optional feature `depthBounds`: a fragment is discarded if the de
 3. If no: can a shader read the depth that is stored in the tile, for a test in the shader?
 4. Is it different on the BXM-4-64?
 
-**Until then:** the feature stays off.
+**Result:** the feature stays off.
 
-#### Q60 — Can the texture unit read BC (S3TC, RGTC, BPTC) textures? (open)
+#### Q60 — Can the texture unit read BC (S3TC, RGTC, BPTC) textures? (answered in `085e960`: no, none of them, so `textureCompressionBC` stays off)
 
 `csbgen/rogue/texstate.xml` of Mesa has codes for compressed formats named `UBC1` to `UBC7`, `SBC4`, `SBC5` and `SBC6` (44 to 53). Neither Mesa nor the
 specification says whether these two GPUs have them. ASTC and ETC2 are in the same list, and work on the BXE-2-32.
@@ -52,9 +52,9 @@ specification says whether these two GPUs have them. ASTC and ETC2 are in the sa
 3. Do they need more than the format code, for example the layout of the blocks in memory, or another field of the texture state?
 4. The same three for the BXM-4-64.
 
-**Until then:** `textureCompressionBC` stays off. We can also measure items 1 and 2 on the BXE-2-32 ourselves, with blocks whose colours are known.
+**Result:** `textureCompressionBC` stays off.
 
-#### Q59 — Which counters give the pipeline statistics of Vulkan? (open)
+#### Q59 — Which counters give the pipeline statistics of Vulkan? (answered in `085e960`: some values are counted exactly, but not the input vertices nor the output of the clipper, so `pipelineStatisticsQuery` stays off)
 
 `pipelineStatisticsQuery` needs **exact** counts for the draws and dispatches between two points of a command buffer: vertices and primitives of the input assembly, invocations of the
 vertex, fragment and compute shaders, and primitives that enter and leave the clipper. The public headers have counters for performance (`ROGUE_CR_TA_PERF*`,
@@ -68,7 +68,7 @@ vertex, fragment and compute shaders, and primitives that enter and leave the cl
 
 **Until then:** the feature stays off. Counting in the shaders with atomics would work for the invocations, but not for the clipper.
 
-#### Q58 — What does the store of a compute context need from the host? (open)
+#### Q58 — What does the store of a compute context need from the host? (answered in `085e960`: only two corrections in Mesa; our newer Mesa needed three more: [E092](logRefs/36.29.52.182/E092-compute-preemption.md))
 
 `scheduler.md` ("Compute (DM 4): the store faults on this stack") says that a CDM store ends in a page fault at `0xd0`, also with the original firmware, and that it is not known if the
 host causes it. Ours does the same ([E057](logRefs/36.29.52.182/E057-spec-19b96b7-preemption-tests.md)). The store and the resume of a fragment job work and pass all
@@ -91,9 +91,10 @@ the PDS after the store program) and `CDM_CONTEXT_LOAD_PDS0` (the resume). The h
 7. **Has a compute store ever worked** with these GPUs in what you have seen? With which host, and what was different there?
 8. Is it different on the BXM-4-64, apart from the core mask?
 
-**Until then:** compute is not preempted (`OS_CTXSWITCH_CDM_EN` is off).
+**Implemented:** the firmware changes between the state buffers A and B, and the corrections are in `patchs-bug-fix/12-compute-context-store`. Preemption of compute needs this Mesa: with an
+older one the store still faults.
 
-#### Q57 — Which errors of the parameter manager end in a GPU restart, and how are they found? (open)
+#### Q57 — Which errors of the parameter manager end in a GPU restart, and how are they found? (answered in `085e960`: a poll that ends without its value, or a page fault of the PM; recovery at once: [E093](logRefs/36.29.52.182/E093-pm-errors.md))
 
 The answer to Q55 says that `FW_FAULT` is also set outside of a recovery, by "an error of the parameter manager". The specification does not say
 what that error is, so it is **not implemented**. `ROGUE_CR_EVENT_STATUS` only has `PM_OUT_OF_MEMORY` and `PM_3D_MEM_FREE` for the PM, and both
@@ -110,8 +111,8 @@ are normal. The only public name with "PM" and "fault" is `ROGUE_CR_BIF_MMU_STAT
 6. **Is there a safe way to cause one**, for a test? A register value or a wrong field in a structure of the host is enough.
 7. Is any of it different on the BXM-4-64?
 
-**Until then:** a PM that stops makes its job hang, and the lockup check resets it like any other. A poll of the PM that times out is
-only written to the trace.
+**Implemented:** `pm_poll()` and `pm_error_recover()`. One item of the answer has no use here: a flush of the firmware's own cache that fails, because our firmware
+uses the memory of the host without a cache.
 
 #### Q56 — Progress check: how many times is the state of a USC slot read? (answered in `5003478`: the state is compared with the previous check and between reads; how many reads is our choice, so [E084](logRefs/36.29.52.182/E084-progress-false-alarm.md) stays)
 

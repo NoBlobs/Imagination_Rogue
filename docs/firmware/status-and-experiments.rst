@@ -31,7 +31,9 @@ What works
      - :exp:`E041`, :exp:`E048`, :exp:`E068`, :exp:`E073`
    * - Hardware recovery (HWR), reset notifications
      - :exp:`E019`, :exp:`E043`, :exp:`E070`, :exp:`E074`, :exp:`E084`,
-       :exp:`E085`, :exp:`E086`
+       :exp:`E085`, :exp:`E086`, :exp:`E093`
+   * - Preemption of fragments and compute
+     - :exp:`E090`, :exp:`E092`; off by default
    * - Statistics, HWR log, time correlation, timestamps
      - :exp:`E025`, :exp:`E072`
    * - ``testGpuFwVulkan all``
@@ -44,9 +46,6 @@ Open items and next steps
 
 Waiting for an answer about the GPU (``docs/questions.md``):
 
-* the errors of the parameter manager that must restart the GPU (Q57);
-* what the store of a compute context needs from the host, for the preemption of compute (Q58);
-* counters for pipeline statistics, BC textures and the depth bounds test, for optional features of Vulkan (Q59 to Q61);
 * values that the specification of the BXM-4-64 does not have (Q46).
 
 Implemented from the answers and tested on the BXE-2-32, but **not run on the
@@ -57,7 +56,9 @@ BXM-4-64 yet**:
   (:exp:`36.56.104.183/E006`);
 * the state of the parameter manager over a **power-off between a geometry and
   its fragment** (Q47, :exp:`E075`);
-* the sample positions, written to ``0x0FA8`` only (Q52, :exp:`E076`).
+* the sample positions, written to ``0x0FA8`` only (Q52, :exp:`E076`);
+* the two buffers of a **compute context** that is stored (Q58, :exp:`E092`);
+* the recovery from **errors of the parameter manager** (Q57, :exp:`E093`).
 
 Still different on the BXM-4-64:
 
@@ -72,7 +73,9 @@ Still different on the BXM-4-64:
   check of the BXE-2-32 (Q45, :exp:`E074`) is off there.
 
 Not measured: the clock of the GPU of the K3. The mainline driver doesn't change
-it, and it was only measured on the K1 (:exp:`E046`, :exp:`E055`).
+it, and it was only measured on the K1 (:exp:`E046`, :exp:`E055`). There, every suite passes at
+307.2 and 819.2 MHz, and 1 GHz corrupts data (:exp:`E091`), so the device tree of our
+kernel sets 819.2 MHz.
 
 Clean-room rules
 ================

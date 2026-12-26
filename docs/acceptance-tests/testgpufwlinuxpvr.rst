@@ -41,7 +41,8 @@ suite. The recordings were made on the board, of ``testGpuFwVulkan`` ``multifram
 The preemption of fragments was on (``ctx_switch=0x4``, :exp:`E090`). Without it, the suite had the same result
 with the firmware before the overlap rules (:exp:`E086`).
 
-**112 of the 113 tests pass**, without a warning in the kernel log. ``sys-suspend`` did not run: the board
+**112 of the 113 tests pass**, without a warning in the kernel log, at 307.2 MHz and at 819.2 MHz
+(:exp:`E091`). ``sys-suspend`` did not run: the board
 has no alarm that wakes it up.
 
 .. list-table::

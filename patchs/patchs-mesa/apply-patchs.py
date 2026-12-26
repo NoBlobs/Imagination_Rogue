@@ -17,6 +17,7 @@ of GROUPS and, in each group, in alphabetical order:
   patchs-bug-fix/09-synchronization2-stages   (stages of the vertex input)
   patchs-bug-fix/10-spilled-vectors           (more vectors than registers)
   patchs-bug-fix/11-centroid                  (centroid inputs with several samples)
+  patchs-bug-fix/12-compute-context-store     (compute context switching)
   patchs-vk1.4/01-buffer-device-address       (pointers and coherent accesses)
   patchs-vk1.4/02-vulkan-1.3-features         (robustness, pipeline creation)
   patchs-vk1.4/03-variable-pointers           (pointers to storage buffers)

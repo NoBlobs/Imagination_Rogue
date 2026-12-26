@@ -253,6 +253,11 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
      - Full PM-MMU invalidation (SLC, BIF, PM TLB) in the restart after a
        partial render, as the spec reads; it hung the board in
        :exp:`E043`, so the default writes ``0x1348`` only (Q30)
+   * - ``EXP_PM_ERR=<1|2>``
+     - Cause an error of the PM in the renders whose size is
+       ``EXP_PM_ERR_SCREEN`` (the value of ``SCREEN_PIXEL_MAX``;
+       ``0x004F005F`` = 96x80), to test the recovery (:exp:`E093`): 1 = wait
+       for a value that never comes, 2 = an MLIST address that is not mapped
 
 The knobs of the PM bring-up (:exp:`E028`–:exp:`E040`: ``EXP_TA``,
 ``EXP_CANARY``, ``EXP_HS_MODE``, ``EXP_PM_*``, ``EXP_CLK_ON``, ``EXP_SP32``,

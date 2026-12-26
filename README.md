@@ -42,10 +42,10 @@ Both GPUs, unless noted:
 | Transfer | works |
 | Geometry and fragment, render-target arrays | works |
 | Parameter memory: free list grow, out of memory | works, but see the partial renders below |
-| Hardware recovery (HWR) | works: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
+| Hardware recovery (HWR) | works, also for errors of the parameter manager: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
 | Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
-| Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental`. With fragments only (`ctx_switch=0x4`), all of the suites pass on the BXE-2-32 |
+| Preemption (context switch) | experimental, off by default: needs the `ctx_switch` parameter of `patchs/patchs-linux/patchs-experimental` and, for compute, our Mesa. With fragments and compute (`ctx_switch=0xC`), @@R@@ |
 
 Known problems:
 

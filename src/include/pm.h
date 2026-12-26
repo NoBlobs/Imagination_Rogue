@@ -188,6 +188,28 @@ static inline struct pm_freelist *hwrt_freelist(const void *hwrt, uint32_t which
 	return hwrt ? fwptr(hw_rd32(hwrt, HWRT_FREELISTS + 4 * which)) : NULL;
 }
 
+/**
+ * Longest wait for a register of the PM, in ``CR_TIMER`` ticks: 65 ms at
+ * 307.2 MHz (``hardware-recovery.md``, Q57 item 1). ``PM_3D_MEM_FREE`` gets
+ * twice as much.
+ */
+#define PM_POLL_TICKS            78125u
+
+/** The poll of the PM that failed and waits for its recovery. */
+struct pm_poll_error {
+	/** A poll failed: nothing new starts until the recovery. */
+	bool failed;
+	/** Register, mask and last value of the poll. */
+	uint32_t reg, mask, last;
+};
+extern struct pm_poll_error pm_error;
+
+/* Wait for a register of the PM; false at the limit or at a page fault. */
+bool pm_wait(uint32_t off, uint32_t mask, uint32_t value, uint32_t ticks);
+/* The same, and a failure asks for a recovery. */
+bool pm_poll(uint32_t off, uint32_t mask, uint32_t value);
+/* Ask for a recovery because of a register of the PM. */
+void pm_poll_fail(uint32_t off, uint32_t mask, uint32_t value);
 /* PM context selection bits written before a load (Q16h, E037). */
 void pm_select(uint32_t ctx);
 /* Free-list load into a PM context: value registers, then the load command. */

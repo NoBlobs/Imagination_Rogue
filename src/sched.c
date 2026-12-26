@@ -709,13 +709,10 @@ static bool ctx_process(struct ctx_ent *e)
 }
 
 /**
- * Run the scheduler.
- *
- * Walks the pending contexts round-robin, repeating while any of them makes
- * progress (at most 8 passes), then updates the power state and interrupts
- * the host if anything changed for it.
+ * Walk the pending contexts round-robin, repeating while any of them makes
+ * progress (at most 8 passes). Stops when the PM has an error.
  */
-void sched_run(void)
+static void sched_contexts(void)
 {
 	bool progress;
 	uint32_t guard = 0;
@@ -726,7 +723,7 @@ void sched_run(void)
 		progress = false;
 		if (rr_next >= ctxs_top)
 			rr_next = 0;
-		for (uint32_t k = 0, i = rr_next; k < ctxs_top; k++) {
+		for (uint32_t k = 0, i = rr_next; k < ctxs_top && !pm_error.failed; k++) {
 			struct ctx_ent *e = &ctxs[i];
 
 			if (++i >= ctxs_top)
@@ -739,6 +736,20 @@ void sched_run(void)
 		}
 		rr_next++;
 	} while (progress && ++guard < 8);
+}
+
+/**
+ * Run the scheduler.
+ *
+ * Processes the contexts (:c:func:`sched_contexts`) and recovers from an
+ * error of the PM (:c:func:`pm_error_recover`), then updates the power state
+ * and interrupts the host if anything changed for it.
+ */
+void sched_run(void)
+{
+	do {
+		sched_contexts();
+	} while (pm_error_recover());
 
 	update_pow_state();
 	if (host_notify_needed) {

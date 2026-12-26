@@ -282,6 +282,14 @@ void dm_start(uint32_t dm, fwaddr_t ctxaddr, uint32_t cmd_off, uint32_t evmask,
 #define CR_CDM_RESUME_PDS1          0x04E0
 #define OS_CTXSWITCH_CDM_EN         (1u << 3) /* ROGUE_FWIF_INICFG_OS_CTXSWITCH_CDM_EN */
 
+/*
+ * rogue_fwif_compute_ctx_state.ctx_state_flags, bit 0: the buffer (0 = A, 1 = B)
+ * with the shared registers of the last store, which a resume reads. The next
+ * store writes to the other one, so a resume never reads what a store changes
+ * (scheduler.md, Q58 item 5).
+ */
+#define CDM_STATE_BUF_B             (1u << 0)
+
 /** The compute context switch in progress (as ``csw`` in frag.c). */
 static struct {
 	bool req;
@@ -325,7 +333,8 @@ void cdm_csw_request(fwaddr_t new_ctx)
  *
  * Waits for ``CR[0x04A0]`` bit 0; bit 1 says the kernel was stored. The
  * context's low flag byte then holds the stored core mask (``CSW_4``,
- * ``CSW_1``) and the command stays at the head of its queue; otherwise the
+ * ``CSW_1``), the state buffer that was written becomes the one to resume
+ * from, and the command stays at the head of its queue; otherwise the
  * flags are cleared and the compute completes normally.
  *
  * Args:
@@ -337,6 +346,7 @@ void cdm_csw_request(fwaddr_t new_ctx)
 static bool cdm_csw_end(struct dm_state *s)
 {
 	struct fwcommoncontext *ctx = fwptr(s->ctx);
+	const uint32_t *st;
 	uint32_t stored;
 
 	if (!cdm_csw.req)
@@ -355,6 +365,9 @@ static bool cdm_csw_end(struct dm_state *s)
 	}
 	TRACE(SFID_CSW_4);
 	TRACE(SFID_CSW_1, s->ctx);
+	st = fwptr(ctx->context_state_addr);
+	if (st && ((const struct fwcomputecontext *)ctx)->ctxswitch_regs.cdm_context_pds0_b)
+		hw_wr32(st, 0, hw_rd32(st, 0) ^ CDM_STATE_BUF_B);
 	cdm_csw.stored = s->ctx;
 	s->keep = true;         /* the CDM command stays at the head: it is resumed later */
 	return true;
@@ -393,6 +406,8 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		     uint32_t cmd_off)
 {
 	struct fwcomputecontext *cctx = (struct fwcomputecontext *)ctx;
+	const uint32_t *st = fwptr(ctx->context_state_addr);
+	bool buf_b = st && (hw_rd32(st, 0) & CDM_STATE_BUF_B);
 	uint32_t slot, resume;
 
 	bvnc_cdm_multicore_ctrl(cmd);
@@ -412,7 +427,10 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	TRACE(SFID_MAIN_122, ctxaddr, cmd_off, ctx->pid, ctx->priority,
 	      hdr->ext_job_ref, hdr->int_job_ref);
 
-	bcast_write64(CR_CDM_CONTEXT_PDS0, cctx->ctxswitch_regs.cdm_context_pds0);
+	/* a store writes to the buffer that a resume does not read */
+	bcast_write64(CR_CDM_CONTEXT_PDS0, buf_b || !cctx->ctxswitch_regs.cdm_context_pds0_b ?
+						   cctx->ctxswitch_regs.cdm_context_pds0 :
+						   cctx->ctxswitch_regs.cdm_context_pds0_b);
 	bcast_write32(CR_CDM_CONTEXT_PDS1, (uint32_t)cctx->ctxswitch_regs.cdm_context_pds1);
 	bcast_write64(CR_CDM_TERMINATE_PDS, cctx->ctxswitch_regs.cdm_terminate_pds);
 	bcast_write32(CR_CDM_TERMINATE_PDS1, (uint32_t)cctx->ctxswitch_regs.cdm_terminate_pds1);
@@ -427,9 +445,8 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	 */
 	resume = ctx->fw_com_ctx_flags & 0xFFu;
 	if (resume) {
-		const uint32_t *st = fwptr(ctx->context_state_addr);
-		uint64_t buf = (st && (hw_rd32(st, 0) & 1)) ? cctx->ctxswitch_regs.cdm_resume_pds0_b :
-							     cctx->ctxswitch_regs.cdm_resume_pds0;
+		uint64_t buf = buf_b ? cctx->ctxswitch_regs.cdm_resume_pds0_b :
+				       cctx->ctxswitch_regs.cdm_resume_pds0;
 
 		TRACE(SFID_CSW_2, ctxaddr, (uint32_t)(buf >> 32), (uint32_t)buf);
 		cr_write64(CR_CDM_RESUME_STATE, buf);
@@ -760,6 +777,9 @@ bool kick_task(uint32_t dm, fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	}
 }
 
+/** ``REQ_STATUS`` bits 45:40, the requester: the PM (Q57 item 6). */
+#define REQ_SB_PM                   0x30u
+
 /**
  * Handle an MMU page fault while a data master runs.
  *
@@ -767,7 +787,8 @@ bool kick_task(uint32_t dm, fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
  * hardware recovery (:c:func:`hwr_recover`). The ``CAT_BASE`` field of the
  * status names the BIF slot, so the guilty data masters are the ones bound to
  * it: only those of one memory context. When none is, every running one is
- * taken as guilty.
+ * taken as guilty. A fault of the PM (its requester code is ``0x30``) belongs
+ * to the task that runs, or to nobody when there are several (Q57).
  */
 static void mmu_fault(void)
 {
@@ -782,7 +803,45 @@ static void mmu_fault(void)
 	for (uint32_t d = 0; (mmu & MMU_STATUS_FAULT) && d < DM_MAX; d++)
 		if (dms[d].busy && dms[d].bif_slot == slot)
 			guilty |= 1u << d;
-	hwr_recover(HWR_REASON_MMU_FAULT, mmu, req, guilty ? guilty : ~0u);
+	if (!guilty)
+		guilty = ~0u;
+	if (((uint32_t)(req >> 40) & 0x3Fu) == REQ_SB_PM) {
+		guilty = 0;
+		for (uint32_t d = 0; d < DM_MAX; d++)
+			if (dms[d].busy)
+				guilty |= 1u << d;
+		if (guilty & (guilty - 1))
+			guilty = 0;
+	}
+	hwr_recover(HWR_REASON_MMU_FAULT, mmu, req, guilty);
+}
+
+/**
+ * Recover from a poll of the PM that failed (:c:func:`pm_poll`).
+ *
+ * It doesn't wait for the watchdog. Every running task is lost, without a
+ * guilty one, unless the poll ended because of a page fault
+ * (``hardware-recovery.md``, Q57).
+ *
+ * The recovery starts the next tasks itself. If one of them fails too, the
+ * caller has to call again: this keeps the depth of the stack fixed.
+ *
+ * Returns:
+ *     ``true`` when a recovery ran.
+ */
+bool pm_error_recover(void)
+{
+	static bool active;
+
+	if (!pm_error.failed || active)
+		return false;
+	active = true;
+	if (cr_read32(CR_BIF_FAULT_BANK0_MMU_STATUS) & MMU_STATUS_FAULT)
+		mmu_fault();
+	else
+		hwr_recover(HWR_REASON_POLL, 0, 0, 0);
+	active = false;
+	return true;
 }
 
 /**
@@ -801,9 +860,11 @@ static void mmu_fault(void)
 void kick_events(uint32_t ev)
 {
 	cr_write32(CR_DBG_EVENTS_SEEN, cr_read32(CR_DBG_EVENTS_SEEN) | ev);
-	if (ev & EV_MMU_PAGE_FAULT)
-		mmu_fault();
 	bvnc_gp_events(ev);     /* other DM0 events, per BVNC (seq.c) */
+	if (ev & EV_MMU_PAGE_FAULT) {
+		mmu_fault();
+		return;         /* the tasks of the other events are gone */
+	}
 #ifndef EXP_NO_RENDER
 	if ((ev & EV_PM_OUT_OF_MEMORY) && dms[DM_GEOM].busy) {
 		cr_write32(CR_EVENT_CLEAR, EV_PM_OUT_OF_MEMORY);
@@ -824,6 +885,8 @@ void kick_events(uint32_t ev)
 		 */
 		if ((d == DM_FRAG && frag_csw_end(s, ev)) || (d == DM_CDM && cdm_csw_end(s)) ||
 		    (d == DM_GEOM && geom_csw_end(s))) {
+			if (pm_error.failed)
+				return;         /* sched_run() recovers */
 			bvnc_dm_cache_flush(d);
 			cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
 			sched_dm_done(d);
@@ -844,6 +907,8 @@ void kick_events(uint32_t ev)
 		cr_write32(CR_SCRATCH15, cr_read32(CR_SCRATCH15) & ~(1u << d));
 		if (d == DM_FRAG && s->hwrt)
 			frag_done(s);
+		if (pm_error.failed)
+			return;         /* the task still runs: sched_run() recovers */
 		TRACE(s->finish_sfid);
 		sched_dm_done(d);
 	}

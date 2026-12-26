@@ -193,13 +193,26 @@ bool cr_poll32(uint32_t off, uint32_t mask, uint32_t value, uint32_t timeout_us)
 		if ((uint32_t)(mfc0(C0_COUNT, 0) - start) >= timeout_us * per_us)
 			break;
 	}
+	cr_poll_failed(off, mask, value);
+	return false;
+}
+
+/**
+ * Record a poll that failed: ``sysdata`` and the ``HWR_13`` trace entry.
+ *
+ * Args:
+ *     off: Register offset.
+ *     mask: Bits that were compared.
+ *     value: Value that did not come.
+ */
+void cr_poll_failed(uint32_t off, uint32_t mask, uint32_t value)
+{
 	if (g.sysdata) {
 		g.sysdata->cr_poll_addr[0] = off;
 		g.sysdata->cr_poll_mask[0] = mask;
 		g.sysdata->cr_poll_count[0]++;
 	}
 	TRACE(SFID_HWR_13, value ? 1u : 0u, off, cr_read32(off));   /* 3 args (E037 fix) */
-	return false;
 }
 
 /**

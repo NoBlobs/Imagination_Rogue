@@ -164,6 +164,7 @@ static void geom_zero_caches(fwaddr_t ctxaddr, fwaddr_t memctx, const uint8_t *h
 static void geom_pm_load(fwaddr_t ctxaddr, fwaddr_t memctx, fwaddr_t hwrt_fw, uint8_t *hwrt,
 			 const uint8_t *common, bool first)
 {
+	uint64_t mlist = rd64(hwrt, HWRT_PM_MLIST_DEV_ADDR);
 	bool ok;
 
 	cr_write32(CR_PM_20F8, 1);
@@ -171,12 +172,21 @@ static void geom_pm_load(fwaddr_t ctxaddr, fwaddr_t memctx, fwaddr_t hwrt_fw, ui
 	/* free lists, synchronised with a 3D of another context (Q38) */
 	ok = pm_sync_load_freelists(PM_CTX_GEOM, hwrt_fw, hwrt);
 	pm_mmu_inval();
+#ifdef EXP_PM_ERR
+	/* E093: cause an error of the PM, only in the renders of one size */
+	bool err = rd32(common, COMMON_SCREEN_PIXEL_MAX) == EXP_PM_ERR_SCREEN;
+
+	if (err && EXP_PM_ERR == 1)
+		pm_poll(CR_TA_CACHE_INIT, 1, 1);        /* a value that never comes */
+	if (err && EXP_PM_ERR == 2)
+		mlist |= 0x1000000000ull;               /* not mapped */
+#endif
 	if (first)
-		pm_load_bases(PM_CTX_GEOM, rd64(hwrt, HWRT_PM_MLIST_DEV_ADDR),
+		pm_load_bases(PM_CTX_GEOM, mlist,
 			      rd64(hwrt, HWRT_VCE_CAT_BASE), rd64(hwrt, HWRT_TE_CAT_BASE),
 			      rd64(hwrt, HWRT_ALIST_CAT_BASE));
 	else
-		pm_load_lists(PM_CTX_GEOM, rd64(hwrt, HWRT_PM_MLIST_DEV_ADDR),
+		pm_load_lists(PM_CTX_GEOM, mlist,
 			      rd64(hwrt, HWRT_VCE_LAST_CAT_BASE), rd64(hwrt, HWRT_TE_LAST_CAT_BASE),
 			      rd64(hwrt, HWRT_ALIST_LAST_CAT_BASE), rd64(hwrt, HWRT_ALIST_SP),
 			      rd32(hwrt, HWRT_MLIST_SP));
@@ -431,7 +441,7 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 		if (!first) {
 			/* mid-TA: the TA cache command of a later kick */
 			cr_write32(CR_TA_CACHE_INIT, 1);
-			if (!cr_poll32(CR_TA_CACHE_INIT, 1, 0, 10000))
+			if (!pm_poll(CR_TA_CACHE_INIT, 1, 0))
 				TRACE(SFID_DBG_2, 0xE0430250u);
 		}
 	}
@@ -533,6 +543,8 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	dm_start(DM_GEOM, ctxaddr, cmd_off, EV_TA_FINISHED, SFID_MAIN_8, slot);
 	dms[DM_GEOM].hwrt = hwrt_fw;
 	dms[DM_GEOM].flags = flags;
+	if (pm_error.failed)
+		return true;    /* counts as running: the recovery skips it (Q57) */
 
 	/* G. trigger: last write */
 	cr_write32(CR_VDM_KICK, 1);

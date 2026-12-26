@@ -33,6 +33,9 @@ them, reload the module.
 With `ctx_switch=0x4` (only fragments), all of the suites pass on the BXE-2-32, and an urgent render waits for 0.1 s at worst instead of 1.4 s
 ([E090](../../../docs/logRefs/36.29.52.182/E090-fragment-preemption-suites.md)). The BXM-4-64 has not run it.
 
+`0x8` (compute) needs `patchs-bug-fix/12-compute-context-store` in Mesa. **With an older Mesa the first store loses the device**, and any program can cause it, so don't use
+`0x8` without it. With it, `ctx_switch=0xC` @@X@@ ([E092](../../../docs/logRefs/36.29.52.182/E092-compute-preemption.md)).
+
 ## Path to upstream, if it ever makes sense
 
 If the tests show that preemption of geometry and fragment (`ctx_switch=0x6`) is the right behaviour

@@ -20,6 +20,7 @@ What is missing, and which folder provides it:
 | [03-pvr-bxe-2-32](03-pvr-bxe-2-32/README.md) | ours | 1 | `powervr` accepts BVNC 36.29.52.182 (experimental) |
 | [04-k1-gpu-dts](04-k1-gpu-dts/README.md) | community (Iker Pedrosa), v2 under review | 1 | `gpu@cac00000` node in `k1.dtsi`, enabled on every K1 board |
 | [05-defconfig](05-defconfig/README.md) | ours | 1 | `SPACEMIT_PM_DOMAINS` and `DRM_POWERVR` in the riscv defconfig |
+| [06-k1-gpu-clock](06-k1-gpu-clock/README.md) | ours | 1 | GPU at 819.2 MHz instead of the 307.2 MHz it has after reset |
 
 The order matters: each folder depends on the previous ones (the DT uses `K1_PMDOMAIN_GPU` from
 folder 02, and the power domain needs the auxiliary device of folder 01).

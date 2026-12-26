@@ -1,0 +1,46 @@
+From 50aef03b13e0f987ba64243278175186fa75ef23 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 00:49:14 -0300
+Subject: [PATCH] pco: End the loop that stores the shared registers
+
+The loop of the context switch shaders takes a whole block from the size
+that is left. When the last block is smaller than that, the unsigned size
+wraps, the loop doesn't end and the shader writes past its buffer until a
+page fault. Take no more than what is left.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/usclib/common.cl | 13 ++++++-------
+ 1 file changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/src/imagination/pco/usclib/common.cl b/src/imagination/pco/usclib/common.cl
+index ee55832d483..52c3b278b05 100644
+--- a/src/imagination/pco/usclib/common.cl
++++ b/src/imagination/pco/usclib/common.cl
+@@ -203,10 +203,9 @@ load_store_sr(uint block_size_dw,
+       uint offset = 0;
+ 
+       while (size_remaining_dw) {
+-         uint burst_len = size_remaining_dw;
+-         if (size_remaining_dw > block_size_dw)
+-            burst_len = 
+-               block_size_dw == ROGUE_MAX_REG_BURST_LEN ? 0 : block_size_dw;
++         /* The last block can be smaller than block_size_dw. */
++         uint size_dw = min(size_remaining_dw, block_size_dw);
++         uint burst_len = size_dw == ROGUE_MAX_REG_BURST_LEN ? 0 : size_dw;
+ 
+          if (store) {
+             nir_dma_st_shregs_pco(store_addr, burst_len, offset, true);
+@@ -218,9 +217,9 @@ load_store_sr(uint block_size_dw,
+             nir_dma_ld_shregs_pco(store_addr, burst_len, offset);
+          }
+ 
+-         offset += block_size_dw;
+-         size_remaining_dw -= block_size_dw;
+-         store_addr = nir_uadd64_32(store_addr.x, store_addr.y, block_size_dw * sizeof(uint32_t));
++         offset += size_dw;
++         size_remaining_dw -= size_dw;
++         store_addr = nir_uadd64_32(store_addr.x, store_addr.y, size_dw * sizeof(uint32_t));
+       }
+    }
+ }

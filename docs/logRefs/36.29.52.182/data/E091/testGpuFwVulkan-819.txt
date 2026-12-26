@@ -1,0 +1,14 @@
+bench-latency rc=0 PASS bench-latency 2031.7 ms one tiny job at a time, every result checked
+bench-throughput rc=0 PASS bench-throughput 15162.2 ms 500 dispatches, 250 renders, 500 copies per sample, all of them accounted for
+bench-contexts rc=0 PASS bench-contexts 25691.3 ms 336 tiny dispatches per sample, shared by the devices, every chain checked
+bench-preempt rc=0 PASS bench-preempt 8238.1 ms PRIORITIES NOT AVAILABLE: both devices have the same one
+bench-recovery rc=0 PASS bench-recovery 899.7 ms 5 compute faults, every device lost, later jobs right
+bench-wakeup rc=0 PASS bench-wakeup 894.2 ms powered off before every sample (runtime_status = suspended)
+bench-partial rc=0 PASS bench-partial 23603.5 ms 1024x1024 + D32, half and all of the 5766499 triangles that give a partial render
+bench-hw rc=0 PASS bench-hw 37408.4 ms long jobs; if these change between two firmwares, the clock did
+kernel lines: 0
+kernel: 0
+clock at the end: 819200000
+strict prio-3d 1 rc=0 PASS prio-3d 3025.1 ms 3D: low job 1.96 s (n=9475); probe alone 4.9 ms, during: avg 47.4 worst 99.1 ms; probes not delayed (preempted or concurrent), low job ended first
+strict prio-3d 2 rc=0 PASS prio-3d 3094.9 ms 3D: low job 2.03 s (n=9470); probe alone 5.0 ms, during: avg 54.1 worst 93.6 ms; probes not delayed (preempted or concurrent), low job ended first
+strict prio-3d 3 rc=0 PASS prio-3d 2963.9 ms 3D: low job 1.89 s (n=9456); probe alone 4.9 ms, during: avg 39.7 worst 83.8 ms; probes not delayed (preempted or concurrent), low job ended first
