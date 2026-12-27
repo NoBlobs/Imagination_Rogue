@@ -63,7 +63,7 @@ The driver has its own section, :doc:`/mesa-driver/index`, and the ioctls that i
 are in :doc:`uapi`.
 
 Userspace Vulkan workloads run through Mesa's ``pvr`` ICD
-(``powervr_mesa_icd.riscv64.json``) with
+(``powervr_mesa_icd.riscv64.json``). A Mesa without our patches needs
 ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``:
 
 * ``vulkaninfo`` enumerates ``PowerVR B-Series BXE-2-32 MC1``.

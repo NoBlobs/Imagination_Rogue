@@ -31,7 +31,7 @@ case PVR_PACKED_BVNC(36, 29, 52, 182):
 
 `PVR_GPU_EXPERIMENTAL` only binds with `exp_hw_support=1`. It is the level that upstream uses for cores
 without Vulkan conformance in Mesa, which is the situation of the BXE-2-32 today: the firmware is the
-free one of this project and Mesa still needs `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`. Promoting it to
+free one of this project and a Mesa without our patches still needs `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`. Promoting it to
 `PVR_GPU_SUPPORTED` can wait until both are ready.
 
 ## Use

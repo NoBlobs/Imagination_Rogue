@@ -31,8 +31,8 @@ Reference board
    * - Display
      - None in mainline: all Vulkan and dEQP tests run headless (off-screen)
    * - Mesa
-     - Mesa ``pvr`` Vulkan ICD (``powervr_mesa_icd.riscv64.json``), requires
-       ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``
+     - Mesa ``pvr`` Vulkan ICD (``powervr_mesa_icd.riscv64.json``). A Mesa without
+       our patches requires ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``
    * - Vulkan CTS
      - Khronos Vulkan CTS (``deqp-vk``) built for ``riscv64``
 

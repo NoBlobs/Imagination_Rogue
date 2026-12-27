@@ -252,7 +252,6 @@ The `meson setup` line is in [`../README.md`](../README.md), "Build for the boar
 ```bash
 sudo modprobe powervr exp_hw_support=1
 export VK_ICD_FILENAMES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
-export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
 testGpuFwVulkan all
 vk1.4-test                  # see "Testing on a board"
 vk1.4-options
@@ -313,6 +312,7 @@ that commit.
 | `34-4444-formats` | `A4R4G4B4` and `A4B4G4R4` with the hardware format of `B4G4R4A4`. Opaque black borders have a place of their own in the table (`docs/logRefs/36.29.52.182/E089-4444-formats.md`) | not run | pass | not run | pass, 880 cases |
 | `35-vertex-buffer-bounds` | Bugs of the driver: a null vertex buffer crashed with `nullDescriptor`, and the size of `vkCmdBindVertexBuffers2()` was not respected | not run | pass | not run | pass |
 | `36-robust-buffer-access2` | Buffers out of bounds read exactly zero, component by component (`docs/logRefs/36.29.52.182/E099-robust-buffer-access2.md`) | not run | pass | not run | pass, the sample of `robustness` |
+| `37-start-without-variable` | The BXE-2-32 and the BXM-4-64 start without `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER`. The warning stays | pass, and the BXE-4-32 still asks for it | not run | not run | not run |
 | `../EXP-enable-4444-formats` | Turns on `VK_EXT_4444_formats` | not run | pass | not run | pass, 880 cases |
 | `../EXP-enable-buffer-device-address` | Turns on `bufferDeviceAddress` | pass | pass | pass | not run |
 | `../EXP-enable-fragment-subgroups` | Reports the fragment stage and the quad operations of `30` | pass, see "Subgroups" | pass | not run | not run |
@@ -616,4 +616,4 @@ The driver with all the patches (`--exp all`) also cross-compiles for riscv64 wi
   rectangle, so the shader must clip the line before it makes them, see `pco/pco_nir_prim.c`.
 - **`maxPerStageResources`** does not have to be 200: the specification asks for the smaller of 200 and the sum
   of the other limits per stage.
-- **`pvr_device_is_conformant()`**: do not add these GPUs. That needs a Khronos submission.
+- **`pvr_device_is_conformant()`**: do not add these GPUs. That needs a Khronos submission. They start because of `pvr_device_is_usable()`.

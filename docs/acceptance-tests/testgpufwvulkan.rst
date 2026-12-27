@@ -26,7 +26,6 @@ It needs GCC 14 or newer, the Vulkan headers and loader, and ``glslangValidator`
 
    make                                      # build/testGpuFwVulkan
    export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
-   export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
    build/testGpuFwVulkan -k all              # goes on after a failure
    build/testGpuFwVulkan -k -L 60 group:hwr group:prio
    build/testGpuFwVulkan -j bigpb -t 2M      # one test, with a line of JSON

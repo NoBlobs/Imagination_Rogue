@@ -58,6 +58,7 @@ of GROUPS and, in each group, in alphabetical order:
   patchs-vk1.4/34-4444-formats               (formats with the alpha in the high bits)
   patchs-vk1.4/35-vertex-buffer-bounds       (null vertex buffers, and their size)
   patchs-vk1.4/36-robust-buffer-access2      (exact bounds of buffers)
+  patchs-vk1.4/37-start-without-variable     (no variable to start the driver)
   patchs-performance/01-pipeline-cache        (compiled shaders in the cache)
   patchs-performance/02-cached-memory         (memory cached on the CPU)
   patchs-performance/03-multi-draw            (many draws in one command)

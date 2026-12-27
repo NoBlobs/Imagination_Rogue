@@ -29,7 +29,7 @@ On the board, with ``deqp-vk`` and ``deqp-runner`` built for riscv64:
 .. code-block:: sh
 
    export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
-   export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1 MESA_VK_IGNORE_CONFORMANCE_WARNING=1
+   export MESA_VK_IGNORE_CONFORMANCE_WARNING=1
    deqp-runner suite --suite deqp-pvr-vk.toml --output out-cts \
        --skips <skips.txt> --baseline <fails.txt>
 

@@ -42,10 +42,10 @@ Running
 .. code-block:: sh
 
    export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
-   export PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1
    vulkaninfo --summary
 
-The second variable is necessary because the driver is not conformant. The kernel module needs
+The driver is not conformant and says so, but ``patchs-vk1.4/37-start-without-variable`` lets the BXE-2-32 and
+the BXM-4-64 start. A Mesa without this patch needs ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``. The kernel module needs
 ``exp_hw_support=1`` (:doc:`/linux-driver/testing-and-workflow`).
 
 Without a GPU
