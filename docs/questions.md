@@ -9,7 +9,7 @@ answered, the implementation uses the stated assumption.
 
 ## Questions, newest first
 
-**State on 2026-12-26: only Q46 is open (values missing for the BXM-4-64).** Nothing is open for the BXE-2-32. Q57–Q61 were answered in `085e960`, in the
+**State on 2026-12-26: Q63 to Q72 are open, for both GPUs: what the hardware can do for OpenGL 4.6 and OpenGL ES 3.2.** Before them, only Q46 is open (values missing for the BXM-4-64). Q57–Q61 were answered in `085e960`, in the
 specification of the BXE-2-32: Q57 and Q58 are implemented and tested on the BXE-2-32 (E092, E093), Q59 gave the counters of E098, and Q60 and Q61 end without an implementation. Q44, Q45 and
 Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are implemented and tested on the BXE-2-32 (E074–E076, E083–E086). Both suites also pass with them on the BXM-4-64
 ([E007](logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)), which found two errors in its specification (Q62).
@@ -22,6 +22,194 @@ Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are imple
 
 Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-core bank and
 `BCAST[x]` the broadcast bank, as in the spec.
+
+### OpenGL 4.6 and OpenGL ES 3.2: what can the hardware do by itself?
+
+Mesa runs OpenGL on Vulkan (Zink), and reaches **OpenGL 3.3 and OpenGL ES 3.1** on both GPUs ([E101](logRefs/36.29.52.182/E101-opengl-with-zink.md)). What the driver does not
+have for the next versions can be emulated, but slowly. Q63 to Q72 ask which of it the hardware does, and how to program it. They are in the order of their importance.
+
+| Question | About | Needed for |
+|---|---|---|
+| **Q63, Q64** | geometry shaders | OpenGL ES 3.2, and streams in OpenGL 4.0 |
+| **Q65** | tessellation shaders | OpenGL ES 3.2, OpenGL 4.0 |
+| **Q66** | what the firmware does for both | the same |
+| **Q67** | work-groups of 1024 invocations, 32 KiB of shared memory | OpenGL 4.3 |
+| **Q68** | images and render targets of 16384 pixels | OpenGL 4.1 |
+| **Q69** | transform feedback: streams and overflow | OpenGL 4.0, OpenGL 4.6 |
+| **Q70** | 64-bit floats | OpenGL 4.0 (Mesa can emulate them) |
+| **Q71** | texel buffers of three 32-bit components, and more than 65536 elements | OpenGL ES 3.2, OpenGL 4.0 (the shader can do it) |
+| **Q72** | viewports, lines and polygons without the shader | speed only |
+
+If there is little time, the most useful answer is **item 1 of Q63, Q65, Q67 and Q68, for each GPU**: it decides what is written natively, what is emulated, and which version can be reached.
+A "no" is as useful as a "yes". For each answer, please say if it was measured, is public, or is only likely.
+
+**What does not need an answer:** the hardware has no BC textures (Q60), so BPTC of OpenGL 4.2 has to be decompressed by the driver. The counters of the pipeline statistics are in Q59. The advanced
+blend modes and the vertex format `R11G11B10` can be done in the shader. Cube map arrays, sample shading, cull distances and anisotropic filtering are already in the driver.
+
+#### Q63 — Do the GPUs have geometry shaders, and how is one started? (open, 2026-12-26)
+
+The public files have signs of them, but they describe the whole Rogue family:
+
+- both GPUs have the feature `GS_RTA_SUPPORT`. We only know its part about render-target arrays;
+- `VDM_STATE0` (`csbgen/rogue/vdm.xml`) has `gs_enable` (bit 3) and `gs_present` (bit 23, "GS info present"). The words that `gs_present` announces are **not described**: only the words for the cut index
+  and the vertex shader are (`VDM_STATE1` to `VDM_STATE5`);
+- `PRIMITIVE_TOPOLOGY` has the topologies with adjacency, and `STATE_PPP_CTRL` has `gs_output_topology` (bits 13 and 14) and `pres_prim_id` (bit 12);
+- the shader instruction `UVSW` has `emit`, `cut` and `emit_cut`, with a stream number of 2 bits (`pco_isa.py`).
+
+1. **Does the BXE-2-32 have geometry shaders? Does the BXM-4-64?** If not, what does the hardware do with `gs_enable = 1`?
+2. **The words of `gs_present`:** how many are they, where are they among the other words of `VDM_STATE`, and what is each field (addresses of the PDS data and code, sizes of the USC and PDS
+   allocations, output size, maximum of vertices, instances for each task)?
+3. **What changes in the words of the vertex shader** when a geometry shader follows it: `vs_output_size`, `cam_size`, `uvs_scratch_size_select`, `vs_max_instances`, and the `UVSW` instructions at its end?
+4. **The path of the data:** where does the vertex shader put its outputs, and where does the geometry shader read them: the UVS, the unified store, the common store, or memory? Who copies them (the VDM, the
+   PDS program with some `DOUT`, or the shader)? How is the space given back?
+5. **The PDS program of the geometry shader:** what does it get in its registers at the start (vertex numbers or addresses, primitive ID, instance number), and what must it do besides the `DOUTU` that starts the shader?
+6. **Primitives:** does the hardware put together the primitives of each topology, also with adjacency, strips, fans and primitive restart? In which order do the vertices arrive?
+7. **Other state:** which fields of the PPP must be set (`gs_output_topology`, `OUTPUT_SEL`, `STATE_VARYING*`, the object type of the ISP, `flatshade_control`)? Is there anything outside of the control stream?
+
+**Until then:** the driver has no geometry shaders. If the answer is no, they will be emulated with compute shaders before the draw.
+
+#### Q64 — Geometry shaders: the shader itself and its limits (open, 2026-12-26; only if Q63 says yes)
+
+1. **`emit` and `cut`:** where does the shader write a vertex before the `emit`, always at the same UVS addresses? Are the values kept after it? What is the difference between the forms with and without a stream
+   number? How must the task end: `endtask`, `emit_endtask`, or one of them for every instance?
+2. **Different counts:** the instances of a task emit different numbers of vertices, also none. Does the hardware keep the order of the primitives by itself? Must the shader say the count before, or at the end?
+3. **Limits**, for each GPU, against the minimum of OpenGL 4.6 and OpenGL ES 3.2:
+
+   | Limit | OpenGL 4.6 | OpenGL ES 3.2 |
+   |---|---|---|
+   | vertices for each invocation | 256 | 256 |
+   | components of all of its vertices | 1024 | 1024 |
+   | components of one input vertex | 64 | 64 |
+   | components of one output vertex | 128 | 64 |
+   | invocations for each primitive | 32 | 32 |
+
+   Which of them are fields of the hardware, and which depend on the size of the UVS (`uvs_pba_entries`, `uvs_vtx_entries` and `uvs_banks` are 320, 288 and 4 on the BXE-2-32, and 160, 144 and 8 on the BXM-4-64)?
+   The driver reports 64 components for a vertex on the BXM-4-64: is that its real limit?
+4. **Several invocations for each primitive:** does the hardware have a count for it, or does the driver make a loop or an instanced draw?
+5. **Primitive ID:** `generate_primitive_id` is in `VDM_STATE0`. How does the geometry shader read it, and how does it give one to the fragment shader? Does the fragment shader get the right one without a geometry shader?
+6. **Layer and viewport:** can each primitive choose its own with `render_tgt_pres` and `vpt_tgt_pres`, and from which of its vertices is the value read?
+7. **Memory:** can a geometry shader sample textures, read and write buffers and images, and use atomics, like a vertex shader?
+
+#### Q65 — Do the GPUs have a tessellator, and how is it programmed? (open, 2026-12-26)
+
+The specification of the BXE-2-32 lists `TESSELLATION` as absent. The one of the BXM-4-64 doesn't say. `VDM_STATE0` has `tess_enable` (bit 4), `hs_present` (bit 22) and `ds_present` (bit 24), again without a
+description of their words. `INDEX_LIST0` has the topology `PATCH_LIST` and `patch_count` (5 bits, so up to 32), and the ISP has two object types for tessellated objects.
+
+1. **Does the BXM-4-64 have it?** Is "absent" confirmed for the BXE-2-32, and does it cover all of it: the hull shader, the fixed part that makes the triangles, and the domain shader? Or can some of them still be used?
+2. **If one of the GPUs has it:**
+   1. the words of `hs_present` and `ds_present`, with each field, like item 2 of Q63;
+   2. where the settings of the tessellator are: domain (triangles, quads, lines), spacing (equal, fractional even, fractional odd), winding, and points;
+   3. where the hull shader writes the factors and the data of the patch and of its points, in which format, and how the domain shader reads them and its coordinates;
+   4. how a barrier works in the hull shader, whose invocations read the outputs of each other;
+   5. the limits: factor (64 is the minimum of OpenGL), points for each patch (32), and components of a point, of the patch and of both together;
+   6. the buffers that the driver has to give, their sizes, and the registers for them. `kmd_stream.xml` has `pds_coeff_free_prog`, which only exists with `TESSELLATION`: what is it?
+   7. the PDS programs of each part.
+3. **If none has it:** is the topology `PATCH_LIST`, without `tess_enable`, still useful to give 1 to 32 vertices to one invocation (of the geometry shader of Q63, for example)? And how many triangles can one geometry
+   shader emit at full speed? This decides if the emulation uses geometry shaders or compute shaders.
+
+**Until then:** no tessellation. It would be emulated in compute shaders that write vertices and indices to memory.
+
+#### Q66 — Geometry and tessellation shaders: what must the firmware do? (open, 2026-12-26; only if Q63 or Q65 says yes)
+
+1. **Registers of a geometry kick:** does any register change when one of these shaders is used? For example the limit of tasks (its public description counts the vertex, hull and geometry shaders together, up to 39 for each USC), the
+   partitions of the USC and UVS, the clock gating, or the coefficient registers that are kept for tessellation.
+2. **The interface:** do these jobs need another field of the command (`rogue_fwif_cmd_geom`, its registers or its flags), or another heap or context register? Does the host have to say that a job uses them?
+3. **Store and resume of a geometry:** is there more to save when the store comes between two draws of this kind (another store program, other words of the VDM snapshot, another task size)?
+4. **Out of memory and partial renders:** one draw can make far more primitives than its vertices suggest. Can the PM stop in the middle of a geometry shader, and does it go on after a partial render?
+5. **Hangs:** do the checks of progress and the register values after a reset cover these shaders?
+6. **Completion:** is there another event, flush or cache invalidation before or after such a job?
+7. **Errata** of these shaders on the two GPUs, with their workarounds.
+
+**Assumption until answered:** nothing changes in the firmware, because the control stream has it all.
+
+#### Q67 — Compute: work-groups of 1024 invocations and 32 KiB of shared memory (open, 2026-12-26)
+
+OpenGL 4.3 needs work-groups of 1024 invocations, up to 1024 in x and in y, and 32 KiB of shared memory. The driver offers 256 invocations and 16 KiB. OpenGL ES only needs 128 and 16 KiB.
+
+What we know: a group that waits at a barrier needs all of its tasks at the same time, and a task has up to 32 invocations. So 1024 needs **32 tasks**. We measured how many run at the same time
+([E009](logRefs/36.56.104.183/E009-barriers-and-registers.md)): 32 on the BXM-4-64 and only **16 on the BXE-2-32**, with 16 temporaries each, though Mesa says that the BXE-2-32 has 32 slots (`usc_slots`).
+The number falls with the temporaries, close to `3 × unified_store_depth / temps`.
+
+1. **Where do the 16 tasks of the BXE-2-32 come from?** The number of slots for compute, a register that the firmware writes (the limit of compute tasks for each USC, the partitions, the overallocation), or the registers? Can it be 32?
+   At which cost for vertices and fragments that run at the same time?
+2. **Is there a limit for the invocations of one group** in the CDM, apart from the slots?
+3. **Can a task that waits at a barrier give back its slot or its registers**, or be stored to memory, so that the others start? Is there a hardware barrier that does it?
+4. **Other work:** can vertex or fragment tasks take the slots that the last task of a group needs, so that it never starts? Does the hardware reserve slots for compute?
+5. **The size fields** `workgroup_size_x`, `_y` and `_z` of `KERNEL8` have 9 bits, for 1 to 512. Is there another way to give 1024, or must the driver change the shape of the group (512 × 2) and calculate the IDs?
+6. **Shared memory:** the driver uses coefficient registers of the common store. `usc_common_size` of `KERNEL0` has units of 64 bytes and a maximum of 256, which is 16 KiB. Is that the limit of the hardware or only of the field? Can an
+   instruction reach more than 4096 registers of 32 bits?
+7. If 32 KiB don't fit, **is there other local memory** for a group, or is ordinary memory with the cache the only way?
+
+**Until then:** 256 invocations and 16 KiB. The alternative is to split the shader at its barriers and keep the state in memory, which is slow.
+
+#### Q68 — Images and render targets of 16384 pixels (open, 2026-12-26)
+
+OpenGL 4.1 needs 16384 for textures, cube maps **and** render targets. The driver offers 8192, because both GPUs have the feature `SCREEN_SIZE8K` and Mesa says that the vertex positions are in 13.4 fixed point.
+
+What the public files say: the width and height of a texture have 14 bits (16384), and so do the clip fields of the PBE. `PPP_SCREEN` (15 bits) and `TE_SCREEN` (9 bits, in units of 32 pixels) say "16Kx16K max screen size".
+
+1. **Is 8192 really the maximum of a render** with these GPUs? Which block sets it: the format of the vertices in the parameter buffer, the PPP, the tiling engine, the region headers, or the ISP? What happens above it?
+2. **The offset of the origin:** could a target of 16384 be drawn in two or four renders, each with its part moved to 0? Which registers move the origin for the PBE, the depth buffer and the pixel positions of the fragment shader?
+   They would need to start at any multiple of a tile.
+3. **`PPP` with 16.8:** `cr.xml` has a bit for "16.8 rather than 16.4". Does it change anything here, or only with the other parameter format?
+4. **Can the texture unit read 16384 × 16384**, also cube maps, arrays and all of the levels? Are the filtering and the choice of the texel still exact at the end, with normalised coordinates?
+5. **Can the PBE write it**, in the twiddled layout and in the linear one, when the job itself is not larger than 8192? The driver cuts large copies into parts of 8192.
+6. **Framebuffer compression and depth buffers:** do they have a smaller maximum?
+7. **Viewports:** how far outside of the target can a vertex be, before its position is wrong? The quirk `BRN70165`, which both GPUs have, is about this.
+
+**Until then:** 8192 for everything. With a yes in items 4 and 5 only, Vulkan can offer textures of 16384 and smaller render targets, but OpenGL 4.1 still needs item 2.
+
+#### Q69 — Transform feedback: streams, counts and overflow (open, 2026-12-26)
+
+The driver captures the outputs of the vertex shader with the stream-out program of the PPP (`STATE_STREAM_OUT0` to `2`), for one stream and four buffers. OpenGL 4.0 needs four streams, which only a geometry shader can write.
+OpenGL 4.6 needs a query that tells if a buffer overflowed, for each stream.
+
+1. **Streams 1 to 3:** `STATE_STREAM_OUT0` has a size for each of them, "after the end" of the vertex. Do these GPUs use them? Is there one stream-out program for all of them, and how does it know the stream of a primitive?
+2. **What does the program get** at its start: the number of the primitive, of its vertices, their addresses in the UVS?
+3. **Order and strips:** does it run once for each primitive that the geometry shader emitted, with strips already split, in the order of the API?
+4. **Rasterisation of one stream:** which field chooses the stream that is drawn, if it is not 0?
+5. **Counts:** does the hardware count the primitives generated and written, for each stream? `TRANSFORM_FEEDBACK_QUERY_BITS` is 32 on both: what does this feature do, and where are the counters?
+6. **Overflow:** when a primitive doesn't fit in one of its buffers, none of it may be written. Does the hardware check it, or only the program?
+7. **Provoking vertex and adjacency:** is there anything special for them?
+
+**Until then:** one stream. The driver can compare the counts of generated and written primitives for the overflow.
+
+#### Q70 — 64-bit floats, integers and atomics (open, 2026-12-26)
+
+OpenGL 4.0 needs `double` in shaders, and 4.1 as a vertex attribute. Mesa can calculate them with integers, which takes many instructions. Vulkan has optional 64-bit atomics.
+
+`pco_isa.py` has integer operations with 64-bit results (`add6432`, `add64`, `madd64`), atomics of 32 bits, and nothing for 64-bit floats.
+
+1. Does the USC of these GPUs have **any instruction for 64-bit floats**: add, multiply, fused multiply-add, compare, convert, or the start of a division or square root? If yes, their encoding, rounding, handling of small numbers, and speed.
+2. If not, **are there instructions that make the emulation faster**: a 64-bit multiply or shift, a carry to the next instruction, the high half of a product, a normalisation, or the exact error of a 32-bit operation?
+3. Are there **64-bit atomics** in memory or in the shared registers, at least add, exchange, and compare and exchange?
+4. Is there a **compare and exchange of 32 bits in memory**? It is not in the list of atomics; shared memory has one, made with a test and a move.
+
+**Until then:** the emulation of Mesa for `double`, and no 64-bit atomics.
+
+#### Q71 — Texel buffers: three components, and the maximum size (open, 2026-12-26)
+
+OpenGL 4.0 and OpenGL ES 3.2 need texel buffers with three components of 32 bits. The driver doesn't offer them. It reads a texel buffer as a 2D image, 8192 texels wide, with up to 65536 elements.
+
+1. **`F32F32F32`, `U32U32U32` and `S32S32S32`** are in the list of texture formats (64 to 66). Do they work on both GPUs, with a line of texels that follow each other every 12 bytes? With which rules for the stride and the alignment?
+2. **Is there a kind of texture for buffers**, with one dimension and an index of 32 bits? Both have `TPU_EXTENDED_INTEGER_LOOKUP`, which
+   Mesa takes as integer coordinates, but only with a debug option: up to which value do they work, for each texture type?
+3. **The maximum** of elements for one texture state, and the alignment of its first texel.
+4. **Outside of the buffer:** can the texture unit return 0 by itself, or must the shader compare the index?
+
+**Until then:** the shader can read the three components as a storage buffer.
+
+#### Q72 — Viewports, lines and polygons: what the shader does today (open, 2026-12-26; only speed)
+
+The driver has all of these, but the vertex shader does the work: it runs several times for each vertex, or the fragment shader tests the limits. If the hardware has them, they become faster.
+
+1. **Sixteen viewports:** the PPP state has `view_port_count` (4 bits), and a vertex can have `vpt_tgt_pres`. In our tests the GPU always used the first one. Do these GPUs have more? If yes: how are the states of the others
+   given, and does each have its own scissor?
+2. **Polygons as lines or points:** the ISP has the object types `LINE_FILLED_TRIANGLE` and `POINT_FILLED_TRIANGLE`. Do they work? Which other fields do they need (edge flags, the width, the object type of the PPP)? How do depth bias and
+   the flat inputs behave?
+3. **Rectangular and smooth lines:** the lines of the hardware are parallelograms or Bresenham. Is there a third kind, and is there coverage for smooth edges?
+4. **Stippled lines:** is there anything that counts the distance along a strip?
+5. **Limit of the screen for a primitive:** `OES_primitive_bounding_box` of OpenGL ES 3.2 lets the application give the box of a patch. Can the tiling engine use it, or is it right to ignore it?
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
 

@@ -24,6 +24,7 @@ application can see, or that changes how the GPU works, is in the `EXP-*` folder
 | `08-render-fixes` | Three bug fixes, see below | always on |
 | `09-render-to-single-sampled` | `VK_EXT_multisampled_render_to_single_sampled`: the samples stay in the tiles, and only the resolved image is written | `EXP-enable-render-to-single-sampled` |
 | `10-fast-linking` | The libraries of pipelines are linked without compiling, see below. Also a bug fix of the compiler | `EXP-enable-graphics-pipeline-library-fast-linking`, after the one of `07` |
+| `11-fully-dynamic-states` | Two bug fixes of `05`, see below. OpenGL needs them | always on |
 | — | Vertex attributes that follow each other are fetched with one DMA | `EXP-group-vertex-attributes` |
 | — | The rasterizer packs pixels of neighbouring triangles in the same task (the firmware already had the switch) | `EXP-enable-pixel-merging` |
 
@@ -112,6 +113,11 @@ They are in Mesa main, and don't need any of the features above.
   from the wrong register, and the number of registers could be too small. Found by reading the code; no program that shows it is known.
 - **`gl_BaseVertex`** (`03`, `0001`): wrong in consecutive draws that only change the base vertex.
 
+These two are in our own `05-dynamic-states`, and only show with pipelines whose states are nearly all dynamic, as Zink makes them:
+
+- **Blending** (`11`, `0001`): if all of the blend state was dynamic, blending and the color masks did nothing.
+- **Transform feedback** (`11`, `0002`): it captured nothing, and its queries were not written.
+
 ## Tests
 
 `test/perf-test.c` compares each path with the same image or the same values made the old way. No test needs the CTS.
@@ -142,6 +148,17 @@ MERGEFILE=/tmp/m test/perf-test merge   # first with one driver, which writes th
 | `masked` | Two attachments, one or none of them written: the masked ones keep what they had, whole and linked. Needs `patchs-bug-fix/05-masked-attachments` | not run | not run | pass |
 | `spill` | More values than registers, in compute and fragment shaders, against the CPU. Takes 40 s to compile | not run | not run | pass, also with 2 and 4 samples |
 | `half` | 16-bit against 32-bit floats | no crash | pass | pass |
+
+`test/gl-test.c` draws with OpenGL, which runs on Zink, and checks the pixels ([E101](../../../docs/logRefs/36.29.52.182/E101-opengl-with-zink.md)).
+It needs a Mesa with Zink and EGL, like the one of the distribution, and no window:
+
+```bash
+make -C test gl-test
+export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
+test/gl-test          # OpenGL: 15 pass, 2 skip on both boards
+test/gl-test es       # OpenGL ES: 17 pass on both boards
+test/gl-test caps     # the version, and what the next ones need
+```
 
 With everything on, on the K3 (2026-12-26): `testGpuFwVulkan` passes 93 of 93, `vk1.4-test` 32 of 32, and all results of `vk1.4-options` (115) and of `perf-test` (121) are pass
 ([E007](../../../docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)).

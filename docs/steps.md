@@ -33,7 +33,7 @@ samples of the CTS ([acceptance tests](acceptance-tests/index.rst)). Left:
 
 ## 3. Missing: features that the hardware has
 
-Features that would need emulation in the shaders (geometry and tessellation shaders, `float64`, 64-bit atomics) are left out on purpose. What is missing only on the BXM-4-64 is in section 1.
+Geometry and tessellation shaders, `float64` and 64-bit atomics are left out until we know if the hardware has them: [Q63 to Q72](questions.md) ask what it can do for OpenGL 4.6 and OpenGL ES 3.2. What is missing only on the BXM-4-64 is in section 1.
 
 The list that was here is done: the clock, the performance counters, `robustBufferAccess2` and the preemption of renders with several layers ([E095 to E099](logRefs/36.29.52.182/README.md)).
 What is known to be left is small:

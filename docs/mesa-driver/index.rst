@@ -56,7 +56,7 @@ What the patches add
    * - Built with
      - Reports
    * - The numbered patches only
-     - Vulkan 1.2
+     - Vulkan 1.2. OpenGL 3.2 and OpenGL ES 3.1 with Zink
    * - ``--exp all``
      - Vulkan 1.4. OpenGL 3.3 and OpenGL ES 3.1 with Zink
 
@@ -81,7 +81,11 @@ On the BXE-2-32, with ``--exp all``, all of the tests of testGpuFwVulkan pass, a
 sample of the Vulkan CTS (:doc:`/acceptance-tests/index`). The complete CTS never ran, so the driver
 is **not conformant**. The BXM-4-64 passes the same tests, and two samples.
 
-Geometry and tessellation shaders are missing: we know of no support for them in the hardware.
+Geometry and tessellation shaders are missing. The public files have signs of geometry shaders in the
+hardware, but not how to program them: Q63 to Q66 of ``docs/questions.md`` ask for it.
+
+Mesa chooses Zink for OpenGL by itself. A small test of it passes on both GPUs (:exp:`E101`), but the
+conformance tests of OpenGL never ran.
 
 Pages
 =====

@@ -1,0 +1,90 @@
+From b8ceee832a360ff7036d86f799fba2a421dd3699 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 22:24:46 -0300
+Subject: [PATCH 1/2] pvr: compile the blending when all of its state is
+ dynamic
+
+The runtime leaves vk_graphics_pipeline_state::cb out if all of it is
+dynamic, and then the variants of the pipeline ignored the blend state: the
+shaders replaced the color and wrote all of the components. Zink makes all of
+its pipelines like this, so blending and the color masks did nothing in
+OpenGL.
+
+Fixes: "pvr: compile variants for the dynamic states of the shaders"
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_pipeline.c | 28 +++++++++++++++++-----
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 34ffd0b..56f3425 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -5582,6 +5582,15 @@ pvr_saved_pipeline_info_init(struct pvr_device *device,
+    return VK_SUCCESS;
+ }
+ 
++/* There is no vk_graphics_pipeline_state::cb if all of it is dynamic. */
++static bool pvr_has_blend_state(const struct vk_graphics_pipeline_state *state)
++{
++   return state->cb ||
++          (state->rp &&
++           state->rp->attachments & MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS &&
++           BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_BLEND_ENABLES));
++}
++
+ /* The dynamic states that change the shaders of this pipeline. */
+ static void
+ pvr_get_variant_states(const struct pvr_graphics_pipeline_info *const gfx_info,
+@@ -5594,13 +5603,13 @@ pvr_get_variant_states(const struct pvr_graphics_pipeline_info *const gfx_info,
+ 
+    BITSET_SET(states, MESA_VK_DYNAMIC_VI);
+ 
+-   if (state->cb) {
++   if (pvr_has_blend_state(state)) {
+       BITSET_SET(states, MESA_VK_DYNAMIC_CB_LOGIC_OP_ENABLE);
+       BITSET_SET(states, MESA_VK_DYNAMIC_CB_BLEND_ENABLES);
+       BITSET_SET(states, MESA_VK_DYNAMIC_CB_BLEND_EQUATIONS);
+       BITSET_SET(states, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
+ 
+-      if (state->cb->logic_op_enable ||
++      if ((state->cb && state->cb->logic_op_enable) ||
+           BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_LOGIC_OP_ENABLE)) {
+          BITSET_SET(states, MESA_VK_DYNAMIC_CB_LOGIC_OP);
+       }
+@@ -5647,7 +5656,8 @@ pvr_graphics_variant_key_init(struct pvr_graphics_variant_key *const key,
+ {
+    const struct vk_graphics_pipeline_state *const state =
+       base->variants->saved.info.state;
+-   const struct vk_color_blend_state *const cb = state->cb;
++   const struct vk_color_blend_state no_cb = { 0 };
++   const struct vk_color_blend_state *const cb = state->cb ? state->cb : &no_cb;
+    const struct vk_rasterization_state *const rs = state->rs;
+ 
+ /* The value of the draw if the state is dynamic, or the one of the pipeline. */
+@@ -5677,7 +5687,7 @@ pvr_graphics_variant_key_init(struct pvr_graphics_variant_key *const key,
+       }
+    }
+ 
+-   if (cb) {
++   if (pvr_has_blend_state(state)) {
+       key->attachment_count = cb->attachment_count;
+       if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_ATTACHMENT_COUNT)) {
+          key->attachment_count = util_last_bit(
+@@ -5768,8 +5778,14 @@ pvr_graphics_variant_create(struct pvr_device *device,
+    rs.line.stipple.enable = key->line_stipple_enable;
+    state.rs = &rs;
+ 
+-   if (state.cb) {
+-      cb = *state.cb;
++   if (pvr_has_blend_state(&state)) {
++      if (state.cb) {
++         cb = *state.cb;
++      } else {
++         cb = (struct vk_color_blend_state){
++            .color_write_enables = BITFIELD_MASK(MESA_VK_MAX_COLOR_ATTACHMENTS),
++         };
++      }
+       cb.logic_op_enable = key->logic_op_enable;
+       cb.logic_op = key->logic_op;
+       cb.attachment_count = key->attachment_count;

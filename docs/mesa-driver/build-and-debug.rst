@@ -36,6 +36,9 @@ system does not change:
      -Dtools= -Dvideo-codecs=
    ninja -C build install
 
+This builds only Vulkan. OpenGL can use the Zink and the EGL of the system, which load this driver with
+``VK_DRIVER_FILES``. To build them too, use ``-Dgallium-drivers=zink -Degl=enabled -Dgbm=enabled -Dopengl=true -Dgles2=enabled``.
+
 Running
 =======
 

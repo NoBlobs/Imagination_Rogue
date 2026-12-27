@@ -51,7 +51,8 @@ Open items and next steps
 
 Waiting for an answer about the GPU (``docs/questions.md``):
 
-* values that the specification of the BXM-4-64 does not have (Q46).
+* values that the specification of the BXM-4-64 does not have (Q46);
+* what both GPUs can do for OpenGL 4.6 and OpenGL ES 3.2 without emulation (Q63 to Q72).
 
 The device tree of our kernel sets the GPU of the K3 to 1 GHz. Without it, it runs at the 307.2 MHz of the reset
 (:exp:`36.56.104.183/E007`). Our suites also pass at 1228.8 MHz, its highest clock, and so do the samples

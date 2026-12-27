@@ -9,6 +9,10 @@ CPPFLAGS += -I../../mesa/include
 perf-test: perf-test.c sh.h
 	$(CC) -O1 -Wall -Wno-missing-braces -o $@ $< $(CPPFLAGS) $(LDFLAGS) -ldl -lm
 
+# OpenGL with Zink. Not built by default: it needs libEGL and libGL.
+gl-test: gl-test.c
+	$(CC) -O1 -Wall -o $@ $< $(CPPFLAGS) $(LDFLAGS) -lEGL -lGL
+
 sh.h: $(SH:%=%.h)
 	cat $^ > $@
 
@@ -22,6 +26,6 @@ link%.frag.h: link.frag
 	glslangValidator -V --target-env vulkan1.3 --vn $(subst .,_,$<) -o $@ $<
 
 clean:
-	rm -f perf-test *.h
+	rm -f perf-test gl-test *.h
 
 .PHONY: clean

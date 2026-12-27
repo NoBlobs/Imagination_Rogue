@@ -164,7 +164,7 @@ All of them are optional. The reasons come from the code and from the descriptio
 
 | Version | Feature | Why |
 |---|---|---|
-| 1.0-opt | `geometryShader`, `tessellationShader`, `shaderTessellationAndGeometryPointSize` | No confirmed support in the hardware. Only with compute shaders, large and slow |
+| 1.0-opt | `geometryShader`, `tessellationShader`, `shaderTessellationAndGeometryPointSize` | The public files have signs of geometry shaders, but not how to use them (Q63 to Q66). Without the hardware: only with compute shaders, large and slow |
 | 1.0-opt | `shaderFloat64` | No support found in the hardware. Only by emulation, slow |
 | 1.0-opt | `textureCompressionBC` | Mesa has the codes of the formats, but nothing says that these GPUs have them (Q60) |
 | 1.0-opt | `depthBounds` | No field for it was found (Q61) |

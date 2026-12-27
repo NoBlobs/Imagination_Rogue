@@ -69,6 +69,7 @@ of GROUPS and, in each group, in alphabetical order:
   patchs-performance/08-render-fixes          (depth of levels, resolves)
   patchs-performance/09-render-to-single-sampled (multisampling in the tiles)
   patchs-performance/10-fast-linking          (pipelines linked without compiling)
+  patchs-performance/11-fully-dynamic-states  (blending and captures of Zink)
 
 The numbered folders (NN-*) are fixes or features for upstream and are always
 applied. Experiments live in EXP-* folders (no number) and are applied only
