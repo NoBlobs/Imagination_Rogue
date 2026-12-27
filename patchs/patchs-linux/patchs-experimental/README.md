@@ -33,7 +33,8 @@ The values are read once, when the firmware is initialised in the probe (permiss
 them, reload the module.
 
 With `ctx_switch=0x4` (only fragments), all of the suites pass on the BXE-2-32, and an urgent render waits for 0.1 s at worst instead of 1.4 s
-([E090](../../../docs/logRefs/36.29.52.182/E090-fragment-preemption-suites.md)). The BXM-4-64 has not run it.
+([E090](../../../docs/logRefs/36.29.52.182/E090-fragment-preemption-suites.md)). The BXM-4-64 passes them with the default
+([E007](../../../docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)).
 
 `0x8` (compute) needs `patchs-bug-fix/12-compute-context-store` in Mesa. **With an older Mesa the first store loses the device**, and any program can cause it, so don't use
 `0x8` or the default without it. The kernel can't tell which Mesa runs. With it, both of our suites pass on the BXE-2-32 with `ctx_switch=0xC`, and an urgent dispatch of short

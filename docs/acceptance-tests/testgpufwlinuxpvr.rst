@@ -48,6 +48,8 @@ board has no alarm that wakes it up.
 All but ``fuzz-stream`` and ``soak`` also ran with the preemption of geometry on (``ctx_switch=0xE``, :exp:`E095`) and
 the clock that follows the load, chosen by Linux and by the firmware (:exp:`E097`): 111 of 111 pass with each.
 
+The firmware after it (sha256 ``191b9e90e9672cd3…``) also passes 112 of 113, at 307.2 MHz (:exp:`E100`).
+
 .. list-table::
    :header-rows: 1
    :widths: 14 12 74
@@ -95,7 +97,21 @@ The group ``hwr`` also passes with the test firmware whose recoveries all fail a
 BXM-4-64
 --------
 
-Not run with this version.
+Run on 2026-12-26 with the firmware v1.2 (sha256 ``fc0a07f69da96f4b…``) and the driver with our patches
+(:exp:`36.56.104.183/E007`): **112 of 113 pass**, and nothing fails.
+
+* ``all`` with recordings: 43 of 43;
+* ``hwr``: 20 of 20. 15 of them also pass with the test firmware whose recoveries all fail and end in a GPU restart; the
+  other 5 did not run with it;
+* ``fwcmd``, with the test-only kernel patches: 35 of 35;
+* ``rec-gap`` also passes without ``patchs-bug-fix/06-power-between-geometry-and-fragment``, with the GPU off between each
+  geometry and its fragment;
+* ``soak``: 300 s, 10555 rounds, 177707 checks, no leak; ``fuzz-stream``: 20 mutated replays.
+
+``sys-suspend`` did not run: this board has no alarm that wakes it up either.
+
+The tests that load the module again use ``modprobe``. To run them with a driver that is not installed, make a module
+tree with ``depmod -b <dir>`` and set ``MODPROBE_OPTIONS="-d <dir>"``.
 
 Tests of 2026-12-25 that found something
 ----------------------------------------

@@ -143,6 +143,5 @@ MERGEFILE=/tmp/m test/perf-test merge   # first with one driver, which writes th
 | `spill` | More values than registers, in compute and fragment shaders, against the CPU. Takes 40 s to compile | not run | not run | pass, also with 2 and 4 samples |
 | `half` | 16-bit against 32-bit floats | no crash | pass | pass |
 
-With everything on, on the K3: `testGpuFwVulkan all` gives 61 pass, 0 fail; `vk1.4-test` passes. In `vk1.4-options` one test
-fails, `poly-bresenham`, with 23 of 14548 pixels. It isn't from these patches, and the test was wrong (`../patchs-vk1.4/README.md`). The
-triangles are random and depend on the tests that ran before; when it runs alone it passes, with both drivers.
+With everything on, on the K3 (2026-12-26): `testGpuFwVulkan` passes 93 of 93, `vk1.4-test` 32 of 32, and all results of `vk1.4-options` (115) and of `perf-test` (121) are pass
+([E007](../../../docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)).

@@ -28,10 +28,10 @@ writing ``1`` to ``*fwptr(osdata.power_sync_fw_addr)``:
 
 A render whose fragment is kicked after a power-off keeps its state: the stack
 pointers and catalogue bases go to the HWRTData and the free lists are stored at
-``OFF_REQ``, and the next kick loads them again (:exp:`E075`). This was tested on
-the BXE-2-32 only. The kernel patch
-``patchs-bug-fix/06-power-between-geometry-and-fragment``, which keeps the GPU on
-until the fragment is submitted, stays until the BXM-4-64 passes without it.
+``OFF_REQ``, and the next kick loads them again (:exp:`E075`). Both GPUs pass without the
+kernel patch ``patchs-bug-fix/06-power-between-geometry-and-fragment``
+(:exp:`36.56.104.183/E007`), which keeps the GPU on until the fragment is submitted. With this
+firmware it is only a second protection.
 
 Per-job dust power (``POW_RASCALDUST``) is not needed because mainline
 ``powervr`` does not enable it; dusts are powered on at boot and after HWR.
@@ -47,7 +47,7 @@ Triggered by either:
   longer than its context's ``max_deadline_ms`` (30 s from mainline host,
   30 s fallback; :exp:`E021`), or
 * ``progress_check()``, on the same tick, when nothing moved in a DM for several
-  checks (BXE-2-32 only, ``BVNC_PROGRESS_CHECK``; :exp:`E074`). It samples the
+  checks (``BVNC_PROGRESS_CHECK``; :exp:`E074`, :exp:`36.56.104.183/E007`). It samples the
   registers and the USC slots of the DM every 31250 ticks of ``CR_TIMER``: about
   0.1 s for a geometry, fragment or transfer, and 0.4 s for compute. A shader that
   waits for memory changes the state of its slots in few of the reads, so a check
@@ -62,7 +62,7 @@ Every data master that runs at the reset loses its command. Only the one that
 caused it is reported as guilty, with the fault address; the others are
 reported as innocent (:exp:`E070`). If several ran at a lockup, none can be
 blamed and all are reported as innocent. An endless loop makes progress, so only
-the deadline ends it. The BXM-4-64 has only the deadline.
+the deadline ends it.
 
 A render that only waits can be lost too: its geometry is done, and the reset loses
 the pages. When the host marks its HWRTData as ``HWR``, ``hwrt_discard()`` retires the

@@ -88,51 +88,6 @@ bool mmu_inval_seq(uint32_t bits, bool pm_tlb)
 	return !failed;
 }
 
-#if BVNC_MMU_INVAL_WAIT_US > 0
-/** How often the wait looks for completed tasks, in microseconds. */
-#define DRAIN_STEP_US      20u
-
-/**
- * Let the running tasks finish before the MMU caches are invalidated.
- *
- * On the BXM-4-64 an invalidation beside a running task is the likely cause
- * of a page fault at address 0 (E004 of that GPU). The specification does not
- * say what to do with the running tasks (Q48), so this waits for them:
- *
- * - no new task starts meanwhile (``g.hold_kicks``); completed ones are
- *   retired here, because interrupts are masked while the KCCB is processed;
- * - a geometry in out-of-memory handling is not waited for: it may need an
- *   answer of the host, which comes after this command in the KCCB;
- * - the wait ends after ``BVNC_MMU_INVAL_WAIT_US``, far below the 1 s the
- *   host gives the command. Tasks that outlast it are not waited for again,
- *   so a long one delays the host only once.
- */
-static void drain_tasks(void)
-{
-	/* the latest kick that a wait has already given up on */
-	static uint64_t gave_up;
-	uint64_t last = 0;
-
-	g.hold_kicks = true;
-	for (uint32_t us = 0;; us += DRAIN_STEP_US) {
-		last = 0;
-		for (uint32_t d = 0; d < DM_MAX; d++)
-			if (dms[d].busy && dms[d].kick_time > last)
-				last = dms[d].kick_time;
-		if (!last || last == gave_up || (dms[DM_GEOM].busy && spm_active()))
-			break;
-		if (us >= BVNC_MMU_INVAL_WAIT_US) {
-			gave_up = last;
-			TRACE(SFID_DBG_2, 0xE1004001u);
-			break;
-		}
-		sched_poll();
-		udelay(DRAIN_STEP_US);
-	}
-	g.hold_kicks = false;
-}
-#endif
-
 /**
  * Handle a KCCB ``MMUCACHE`` command.
  *
@@ -141,8 +96,7 @@ static void drain_tasks(void)
  * requested MMU caches (``CR_BIF_CTRL_INVAL``) and the PM TLB are
  * invalidated, the dynamic MIPS TLB entries are flushed in case firmware
  * mappings changed too, and the sync value is written to the host's sync
- * word. A GPU with ``BVNC_MMU_INVAL_WAIT_US`` lets the running tasks finish
- * first.
+ * word. The running tasks go on meanwhile (Q48).
  *
  * Args:
  *     cmd: The command; ``cmd->data.mmucache`` holds the flags and the sync
@@ -163,9 +117,6 @@ uint32_t mmu_cache_op(const struct kccb_cmd *cmd)
 		inval |= 0x4;
 	if (f & MMUCACHE_TLB)
 		inval |= 0x8;
-#if BVNC_MMU_INVAL_WAIT_US > 0
-	drain_tasks();
-#endif
 	/*
 	 * The host rewrote page tables in DRAM: flush/invalidate the SLC first so
 	 * that the MMU does not walk stale lines (E015), then the MMU caches.
@@ -180,9 +131,6 @@ uint32_t mmu_cache_op(const struct kccb_cmd *cmd)
 		write_barrier();
 		*sync = cmd->data.mmucache.sync_value;
 	}
-#if BVNC_MMU_INVAL_WAIT_US > 0
-	sched_run();                    /* the held tasks may run now */
-#endif
 	return ok ? 0 : KCCB_RTN_POLL_FAILURE;
 }
 

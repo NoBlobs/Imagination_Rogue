@@ -47,19 +47,16 @@ State on 2026-12-26
      - BXM-4-64 (K3)
    * - testGpuFwVulkan
      - 93 of 93 pass, 64 of them in ``all``
-     - 61 of 61 pass, with version 0.4 and an older firmware
+     - 93 of 93 pass, 64 of them in ``all``
    * - testGpuFwLinuxPvr
      - 112 of 113 pass; ``sys-suspend`` cannot run on this board
-     - Not run with the newest version
+     - 112 of 113 pass; ``sys-suspend`` cannot run on this board
    * - IGT GPU Tools
      - Not run
      - Not run
    * - Vulkan CTS
-     - A sample of 10046 cases: all of the 1996 supported ones pass
-     - Not run
-
-The BXM-4-64 has not run the firmware, the kernel and the Mesa patches since 2026-12-25 yet
-(:doc:`/firmware/status-and-experiments`).
+     - Two samples of about 10000 cases: all of the 1997 and 1996 supported ones pass
+     - Two samples of about 10000 cases: all of the 1997 and 1996 supported ones pass
 
 Mesa has more tests of its own, for the features that the patches add: see
 :doc:`/mesa-driver/build-and-debug`.

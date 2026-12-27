@@ -13,19 +13,19 @@ are in [patchs/](#patches).
 | GPU | BVNC | SoC | Board | State |
 |---|---|---|---|---|
 | **BXE-2-32** | `36.29.52.182` | SpacemiT K1 | Banana Pi BPI-F3 | runs Vulkan, 64 of 64 |
-| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan, 61 of 61 tests with an older firmware |
+| **BXM-4-64** | `36.56.104.183` | SpacemiT K3 | K3 Pico-ITX | runs Vulkan, 64 of 64 |
 
 The numbers are those of `all` in [testGpuFwVulkan](https://github.com/NoBlobs/testGpuFwVulkan), on Linux 7.4 and Mesa
 `f725b21` with the patches of this repository. This is a beta: it is good for development, not for production.
 
-| Suite | BXE-2-32 (2026-12-26) | BXM-4-64 (2026-12-24) |
+| Suite | BXE-2-32 (2026-12-26) | BXM-4-64 (2026-12-26) |
 |---|---|---|
-| testGpuFwVulkan, `all` | 64 of 64 | 61 of 61 |
-| testGpuFwVulkan, recovery, priority, load and benchmarks | 29 of 29 | not run with this version |
-| [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | not run with this version |
-| Vulkan CTS, a sample of 10046 cases | all of the 1996 supported ones pass | not run |
+| testGpuFwVulkan, `all` | 64 of 64 | 64 of 64 |
+| testGpuFwVulkan, recovery, priority, load and benchmarks | 29 of 29 | 29 of 29 |
+| [testGpuFwLinuxPvr](https://github.com/NoBlobs/testGpuFwLinuxPvr) | 112 of 113; `sys-suspend` cannot run on this board | 112 of 113; the same |
+| Vulkan CTS, two samples of about 10000 cases | all of the 1997 and 1996 supported ones pass | all of the 1997 and 1996 supported ones pass |
 
-**The BXM-4-64 has not run the firmware and the patches since 2026-12-25 yet.** The details are in
+The details are in
 [docs/acceptance-tests/](docs/acceptance-tests/index.rst).
 
 ## Status
@@ -37,7 +37,7 @@ Both GPUs, unless noted:
 | Boot, `firmware_started` handshake, firmware trace | works |
 | Kernel CCB commands (MMUCACHE, CLEANUP, POW, …) | works |
 | Client CCB scheduling, fences and updates | works |
-| Runtime PM: idle → power off → warm boot | works, but see the power-off between a geometry and its fragment below |
+| Runtime PM: idle → power off → warm boot | works |
 | Compute | works |
 | Transfer | works |
 | Geometry and fragment, render-target arrays | works |
@@ -45,8 +45,8 @@ Both GPUs, unless noted:
 | Hardware recovery (HWR) | works, also for errors of the parameter manager: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
 | Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
-| Preemption (context switch) | works for fragments and compute, and is on by default with our kernel patches (`ctx_switch=0xC` of `patchs/patchs-linux/patchs-experimental`). **Compute needs our Mesa**: with another one, load `powervr` with `ctx_switch=0x4`. Both of our suites pass on the BXE-2-32 ([E092](docs/logRefs/36.29.52.182/E092-compute-preemption.md)); not tested on the BXM-4-64 |
-| Clock that follows the load | works on the BXE-2-32, chosen by Linux or by the firmware. **Off by default**: add `powervr.dvfs=linux` or `powervr.dvfs=firmware` to the command line of the kernel ([E097](docs/logRefs/36.29.52.182/E097-clock-follows-the-load.md)) |
+| Preemption (context switch) | works for fragments and compute, and is on by default with our kernel patches (`ctx_switch=0xC` of `patchs/patchs-linux/patchs-experimental`). **Compute needs our Mesa**: with another one, load `powervr` with `ctx_switch=0x4`. Both of our suites pass on the BXE-2-32 ([E092](docs/logRefs/36.29.52.182/E092-compute-preemption.md)) and on the BXM-4-64 ([E007](docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)) |
+| Clock that follows the load | works on the BXE-2-32 only (our device tree has no frequencies for the BXM-4-64 yet), chosen by Linux or by the firmware. **Off by default**, and then the BXE-2-32 stays at 819.2 MHz and the BXM-4-64 at 1 GHz: add `powervr.dvfs=linux` or `powervr.dvfs=firmware` to the command line of the kernel ([E097](docs/logRefs/36.29.52.182/E097-clock-follows-the-load.md)) |
 | Performance counters | work on the BXE-2-32, with `tools/pvr-perf.py` ([E098](docs/logRefs/36.29.52.182/E098-performance-counters.md)) |
 
 Known problems:
@@ -61,17 +61,6 @@ Known problems:
 - **No preemption of transfers, and geometry is off by default:** urgent work waits for the end of that part of the job that runs. `ctx_switch=0xE` turns
   geometry on ([E095](docs/logRefs/36.29.52.182/E095-geometry-and-layer-preemption.md)). With a Mesa without our
   patches, that of compute must be off too (`ctx_switch=0x4`), or programs lose the device.
-- **BXM-4-64 only**, fixed or changed since the last run on the board, but not tested there yet:
-  - a power-off between a geometry and its fragment loses the render
-    ([E071](docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md)). The kernel patch
-    `patchs/patchs-linux/patchs-bug-fix/06-power-between-geometry-and-fragment` keeps the GPU on in between. On the BXE-2-32 the
-    firmware saves the state ([E075](docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md));
-  - page faults at address 0, rarely, if the kernel changes the page tables while a job runs
-    ([E004](docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md));
-  - with more than 7 contexts at the same time, a transfer sometimes hangs
-    ([E006](docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md));
-  - a hang without a page fault is only found after 30 s. The BXE-2-32 finds it in 0.1 to 0.4 s
-    ([E074](docs/logRefs/36.29.52.182/E074-progress-check.md)).
 - **Lost contexts:** applications only get `VK_ERROR_DEVICE_LOST` with the kernel patches and
   with the patches for Mesa.
 

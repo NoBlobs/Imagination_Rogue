@@ -105,5 +105,6 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E097](E097-clock-follows-the-load.md) | 2026-12-26 | Can the clock change while jobs run? | Yes. Linux or the firmware can choose it, both off by default |
 | [E098](E098-performance-counters.md) | 2026-12-26 | Do the performance counters give the right numbers for each job? | Yes: the triangles and vertices are exact |
 | [E099](E099-robust-buffer-access2.md) | 2026-12-26 | Can Mesa have `robustBufferAccess2`? | Yes. The CTS found 15 wrong loads of texel buffers, now right |
+| [E100](E100-after-the-changes-for-the-bxm.md) | 2026-12-26 | Did the changes for the BXM-4-64 break this GPU? | No. Both suites pass, with every mode of preemption |
 
 The raw data is in [data/](data/).

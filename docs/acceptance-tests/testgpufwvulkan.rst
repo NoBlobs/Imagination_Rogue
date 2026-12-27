@@ -141,7 +141,8 @@ BXE-2-32
      - Fragments and compute (``ctx_switch=0xC``)
 
 All of the 93 tests pass. ``all``: **64 pass, 0 fail, 0 skip**, without a fault, a reset or a warning
-in the kernel log.
+in the kernel log. The firmware after it (sha256 ``191b9e90e9672cd3…``) has the same results at 307.2 MHz, on another
+board and with ``ctx_switch`` ``0``, ``0xC`` and ``0xE`` (:exp:`E100`).
 
 .. list-table::
    :header-rows: 1
@@ -212,11 +213,13 @@ faster at 819.2 MHz.
 BXM-4-64
 --------
 
-Run on 2026-12-24 on the K3 Pico-ITX, with the firmware v1.2 of that day, Linux 7.4 and the same
-Mesa (:exp:`36.56.104.183/E005`). ``all`` of version 0.4: **61 pass, 0 fail**, without a reset.
+Run on 2026-12-26 on the K3 Pico-ITX, with the firmware v1.2 (sha256 ``fc0a07f69da96f4b…``), Linux
+7.4 and the same Mesa, at 307.2 MHz (:exp:`36.56.104.183/E007`):
 
-The firmware, the kernel and the Mesa patches since 2026-12-25 have not run there yet, nor the
-tests that are not in ``all``, nor the three that were added since (``xfer-msaa``, ``alone`` and ``robust2``).
+* ``all``: **64 pass, 0 fail**, with ``ctx_switch=0xC`` (the default) and ``0xE``, without a reset;
+* the other 29 (recovery, priority, load and benchmarks): **29 pass**. ``kill-busy`` takes 229 s;
+* ``all`` with ``ctx_switch=0``: 64 pass, 0 fail;
+* all of the 93 also pass at 1000 and at 1228.8 MHz (:exp:`36.56.104.183/E008`).
 
 Older results
 -------------

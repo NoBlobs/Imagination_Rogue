@@ -181,8 +181,6 @@ struct fw_state {
 	uint32_t pow_state;
 	/** The host forced the GPU idle: no new task starts. */
 	bool forced_idle;
-	/** No new task starts while an MMU invalidation waits for the running ones. */
-	bool hold_kicks;
 	/** A recovery failed: no new task starts until the host restarts the GPU (Q55). */
 	bool fault;
 	/** The host was asked to restart the GPU. */

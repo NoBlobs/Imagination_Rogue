@@ -1,4 +1,4 @@
-From fde8a006da57e102a906224150e5d94a29628af2 Mon Sep 17 00:00:00 2001
+From ffdb4b31359656d541e52e0809d901bcf188e244 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Thu, 24 Dec 2026 07:26:18 -0300
 Subject: [PATCH 2/2] pvr: implement timestamp queries
@@ -33,7 +33,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  15 files changed, 310 insertions(+), 9 deletions(-)
 
 diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
-index c4cbf9ef7a4..51251404341 100644
+index c4cbf9e..5125140 100644
 --- a/include/drm-uapi/pvr_drm.h
 +++ b/include/drm-uapi/pvr_drm.h
 @@ -446,10 +446,23 @@ struct drm_pvr_dev_query_fw_info {
@@ -96,7 +96,7 @@ index c4cbf9ef7a4..51251404341 100644
  
  /**
 diff --git a/src/imagination/common/pvr_device_info.h b/src/imagination/common/pvr_device_info.h
-index 832fee7e8a2..57e7e5357f8 100644
+index 832fee7..57e7e53 100644
 --- a/src/imagination/common/pvr_device_info.h
 +++ b/src/imagination/common/pvr_device_info.h
 @@ -418,6 +418,9 @@ struct pvr_device_quirks {
@@ -110,7 +110,7 @@ index 832fee7e8a2..57e7e5357f8 100644
  
  struct pvr_device_info {
 diff --git a/src/imagination/common/pvr_iface.h b/src/imagination/common/pvr_iface.h
-index db200fd70b0..72857d79f96 100644
+index db200fd..72857d7 100644
 --- a/src/imagination/common/pvr_iface.h
 +++ b/src/imagination/common/pvr_iface.h
 @@ -51,6 +51,12 @@ enum pvr_query_copy_data {
@@ -127,7 +127,7 @@ index db200fd70b0..72857d79f96 100644
  enum pvr_query_reset_data {
     PVR_QUERY_RESET_DATA_INDEX_COUNT,
 diff --git a/src/imagination/pco/usclib/common.cl b/src/imagination/pco/usclib/common.cl
-index ee55832d483..d9b9fe23383 100644
+index 52c3b27..b7a8428 100644
 --- a/src/imagination/pco/usclib/common.cl
 +++ b/src/imagination/pco/usclib/common.cl
 @@ -100,6 +100,7 @@ cs_query_copy_common(void)
@@ -172,7 +172,7 @@ index ee55832d483..d9b9fe23383 100644
              uint2 dest_addr = nir_umad64_32(r, dest_elem_stride, dest_base_addr.x, dest_base_addr.y);
              uint2 result_addr = nir_umad64_32(r, report_stride, result_base_addr.x, result_base_addr.y);
 diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
-index a1c340909e5..6441ab75a8d 100644
+index 5f6ced6..4d64ec3 100644
 --- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 +++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 @@ -149,6 +149,7 @@ static void pvr_cmd_buffer_free_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
@@ -191,7 +191,7 @@ index a1c340909e5..6441ab75a8d 100644
  
     pvr_cmd_buffer_free_sub_cmds(cmd_buffer);
  
-@@ -2500,6 +2502,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2503,6 +2505,11 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
        }
  
        if (secondary_cont) {
@@ -203,7 +203,7 @@ index a1c340909e5..6441ab75a8d 100644
           result = pvr_arch_csb_emit_return(&gfx_sub_cmd->control_stream);
           if (result != VK_SUCCESS)
              return pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
-@@ -2655,6 +2662,65 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
+@@ -2658,6 +2665,65 @@ VkResult pvr_arch_cmd_buffer_end_sub_cmd(struct pvr_cmd_buffer *cmd_buffer)
     return VK_SUCCESS;
  }
  
@@ -269,7 +269,7 @@ index a1c340909e5..6441ab75a8d 100644
  void pvr_arch_reset_graphics_dirty_state(struct pvr_cmd_buffer *const cmd_buffer,
                                           bool start_geom)
  {
-@@ -2855,6 +2921,7 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
+@@ -2858,6 +2924,7 @@ VkResult pvr_arch_cmd_buffer_start_sub_cmd(struct pvr_cmd_buffer *cmd_buffer,
        }
  
        sub_cmd->gfx.sec_query_indices = UTIL_DYNARRAY_INIT;
@@ -277,7 +277,7 @@ index a1c340909e5..6441ab75a8d 100644
        sub_cmd->gfx.unbound_deferred_clears = UTIL_DYNARRAY_INIT;
        break;
  
-@@ -5118,6 +5185,10 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
+@@ -5121,6 +5188,10 @@ void PVR_PER_ARCH(CmdEndRendering)(VkCommandBuffer commandBuffer)
        goto exit_teardown_render;
     }
  
@@ -288,7 +288,7 @@ index a1c340909e5..6441ab75a8d 100644
  exit_teardown_render:
     state->render_pass_info.dynamic_render = false;
     pvr_cmd_buffer_clear_values_free(cmd_buffer);
-@@ -5390,6 +5461,7 @@ PVR_PER_ARCH(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
+@@ -5393,6 +5464,7 @@ PVR_PER_ARCH(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
     }
  
     state->query_indices = UTIL_DYNARRAY_INIT;
@@ -296,7 +296,7 @@ index a1c340909e5..6441ab75a8d 100644
  
     memset(state->barriers_needed,
            0xFF,
-@@ -9631,6 +9703,10 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
+@@ -9679,6 +9751,10 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
     state->render_pass_info.attachments = attachments;
     state->render_pass_info.clear_values = clear_values;
  
@@ -307,7 +307,7 @@ index a1c340909e5..6441ab75a8d 100644
     /* Order later work after the pass where it depends on it (dstSubpass
      * external), e.g. a copy from a colour attachment.
      */
-@@ -9841,6 +9917,9 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
+@@ -9889,6 +9965,9 @@ pvr_execute_graphics_cmd_buffer(struct pvr_cmd_buffer *cmd_buffer,
                                         &sec_sub_cmd->gfx.sec_query_indices);
        }
  
@@ -317,7 +317,7 @@ index a1c340909e5..6441ab75a8d 100644
        if (!PVR_HAS_FEATURE(dev_info, gs_rta_support)) {
           util_dynarray_foreach (&sec_sub_cmd->gfx.unbound_deferred_clears,
                                  struct pvr_unbound_deferred_clear,
-@@ -10615,7 +10694,41 @@ void PVR_PER_ARCH(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
+@@ -10663,7 +10742,41 @@ void PVR_PER_ARCH(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
                                        VkQueryPool queryPool,
                                        uint32_t query)
  {
@@ -360,7 +360,7 @@ index a1c340909e5..6441ab75a8d 100644
  }
  
  VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
-@@ -10634,6 +10747,13 @@ VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
+@@ -10682,6 +10795,13 @@ VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
     if (result != VK_SUCCESS)
        pvr_cmd_buffer_set_error_unwarned(cmd_buffer, result);
  
@@ -375,7 +375,7 @@ index a1c340909e5..6441ab75a8d 100644
  
     return vk_command_buffer_end(&cmd_buffer->vk);
 diff --git a/src/imagination/vulkan/pvr_arch_job_compute.c b/src/imagination/vulkan/pvr_arch_job_compute.c
-index 0a394353312..b1d8e295807 100644
+index 0a39435..b1d8e29 100644
 --- a/src/imagination/vulkan/pvr_arch_job_compute.c
 +++ b/src/imagination/vulkan/pvr_arch_job_compute.c
 @@ -206,6 +206,7 @@ static void pvr_compute_job_ws_submit_info_init(
@@ -387,7 +387,7 @@ index 0a394353312..b1d8e295807 100644
     pvr_submit_info_stream_init(ctx, sub_cmd, submit_info);
     pvr_submit_info_ext_stream_init(ctx, submit_info);
 diff --git a/src/imagination/vulkan/pvr_arch_query_compute.c b/src/imagination/vulkan/pvr_arch_query_compute.c
-index 61f4b265eb0..70ca3bfa4f9 100644
+index 61f4b26..70ca3bf 100644
 --- a/src/imagination/vulkan/pvr_arch_query_compute.c
 +++ b/src/imagination/vulkan/pvr_arch_query_compute.c
 @@ -273,6 +273,17 @@ VkResult pvr_arch_add_query_program(struct pvr_cmd_buffer *cmd_buffer,
@@ -435,7 +435,7 @@ index 61f4b265eb0..70ca3bfa4f9 100644
     }
  
 diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
-index d6320afabb2..9c9eed938e9 100644
+index 21915b2..62ed744 100644
 --- a/src/imagination/vulkan/pvr_cmd_buffer.h
 +++ b/src/imagination/vulkan/pvr_cmd_buffer.h
 @@ -174,6 +174,9 @@ struct pvr_sub_cmd_gfx {
@@ -448,8 +448,8 @@ index d6320afabb2..9c9eed938e9 100644
     /* Control stream builder object */
     struct pvr_csb control_stream;
  
-@@ -244,6 +247,9 @@ struct pvr_sub_cmd_compute {
-    bool uses_barrier;
+@@ -251,6 +254,9 @@ struct pvr_sub_cmd_compute {
+    bool wg_barrier_exclusive;
  
     bool pds_sw_barrier_requires_clearing;
 +
@@ -458,7 +458,7 @@ index d6320afabb2..9c9eed938e9 100644
  };
  
  struct pvr_sub_cmd_transfer {
-@@ -549,6 +555,9 @@ struct pvr_cmd_buffer_state {
+@@ -556,6 +562,9 @@ struct pvr_cmd_buffer_state {
  
     struct util_dynarray query_indices;
  
@@ -469,7 +469,7 @@ index d6320afabb2..9c9eed938e9 100644
  
     uint64_t cond_render_buffer_addr;
 diff --git a/src/imagination/vulkan/pvr_common.h b/src/imagination/vulkan/pvr_common.h
-index c317564cc7a..c3f5ae8fedc 100644
+index c317564..c3f5ae8 100644
 --- a/src/imagination/vulkan/pvr_common.h
 +++ b/src/imagination/vulkan/pvr_common.h
 @@ -185,6 +185,7 @@ enum pvr_query_type {
@@ -481,10 +481,10 @@ index c317564cc7a..c3f5ae8fedc 100644
  
  struct pvr_buffer_descriptor {
 diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
-index 3313fc57e7f..b0807854a41 100644
+index 4999c6e..f0469a6 100644
 --- a/src/imagination/vulkan/pvr_physical_device.c
 +++ b/src/imagination/vulkan/pvr_physical_device.c
-@@ -821,8 +821,9 @@ static bool pvr_physical_device_get_properties(
+@@ -822,8 +822,9 @@ static bool pvr_physical_device_get_properties(
        .sampledImageStencilSampleCounts = max_sample_bits,
        .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT, /* Requires shaderStorageImageMultisample */
        .maxSampleMaskWords = 1U,
@@ -496,7 +496,7 @@ index 3313fc57e7f..b0807854a41 100644
  
        .maxClipDistances = PVR_MAX_USER_PLANES,
        .maxCullDistances = PVR_MAX_USER_PLANES,
-@@ -1434,6 +1435,7 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+@@ -1437,6 +1438,7 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
     uint32_t *pQueueFamilyPropertyCount,
     VkQueueFamilyProperties2 *pQueueFamilyProperties)
  {
@@ -504,7 +504,7 @@ index 3313fc57e7f..b0807854a41 100644
     VK_OUTARRAY_MAKE_TYPED(VkQueueFamilyProperties2,
                            out,
                            pQueueFamilyProperties,
-@@ -1443,6 +1445,11 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
+@@ -1446,6 +1448,11 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
        vk_outarray_append_typed (VkQueueFamilyProperties2, &out, p) {
           p->queueFamilyProperties = pvr_queue_family_properties[i];
  
@@ -517,7 +517,7 @@ index 3313fc57e7f..b0807854a41 100644
              switch (sType) {
              case VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES: {
 diff --git a/src/imagination/vulkan/pvr_query.c b/src/imagination/vulkan/pvr_query.c
-index 791b7499e53..f49eafe9b7e 100644
+index 791b749..f49eafe 100644
 --- a/src/imagination/vulkan/pvr_query.c
 +++ b/src/imagination/vulkan/pvr_query.c
 @@ -45,6 +45,7 @@
@@ -636,7 +636,7 @@ index 791b7499e53..f49eafe9b7e 100644
 +   }
  }
 diff --git a/src/imagination/vulkan/pvr_query.h b/src/imagination/vulkan/pvr_query.h
-index b46858e9891..4506e619adb 100644
+index b46858e..4506e61 100644
 --- a/src/imagination/vulkan/pvr_query.h
 +++ b/src/imagination/vulkan/pvr_query.h
 @@ -20,6 +20,17 @@
@@ -669,7 +669,7 @@ index b46858e9891..4506e619adb 100644
  };
  
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
-index d5f570226d2..8b94e0b4a97 100644
+index d5f5702..8b94e0b 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 @@ -186,6 +186,8 @@ static VkResult pvr_drm_get_fw_info(struct pvr_drm_winsys *drm_ws,
@@ -682,7 +682,7 @@ index d5f570226d2..8b94e0b4a97 100644
     return result;
  }
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
-index 92489db78ee..8200b40aa45 100644
+index 92489db..8200b40 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_job_compute.c
 @@ -198,6 +198,7 @@ VkResult pvr_drm_winsys_compute_submit(
@@ -694,7 +694,7 @@ index 92489db78ee..8200b40aa45 100644
  
     struct drm_pvr_ioctl_submit_jobs_args args = {
 diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
-index 78e313d6a2a..04f210a288f 100644
+index 78e313d..04f210a 100644
 --- a/src/imagination/vulkan/winsys/pvr_winsys.h
 +++ b/src/imagination/vulkan/winsys/pvr_winsys.h
 @@ -304,6 +304,11 @@ struct pvr_winsys_compute_submit_info {

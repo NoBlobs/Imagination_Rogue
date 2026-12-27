@@ -3,7 +3,7 @@
 /**
  * Hardware sequences of the BXM-4-64 (``36.56.104.183``, SpacemiT K3), from
  * ``docsClean/BXM-4-64`` only: the functions of ``bvnc_seq.h``, plus
- * :c:func:`dust_power`. Nothing here has run on a K3 yet.
+ * :c:func:`dust_power`.
  */
 /**/
 #include "kick.h"
@@ -589,14 +589,23 @@ void bvnc_dm_cache_flush(uint32_t dm)
 }
 
 /**
- * Start a TQ_3D: ``0x0F00 = 1``, then ``ISP_RENDER``
- * (``kick-compute-and-3d.md`` section 3.1 step 13).
+ * Start a TQ_3D: ``ISP_RENDER``, ``0x0F00 = 1``, then ``ISP_RENDER`` again.
+ *
+ * ``kick-compute-and-3d.md`` section 3.1 step 13 has only the last two. With
+ * them alone the ISP starts with what the last job left in the register, for
+ * a moment (E007 of this GPU):
+ *
+ * - the resume bit of a render that was stored: the transfer starts at the
+ *   tile where the render went on, and the tiles before it are not copied;
+ * - the mode of a render (0): the ISP reads the region headers of the last
+ *   render, a page fault if they are not in the address space of the transfer.
  *
  * Args:
  *     isp_render: The ``ISP_RENDER`` value (without the resume bit).
  */
 void bvnc_tq_launch(uint32_t isp_render)
 {
+	bcast_write32(CR_ISP_RENDER, isp_render);
 	bcast_write32(CR_PIXEL_LAUNCH, 1);
 	bcast_write32(CR_ISP_RENDER, isp_render);       /* last write */
 }

@@ -25,8 +25,8 @@ module is loaded, also from the command line of the kernel (GRUB), as `powervr.d
 - **firmware:** the driver sends `DVFS_CONTROL` (command 240) with the limits after each boot of the firmware. The
   firmware looks at the load every 20 ms and asks for a frequency; the driver sets it, because the clock belongs to Linux.
 
-Both need an OPP table in the device tree. The K1 has one (307.2, 409.6, 491.52, 614.4 and 819.2 MHz). **The K3 has none**: its
-frequencies are not known, so its clock stays fixed and the driver says so. The voltage doesn't change in any mode: the K1
+Both need an OPP table in the device tree. The K1 has one (307.2, 409.6, 491.52, 614.4 and 819.2 MHz). **The K3 has none**,
+so its clock stays fixed, at 1 GHz, and the driver says so. The voltage doesn't change in any mode: the K1
 feeds the GPU from the supply of the core, which has other users.
 
 ## 02-performance-counters

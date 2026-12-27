@@ -159,16 +159,6 @@
 #define BVNC_KEEP_CTX                   1
 #endif
 
-/**
- * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
- * invalidates the MMU caches, in microseconds (0: does not wait).
- * This GPU never showed the fault that needs it (E004 of the BXM-4-64).
- * ``EXP="-DBVNC_MMU_INVAL_WAIT_US=<n>"`` overrides it.
- */
-#ifndef BVNC_MMU_INVAL_WAIT_US
-#define BVNC_MMU_INVAL_WAIT_US          0
-#endif
-
 /*
  * MIPS TLB layout, used by boot.S and vectors.S (this directory). The four
  * fixed entries, then the XPU broadcast bank in entry TLB_NUM_WIRED, so

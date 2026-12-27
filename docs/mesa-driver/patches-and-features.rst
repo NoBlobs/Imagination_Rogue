@@ -45,7 +45,7 @@ Versions of Vulkan
    * - With ``--exp all``
      - Vulkan 1.4, or 1.3 if the kernel or the firmware have no timestamps
 
-The driver is **not conformant**. Of the conformance tests, only a sample ran, on the BXE-2-32
+The driver is **not conformant**. Of the conformance tests, only samples ran
 (:doc:`/acceptance-tests/mesa-cts`).
 
 What ``EXP-*`` turns on

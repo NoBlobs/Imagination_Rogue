@@ -33,17 +33,18 @@ What works
      - :exp:`E019`, :exp:`E043`, :exp:`E070`, :exp:`E074`, :exp:`E084`,
        :exp:`E085`, :exp:`E086`, :exp:`E093`
    * - Preemption of fragments and compute
-     - :exp:`E090`, :exp:`E092`; on by default with the patches for Linux. Not run on the BXM-4-64
+     - :exp:`E090`, :exp:`E092`, :exp:`36.56.104.183/E007`; on by default with the patches for Linux
    * - Preemption of geometry, forced preemption
-     - :exp:`E095`, :exp:`E096`; both off by default. Not run on the BXM-4-64
+     - :exp:`E095`, :exp:`E096`, :exp:`36.56.104.183/E007`; both off by default
    * - Clock that follows the load, performance counters
-     - :exp:`E097`, :exp:`E098`; off by default. Not run on the BXM-4-64
+     - :exp:`E097`, :exp:`E098`, :exp:`36.56.104.183/E007`; off by default. The clock that follows the load has not run on the
+       BXM-4-64
    * - Statistics, HWR log, time correlation, timestamps
      - :exp:`E025`, :exp:`E072`
    * - ``testGpuFwVulkan all``
-     - 64 of 64 on the BXE-2-32; version 0.4: 61 of 61 on the BXM-4-64 (:doc:`/acceptance-tests/testgpufwvulkan`)
+     - 64 of 64 on both GPUs (:doc:`/acceptance-tests/testgpufwvulkan`)
    * - ``testGpuFwLinuxPvr``
-     - 112 of 113 on the BXE-2-32; ``sys-suspend`` cannot run there (:doc:`/acceptance-tests/testgpufwlinuxpvr`)
+     - 112 of 113 on both GPUs; ``sys-suspend`` cannot run on these boards (:doc:`/acceptance-tests/testgpufwlinuxpvr`)
 
 Open items and next steps
 =========================
@@ -52,32 +53,10 @@ Waiting for an answer about the GPU (``docs/questions.md``):
 
 * values that the specification of the BXM-4-64 does not have (Q46).
 
-Implemented from the answers and tested on the BXE-2-32, but **not run on the
-BXM-4-64 yet**:
-
-* the sequence that changes the owner of a page catalogue slot (Q51,
-  :exp:`E076`), for the **transfers that hang with more than 7 contexts**
-  (:exp:`36.56.104.183/E006`);
-* the state of the parameter manager over a **power-off between a geometry and
-  its fragment** (Q47, :exp:`E075`);
-* the sample positions, written to ``0x0FA8`` only (Q52, :exp:`E076`);
-* the two buffers of a **compute context** that is stored (Q58, :exp:`E092`);
-* the recovery from **errors of the parameter manager** (Q57, :exp:`E093`).
-
-Still different on the BXM-4-64:
-
-* a warm boot forgets the commands that wait (``BVNC_KEEP_CTX``, Q55,
-  :exp:`E086`);
-
-* an MMU cache invalidation waits for the running tasks (``drain_tasks()`` in
-  ``src/mmu.c``, never run on a board). The answer to Q48 says that this is not
-  needed; it stays until the **page faults** of :exp:`36.56.104.183/E004` are gone
-  without it;
-* a **hang without a page fault** is only found by the 30 s deadline. The progress
-  check of the BXE-2-32 (Q45, :exp:`E074`) is off there.
-
-Not measured: the clock of the GPU of the K3. The mainline driver doesn't change
-it, and it was only measured on the K1 (:exp:`E046`, :exp:`E055`). There, every suite passes at
+The device tree of our kernel sets the GPU of the K3 to 1 GHz. Without it, it runs at the 307.2 MHz of the reset
+(:exp:`36.56.104.183/E007`). Our suites also pass at 1228.8 MHz, its highest clock, and so do the samples
+of the CTS, after the correction of a hang at barriers that was in Mesa (:exp:`36.56.104.183/E008`,
+:exp:`36.56.104.183/E009`). On the K1 (:exp:`E046`, :exp:`E055`) every suite passes at
 307.2 and 819.2 MHz, and 1 GHz corrupts data (:exp:`E091`) unless the core gets more
 voltage than its documents allow (:exp:`E094`), so the device tree of our
 kernel sets 819.2 MHz.

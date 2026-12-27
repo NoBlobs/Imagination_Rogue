@@ -36,7 +36,7 @@ On 2026-12-26, on the BPI-F3, with the device tree of this patch: 307.2 MHz befo
 
 ## Fixed clock
 
-Nothing changes the clock with the load: `powervr` has no devfreq, and the firmware only learns the rate from the host. An idle GPU is powered off. The device tree has no supply for the GPU,
+This is the clock while `powervr.dvfs` is off, the default. [`patchs-performance/01-dvfs`](../../patchs-performance/README.md) can change it with the load. An idle GPU is powered off. The device tree has no supply for the GPU,
 because it shares the supply of the CPU ([E094](../../../../docs/logRefs/36.29.52.182/E094-1ghz-core-voltage.md)), which the kernel keeps at 0.95 V or more.
 
 ## Not tested

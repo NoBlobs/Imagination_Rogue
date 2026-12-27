@@ -43,14 +43,14 @@ log = open(results, "a", buffering=1)
 
 
 def run(group):
-    """Run the cases and return how many have a result."""
+    """Run the cases and return those that have a result. deqp-vk has its own order, not the one of the list."""
     lst = out / "group.txt"
     lst.write_text("\n".join(group) + "\n")
     p = subprocess.Popen([deqp, f"--deqp-caselist-file={lst}", "--deqp-log-filename=/dev/null",
                           "--deqp-log-images=disable", "--deqp-log-shader-sources=disable",
                           f"--deqp-shadercache-filename={out / 'shadercache.bin'}"],
                          cwd=deqp.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    n, cur, buf, last, why, head = 0, None, b"", time.time(), "Crash", b""
+    ran, cur, buf, last, why, head = set(), None, b"", time.time(), "Crash", b""
     while True:
         if not select.select([p.stdout], [], [], 1)[0]:
             if time.time() - last > a.stall:
@@ -69,22 +69,24 @@ def run(group):
                 cur = m[1].decode()
             elif cur and (m := END.match(l)):
                 log.write(f"{m[1].decode()} {cur} {m[2].decode(errors='replace') if m[1] != b'Pass' else ''}".rstrip() + "\n")
-                n, cur = n + 1, None
+                ran.add(cur)
+                cur = None
     p.stdout.close()
     p.wait()
-    if not n and not cur:
+    if not ran and not cur:
         sys.exit(f"deqp-vk ended before the first case, exit code {p.returncode}:\n{head.decode(errors='replace')}")
     if cur:
         # deqp-vk ended in this case
         log.write(f"{why} {cur} exit code {p.returncode}\n")
-        n += 1
-    return n
+        ran.add(cur)
+    return ran
 
 
-t0, i = time.time(), 0
-while i < len(todo):
-    i += run(todo[i:i + a.group])
-    print(f"{i} of {len(todo)} in {time.time() - t0:.0f} s", flush=True)
+t0, total = time.time(), len(todo)
+while todo:
+    ran = run(todo[:a.group])
+    todo = [c for c in todo if c not in ran]
+    print(f"{total - len(todo)} of {total} in {time.time() - t0:.0f} s", flush=True)
 
 count, groups = collections.Counter(), collections.defaultdict(collections.Counter)
 for l in open(results):

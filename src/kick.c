@@ -461,7 +461,12 @@ static bool kick_cdm(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 
 	g.cdm_kicks++;
 	if (resume) {
-		cr_write32(CR_CDM_RESUME, 1);   /* trigger: last write */
+		/*
+		 * Trigger, the last write, on both GPUs. The BXM-4-64 specification
+		 * writes 0x0478 after it: the kernel then starts again beside the
+		 * one that goes on, and the results are wrong (E007 of that GPU).
+		 */
+		cr_write32(CR_CDM_RESUME, 1);
 		ctx->fw_com_ctx_flags &= ~0xFFu;
 	} else {
 		bcast_write32(CR_CDM_RUN, 1);   /* trigger: last write */

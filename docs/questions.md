@@ -11,8 +11,8 @@ answered, the implementation uses the stated assumption.
 
 **State on 2026-12-26: only Q46 is open (values missing for the BXM-4-64).** Nothing is open for the BXE-2-32. Q57–Q61 were answered in `085e960`, in the
 specification of the BXE-2-32: Q57 and Q58 are implemented and tested on the BXE-2-32 (E092, E093), Q59 gave the counters of E098, and Q60 and Q61 end without an implementation. Q44, Q45 and
-Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are implemented and tested on the BXE-2-32 (E074–E076, E083–E086). Nothing of all this ran on
-the BXM-4-64 yet.
+Q47–Q52 were answered in `6007b5e`, and Q53–Q56 in `5003478`; they are implemented and tested on the BXE-2-32 (E074–E076, E083–E086). Both suites also pass with them on the BXM-4-64
+([E007](logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)), which found two errors in its specification (Q62).
 - Every other question has been answered in `docsClean` or resolved by an experiment; each
   heading says where.
 - With the Mesa and kernel fixes of E048, the firmware passes the whole testGpuFwVulkan battery
@@ -24,6 +24,20 @@ Field names are those of the public `pvr_rogue_fwif*.h`. `CR[x]` is the primary-
 `BCAST[x]` the broadcast bank, as in the spec.
 
 ### After 2026-11-09: the PM, partial renders, render-target arrays and the testGpuFwVulkan battery
+
+#### Q62 — BXM-4-64: the start of a transfer and the resume of a compute (resolved by experiment, [E007](logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md): two corrections for the specification)
+
+Two sequences of the specification of the BXM-4-64 gave wrong results on the board. The firmware uses what is in the last column.
+
+| Where | The specification | What works |
+|---|---|---|
+| `kick-compute-and-3d.md` section 3.1, step 13 | `BCAST[0x0F00] = 1`, then `BCAST[0x0F08] = isp_render` | `BCAST[0x0F08] = isp_render`, `BCAST[0x0F00] = 1`, `BCAST[0x0F08] = isp_render`. Without the first write, the transfer starts with the `0x0F08` of the last job: with its resume bit, or in the mode of a render |
+| `scheduler.md` section 4 ("Resuming") | `0x0490 = 1`, poll until 0, then `0x0478 = 1` | only `0x0490 = 1`, as on the BXE-2-32. With `0x0478 = 1` the results are wrong |
+
+1. Does another step, before the kick of a transfer, clear `0x0F08` or its bit 4?
+2. After `0x0490 = 1`, is `0x0478 = 1` really written, or only in a normal kick?
+
+Nothing waits for the answer.
 
 #### Q61 — Does the GPU have a depth bounds test? (answered in `085e960`: no sign of it, so `depthBounds` stays off)
 
@@ -287,7 +301,7 @@ transfer, all of the polls succeed, and a page fault at address 0 follows at onc
 **Assumption until then:** the running jobs finish first: the firmware waits for them for at most 100 ms and starts no new one
 meanwhile. This was a workaround.
 
-**Answer (`6007b5e`, `kernel-ccb.md`):** the command is executed at once, with the three writes that we have. The BXE-2-32 no longer waits. The wait of `drain_tasks()` stays on the BXM-4-64 until it passes there without it ([E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md)).
+**Answer (`6007b5e`, `kernel-ccb.md`):** the command is executed at once, with the three writes that we have. The BXE-2-32 no longer waits ([E076](logRefs/36.29.52.182/E076-slots-mmucache-samples.md)), nor does the BXM-4-64 ([E007](logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)).
 
 #### Q47 — Power-off between a geometry and its fragment: which state must be kept? (answered in `6007b5e`: the PM state is saved at `POW_OFF_REQ`; implemented in E075)
 

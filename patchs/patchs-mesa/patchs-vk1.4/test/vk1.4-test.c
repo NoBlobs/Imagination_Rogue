@@ -19,6 +19,7 @@
 #define FN(X)                                                                                      \
   X(vkGetPhysicalDeviceMemoryProperties)                                                           \
   X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceProperties) X(vkCreateDevice)               \
+      X(vkGetPhysicalDeviceFormatProperties2)                                                      \
       X(vkEnumerateDeviceExtensionProperties) X(vkEnumeratePhysicalDevices) X(vkGetDeviceProcAddr) \
           X(vkGetPhysicalDeviceQueueFamilyProperties)
 #define FD(X)                                                                                                \
@@ -30,7 +31,7 @@
           X(vkCreateShaderModule) X(vkCreateComputePipelines) X(vkCreateGraphicsPipelines) X(                \
               vkCreateRenderPass) X(vkCreateFramebuffer) X(vkCreateCommandPool) X(vkAllocateCommandBuffers)  \
               X(vkBeginCommandBuffer) X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkCmdBindPipeline) X(  \
-                  vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdCopyBufferToImage)  \
+                  vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdDispatch) X(vkCmdDispatchBase) X(vkCmdCopyBufferToImage) \
                   X(vkCmdCopyImageToBuffer) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdDraw)       \
                       X(vkCmdBindVertexBuffers) X(vkCmdExecuteCommands) X(vkCreateQueryPool)                 \
                           X(vkGetQueryPoolResults) X(vkResetQueryPool) X(vkCmdResetQueryPool)                \
@@ -554,6 +555,148 @@ int main(void) {
     res("image-intact", bad, d);
   } else
     puts("SKIP robust-image  robustImageAccess is off");
+  // 4b: barriers of work-groups with many tasks and many registers. If a task has to wait for the registers of
+  // another one that waits for it at the barrier, the GPU hangs
+  {
+    static const int sizes[] = {64, 128, 192, 256}, live[] = {4, 12, 16, 26, 40, 64, 96};
+    VkPipeline ps[4][7];
+    int groups = 0, mixed = 0;
+    double us = 0;
+    bad = 0;
+    for (int i = 0; i < 16384; i++) D.p[i] = i * 2654435761u;
+    for (int a = 0; a < 4; a++)
+      for (int b = 0; b < 7; b++) {
+        int spec[2] = {sizes[a], live[b]}, ng = 16384 / sizes[a];
+        VkSpecializationMapEntry se[2] = {{0, 0, 4}, {1, 4, 4}};
+        VkSpecializationInfo si = {2, se, sizeof spec, spec};
+        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                          .flags = VK_PIPELINE_CREATE_DISPATCH_BASE_BIT,
+                                          .stage = stg(VK_SHADER_STAGE_COMPUTE_BIT, barrier_comp,
+                                                       sizeof barrier_comp),
+                                          .layout = pl};
+        ci.stage.pSpecializationInfo = &si;
+        CK(vkCreateComputePipelines(dev, 0, 1, &ci, 0, &ps[a][b]));
+        memset(o.p, 0, 65536);
+        begin();
+        // without a barrier between them, so that the work-groups of many jobs meet
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ps[a][b]);
+        for (int i = 0; i < 40; i++) vkCmdDispatch(cb, ng, 1, 1);
+        uint64_t t = raw();
+        end();
+        us += (raw() - t) / 1e3;
+        groups += 40 * ng;
+        for (int i = 0; i < ng * sizes[a]; i++) {
+          uint32_t x = i / sizes[a] * sizes[a] + sizes[a] - 1 - i % sizes[a];
+          for (int j = 0; j < live[b]; j++) x = x * 31 + D.p[(i * 7 + j * 13) & 16383];
+          for (int j = i / 32 * 5 & 15; j; j--) x = x * 33 + D.p[x & 16383];
+          bad += o.p[i] != x;
+        }
+      }
+    // four different shaders at the same time, each one with a quarter of the output
+    for (int r = 0; r < 60; r++) {
+      int a[4], b[4];
+      for (int k = 0; k < 4; k++) {
+        uint32_t x = (r * 4 + k + 1) * 2654435761u;
+        a[k] = (int[]){0, 1, 3, 3}[x >> 30];
+        b[k] = (x >> 8) % 7;
+      }
+      // one that needs all of the registers beside small ones: these hung the BXE-2-32 in a few rounds
+      if (r < 20) {
+        a[0] = a[2] = 3;
+        a[1] = a[3] = 1;
+        b[0] = b[2] = 5;
+        b[1] = b[3] = 2;
+      } else if (r < 30) {
+        a[0] = a[1] = a[3] = 3;
+        a[2] = 1;
+        b[0] = b[3] = 6;
+        b[1] = 0;
+        b[2] = 1;
+      }
+      memset(o.p, 0, 65536);
+      begin();
+      for (int i = 0; i < 80; i++) {
+        int k = i & 3, ng = 4096 / sizes[a[k]];
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ps[a[k]][b[k]]);
+        vkCmdDispatchBase(cb, k * ng, 0, 0, ng, 1, 1);
+        mixed += ng;
+      }
+      end();
+      for (int i = 0; i < 16384; i++) {
+        int sz = sizes[a[i / 4096]], n = live[b[i / 4096]];
+        uint32_t x = i / sz * sz + sz - 1 - i % sz;
+        for (int j = 0; j < n; j++) x = x * 31 + D.p[(i * 7 + j * 13) & 16383];
+        for (int j = i / 32 * 5 & 15; j; j--) x = x * 33 + D.p[x & 16383];
+        bad += o.p[i] != x;
+      }
+    }
+    sprintf(d, "%d work-groups of 64 to 256 with 4 to 96 values at the barrier in %.0f ms, and %d of mixed "
+            "shaders, %d wrong", groups, us / 1e3, mixed, bad);
+    res("barrier-regs", bad, d);
+  }
+  // 4c: copies of blocks: the layers, rows and slices of the buffer are in blocks, not in texels
+  {
+    static const struct {
+      VkFormat f;
+      int bw, bh, bs;
+    } bf[] = {{VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, 4, 4, 8},
+              {VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK, 4, 4, 16},
+              {VK_FORMAT_ASTC_6x5_UNORM_BLOCK, 6, 5, 16}};
+    int cases = 0;
+    bad = 0;
+    for (int f = 0; f < 3; f++)
+      for (int lin = 0; lin < 2; lin++)
+        for (int sz = 0; sz < 2; sz++)
+          for (int pad = 0; pad < 2; pad++) {
+            const int W = sz ? 53 : 240, H = sz ? 37 : 120, L = lin ? 1 : 3, bw = bf[f].bw, bh = bf[f].bh;
+            const int rb = (W + bw - 1) / bw + pad * 3, hb = (H + bh - 1) / bh + pad * 2, bs = bf[f].bs;
+            const int size = rb * hb * L * bs;
+            VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                                    .imageType = VK_IMAGE_TYPE_2D,
+                                    .format = bf[f].f,
+                                    .extent = {W, H, 1},
+                                    .mipLevels = 1,
+                                    .arrayLayers = L,
+                                    .samples = 1,
+                                    .tiling = lin,
+                                    .usage = 3};
+            VkFormatProperties2 fp2 = {VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
+            vkGetPhysicalDeviceFormatProperties2(pd, bf[f].f, &fp2);
+            if (!((lin ? fp2.formatProperties.linearTilingFeatures
+                       : fp2.formatProperties.optimalTilingFeatures) &
+                  VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
+              continue;
+            VkImage i2;
+            VkMemoryRequirements mr;
+            VkDeviceMemory m;
+            CK(vkCreateImage(dev, &ci, 0, &i2));
+            vkGetImageMemoryRequirements(dev, i2, &mr);
+            CK(vkAllocateMemory(dev,
+                                &(VkMemoryAllocateInfo){VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, mr.size,
+                                                        mt(mr.memoryTypeBits, 0)},
+                                0, &m));
+            CK(vkBindImageMemory(dev, i2, m, 0));
+            Buf from = buf(size, 0, 0), to = buf(size, 0, 0xa5a5a5a5);
+            for (int i = 0; i < size / 4; i++) from.p[i] = (i + f) * 2654435761u;
+            VkBufferImageCopy r = {0, pad ? rb * bw : 0, pad ? hb * bh : 0, {1, 0, 0, L}, {0}, {W, H, 1}};
+            VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, 0, 0x18000, 0, 1, -1u, -1u,
+                                      i2, {1, 0, 1, 0, L}};
+            begin();
+            vkCmdPipelineBarrier(cb, 0x10000, 0x10000, 0, 0, 0, 0, 0, 1, &b);
+            vkCmdCopyBufferToImage(cb, from.b, i2, 1, 1, &r);
+            bar();
+            vkCmdCopyImageToBuffer(cb, i2, 1, to.b, 1, &r);
+            end();
+            for (int i = 0; i < size / 4; i++) {
+              int e = i * 4 / bs, in = e % rb < rb - pad * 3 && e / rb % hb < hb - pad * 2;
+              bad += to.p[i] != (in ? from.p[i] : 0xa5a5a5a5);
+            }
+            cases++;
+          }
+    sprintf(d, "%d copies of ETC2 and ASTC with layers, padding and linear images, %d wrong words", cases,
+            bad);
+    res("block-copy", bad || !cases, d);
+  }
   if (fv.variablePointers) {
     for (int i = 0; i < 16384; i++) {
       D.p[i] = i;

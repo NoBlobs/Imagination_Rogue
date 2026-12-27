@@ -1,0 +1,275 @@
+From 2e002003e2b354feaf2ca31b396983ed86d22d62 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 16:46:44 -0300
+Subject: [PATCH] pvr, pco: Fix hangs of work-groups with barriers and many
+ registers
+
+A task gets its temps in the unified store when it starts, and keeps them
+while it waits at a barrier. If there is no room for the temps of all of the
+slots, tasks wait for others to end. When those are at a barrier and wait for
+one that has not started, none of them ever ends, and the GPU hangs.
+
+The limit for one work-group was calculated from the attribute space of the
+unified store, which is not what limits this. It allowed 192 temps for 256
+instances on a BXM-4-64, where 112 hang, and 64 on a BXE-2-32, where 52
+hang. Use the capacity that was measured, three temps for each line of the
+unified store.
+
+Several work-groups also block each other, and then the limit is much lower:
+20 temps hang with 256 instances on a BXM-4-64, and 36 on a BXE-2-32. Try to
+use no more than what always runs. If that isn't enough, let only one
+work-group run at a time, with the allocation of coefficients, as is done
+for shared memory that is accessed by address.
+
+That only keeps apart the work-groups of one shader. Those of the other
+dispatches in the job can still start, wait at their own barrier, and take
+the room of the last task. So put a fence between shaders with barriers if
+one of them needs to run one work-group at a time.
+
+The limits are only needed when the tasks of a work-group wait for each
+other, so not for barriers in work-groups of one task.
+
+Fixes hangs of dEQP-VK.memory_model.*.image.guard_nonlocal.workgroup.comp on
+a BXM-4-64.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ .../include/hwdef/rogue_hw_utils.h            | 54 +++++++++++--------
+ src/imagination/pco/pco_data.h                |  1 +
+ src/imagination/pco/pco_nir_sync.c            |  1 +
+ src/imagination/pco/pco_ra.c                  | 10 +++-
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 50 ++++++++++++++++-
+ src/imagination/vulkan/pvr_cmd_buffer.h       |  7 +++
+ 6 files changed, 98 insertions(+), 25 deletions(-)
+
+diff --git a/src/imagination/include/hwdef/rogue_hw_utils.h b/src/imagination/include/hwdef/rogue_hw_utils.h
+index 6281b31..5829e04 100644
+--- a/src/imagination/include/hwdef/rogue_hw_utils.h
++++ b/src/imagination/include/hwdef/rogue_hw_utils.h
+@@ -462,6 +462,32 @@ rogue_get_fragment_temps(const struct pvr_device_info *dev_info,
+    return temps & ~(ROGUE_PDS_US_TEMP_ALLOCATION_GRANULARITY - 1);
+ }
+ 
++/* The most temps that a compute shader can have for the unified store to have
++ * room for all of the tasks that the slots can hold.
++ *
++ * With more than this, a task waits for others to end before it starts. If
++ * those wait for it at a barrier, none of them ever ends, and the GPU hangs. It
++ * happens even with free space in the store: the last task of a work-group was
++ * seen waiting with only the other seven of it in the GPU.
++ *
++ * Measured with work-groups of 64 to 256 instances: 24 temps always run on a
++ * BXE-2-32 (depth of 128) and 36 hang. On a BXM-4-64 (depth of 256) 16 always
++ * run and 20 hang.
++ */
++static inline uint32_t
++rogue_get_barrier_temps(const struct pvr_device_info *dev_info)
++{
++   return PVR_GET_FEATURE_VALUE(dev_info, unified_store_depth, 0U) > 128U ? 16U
++                                                                          : 24U;
++}
++
++/* All of the tasks of a work-group have to be in the GPU at the same time to
++ * pass a barrier, so their temps have to fit in the unified store together.
++ *
++ * Measured with one work-group at a time. BXE-2-32 (depth of 128): 2 x 192,
++ * 3 x 128, 4 x 96 and 8 x 48 temps run; 2 x 216, 3 x 136, 4 x 112 and 8 x 52
++ * hang. BXM-4-64 (depth of 256): 8 x 100 run and 8 x 112 hang.
++ */
+ static inline uint32_t
+ rogue_max_wg_temps(const struct pvr_device_info *dev_info,
+                    unsigned temps,
+@@ -473,32 +499,16 @@ rogue_max_wg_temps(const struct pvr_device_info *dev_info,
+       wg_size = rogue_get_compute_max_work_group_size(dev_info);
+ 
+    if (wg_size > ROGUE_MAX_INSTANCES_PER_TASK && has_barrier) {
++      const uint32_t unified_store_depth =
++         PVR_GET_FEATURE_VALUE(dev_info, unified_store_depth, 0U);
++      assert(unified_store_depth);
++
+       /* Number of slots allocated for each workgroup. */
+       unsigned slots_per_wg =
+          DIV_ROUND_UP(wg_size, ROGUE_MAX_INSTANCES_PER_TASK);
+ 
+-      /* Lines of USRM lines available for each slot
+-       * (+1 for fragmentation / coarse checking).
+-       */
+-      unsigned lines_per_slot =
+-         rogue_get_min_attr_in_usrm_lines(dev_info) / (slots_per_wg + 1);
+-
+-      unsigned max_allocs;
+-      if (lines_per_slot != 0) {
+-         /* Convert lines to USRM allocs. */
+-         max_allocs = lines_per_slot * ROGUE_USRM_LINE_SIZE;
+-      } else {
+-         max_allocs = (rogue_get_min_attr_in_usrm_lines(dev_info) *
+-                       ROGUE_USRM_LINE_SIZE) /
+-                      (slots_per_wg + 1);
+-      }
+-
+-      /* Convert USRM allocs to temporary registers. */
+-      unsigned max_temps_for_barrier =
+-         max_allocs * ROGUE_USRM_GRANULARITY_IN_REGISTERS;
+-
+-      /* Clamp to provided limit */
+-      temps = MIN2(temps, max_temps_for_barrier);
++      temps = MIN2(temps, unified_store_depth * 3U / slots_per_wg);
++      temps &= ~(ROGUE_PDS_US_TEMP_ALLOCATION_GRANULARITY - 1);
+    }
+ 
+    return temps;
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 97c5071..45bd990 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -245,6 +245,7 @@ typedef struct _pco_common_data {
+    struct {
+       bool atomics; /** Whether the shader uses atomics. */
+       bool barriers; /** Whether the shader uses barriers. */
++      bool wg_barriers; /** Whether its tasks wait for each other in them. */
+       bool side_effects; /** Whether the shader has side effects. */
+       bool empty; /** Whether the shader is empty. */
+       bool point_sampler; /** Whether the shader uses a point sampler. */
+diff --git a/src/imagination/pco/pco_nir_sync.c b/src/imagination/pco/pco_nir_sync.c
+index f0f1d11..3087feb 100644
+--- a/src/imagination/pco/pco_nir_sync.c
++++ b/src/imagination/pco/pco_nir_sync.c
+@@ -100,6 +100,7 @@ bool pco_nir_lower_barriers(nir_shader *shader, pco_data *data)
+                                               &ctx);
+ 
+    data->common.uses.barriers |= progress;
++   data->common.uses.wg_barriers |= ctx.cnt_seq_offset != ~0;
+ 
+    return progress;
+ }
+diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
+index c1c1638..b67ec9a 100644
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -1375,7 +1375,6 @@ bool pco_ra(pco_shader *shader)
+    hw_vtxins = 0;
+ 
+    /* TODO: different number of temps available if preamble/phase change. */
+-   /* TODO: different number of temps available if barriers are in use. */
+    /* TODO: support for internal registers. */
+    pco_ra_ctx ctx = {
+       .allocable_vtxins = hw_vtxins,
+@@ -1389,7 +1388,14 @@ bool pco_ra(pco_shader *shader)
+       max_temps = rogue_max_wg_temps(shader->ctx->dev_info,
+                                      max_temps,
+                                      wg_size,
+-                                     shader->data.common.uses.barriers);
++                                     shader->data.common.uses.wg_barriers);
++
++      /* With more temps than this only one work-group runs at a time. */
++      if (shader->data.common.uses.wg_barriers) {
++         opt_temps =
++            MIN2(opt_temps, rogue_get_barrier_temps(shader->ctx->dev_info));
++      }
++
+       if (max_temps <= opt_temps)
+          alloc_max |= true;
+    }
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index d30b837..5df0738 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -2301,6 +2301,9 @@ void pvr_arch_compute_generate_fence(struct pvr_cmd_buffer *cmd_buffer,
+    info.max_instances = pvr_compute_flat_slot_size(pdevice, 0U, false, 1U);
+ 
+    pvr_compute_generate_control_stream(csb, sub_cmd, &info);
++
++   sub_cmd->wg_barrier_pipeline = NULL;
++   sub_cmd->wg_barrier_exclusive = false;
+ }
+ 
+ static VkResult
+@@ -6472,6 +6475,47 @@ void pvr_arch_compute_update_kernel_private(
+    pvr_compute_generate_control_stream(csb, sub_cmd, &info);
+ }
+ 
++/* The tasks that wait at a barrier keep their temps, so if there is no room for
++ * all of the slots, the last tasks of a work-group may never start.
++ */
++static bool
++pvr_compute_needs_exclusive_wg(const struct pvr_device_info *dev_info,
++                               const pco_data *cs_data)
++{
++   return cs_data->common.uses.wg_barriers &&
++          (cs_data->cs.global_shmem ||
++           cs_data->common.temps > rogue_get_barrier_temps(dev_info));
++}
++
++/* Only the work-groups of the same shader are kept apart by their allocation of
++ * coefficients. Those of another one can still start, wait at their barrier, and
++ * take the room that the last task needs, so wait for the end of them.
++ */
++static void
++pvr_compute_separate_wg_barriers(struct pvr_cmd_buffer *cmd_buffer,
++                                 struct pvr_sub_cmd_compute *const sub_cmd,
++                                 const struct pvr_compute_pipeline *pipeline)
++{
++   const pco_data *const cs_data = &pipeline->cs_data;
++   bool exclusive;
++
++   if (!cs_data->common.uses.wg_barriers)
++      return;
++
++   exclusive =
++      pvr_compute_needs_exclusive_wg(&cmd_buffer->device->pdevice->dev_info,
++                                     cs_data);
++
++   if (sub_cmd->wg_barrier_pipeline &&
++       sub_cmd->wg_barrier_pipeline != pipeline &&
++       (exclusive || sub_cmd->wg_barrier_exclusive)) {
++      pvr_arch_compute_generate_fence(cmd_buffer, sub_cmd, false);
++   }
++
++   sub_cmd->wg_barrier_pipeline = pipeline;
++   sub_cmd->wg_barrier_exclusive = exclusive;
++}
++
+ static void pvr_compute_update_kernel(
+    struct pvr_cmd_buffer *cmd_buffer,
+    struct pvr_sub_cmd_compute *const sub_cmd,
+@@ -6605,7 +6649,9 @@ static void pvr_compute_update_kernel(
+    assert(coeff_regs <= max_coeffs);
+ 
+    /* Allocation starvation - force one workgroup per cluster. */
+-   if (cs_data->cs.global_shmem && work_size > ROGUE_MAX_INSTANCES_PER_TASK)
++   if (work_size > ROGUE_MAX_INSTANCES_PER_TASK &&
++       (cs_data->cs.global_shmem ||
++        pvr_compute_needs_exclusive_wg(&pdevice->dev_info, cs_data)))
+       coeff_regs = MAX2(coeff_regs, max_coeffs);
+ 
+    info.usc_common_size =
+@@ -6704,6 +6750,8 @@ static void pvr_cmd_dispatch(
+          goto end_cmd_dispatch;
+    }
+ 
++   pvr_compute_separate_wg_barriers(cmd_buffer, sub_cmd, compute_pipeline);
++
+    pvr_compute_update_shared(cmd_buffer, sub_cmd);
+    pvr_compute_update_kernel(cmd_buffer,
+                              sub_cmd,
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index d6320af..21915b2 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -243,6 +243,13 @@ struct pvr_sub_cmd_compute {
+ 
+    bool uses_barrier;
+ 
++   /* The pipeline of the dispatches since the last fence whose tasks wait for
++    * each other at barriers, and whether only one of its work-groups can run at
++    * a time.
++    */
++   const struct pvr_compute_pipeline *wg_barrier_pipeline;
++   bool wg_barrier_exclusive;
++
+    bool pds_sw_barrier_requires_clearing;
+ };
+ 
+-- 
+2.47.3
+

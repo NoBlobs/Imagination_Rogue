@@ -81,7 +81,7 @@ They are read when the module is loaded, also from the command line of the kerne
    * - ``dvfs``
      - ``fixed``
      - ``linux`` or ``firmware`` chooses who changes the clock with the load. ``fixed`` uses the clock of
-       the device tree, 819.2 MHz on the K1 (:exp:`E097`)
+       the device tree, 819.2 MHz on the K1 and 1 GHz on the K3 (:exp:`E097`)
    * - ``dvfs_min_mhz``, ``dvfs_max_mhz``
      - 0
      - The limits of the clock. 0 is the lowest and the highest of the device tree
@@ -100,8 +100,8 @@ State
 =====
 
 On the BXE-2-32, 112 of the 113 tests of testGpuFwLinuxPvr pass, and the other one can't run on that board
-(:doc:`/acceptance-tests/testgpufwlinuxpvr`). The BXM-4-64 has not run the newest patches, and its clock
-can't change, because its frequencies are not known.
+(:doc:`/acceptance-tests/testgpufwlinuxpvr`). The BXM-4-64 runs the same patches
+(:exp:`36.56.104.183/E007`), but its clock can't change, because our device tree has no frequencies for it yet.
 
 Pages
 =====

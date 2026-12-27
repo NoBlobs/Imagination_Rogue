@@ -48,7 +48,8 @@ Registers
 Each invocation has at most 248 temporary registers of 32 bits. What does not fit goes to
 memory (*spilling*), which is slower.
 
-Only scalars can go to memory. If there are still too many registers when only vectors are left,
+Values that come from an ``if``, or change in a loop, can go to memory too, since
+``patchs-bug-fix/14-spilled-virtual-registers``. Vectors can't. If there are still too many registers when only vectors are left,
 ``patchs-bug-fix/10-spilled-vectors`` allocates again, with a register for each component and a new
 vector before each use. Before it, the compiler aborted (:exp:`E082`).
 
@@ -76,6 +77,29 @@ starts and the GPU hangs:
 ``patchs-bug-fix/08-multisample-registers`` limits them. Without the merging of pixels
 (``EXP-enable-pixel-merging``) twice as many run, but that is slower than using memory. The BXM-4-64
 uses the same limits, which were not measured there (Q53, :exp:`E083`).
+
+**With a barrier there are fewer too.** A compute task gets its registers when it starts, and keeps them
+while it waits. If the tasks that wait leave no room for another one of their work-group, none of them
+ever goes on and the GPU hangs (:exp:`36.56.104.183/E009`). ``patchs-bug-fix/15-barrier-registers`` has the
+limits, for work-groups of more than 32 invocations, which have more than one task. It also puts a fence
+between two shaders with barriers if one of them runs one work-group at a time:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 27 27
+
+   * - Registers
+     - BXE-2-32
+     - BXM-4-64
+   * - Many work-groups run at the same time
+     - up to 24
+     - up to 16
+   * - One work-group of 256 runs at a time
+     - up to 48
+     - up to 96
+   * - One work-group of 128 runs at a time
+     - up to 96
+     - up to 192
 
 Inputs with several samples
 ===========================

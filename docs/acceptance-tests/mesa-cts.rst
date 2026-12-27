@@ -74,8 +74,51 @@ the build next to it.
 Results
 =======
 
-**No complete run yet**, and nothing ran on the BXM-4-64. A sample is not a conformance
-run.
+**No complete run yet.** A sample is not a conformance run.
+
+BXM-4-64
+--------
+
+Samples of 2026-12-26 at 1228.8 MHz, with the firmware v1.2 (sha256 ``fc0a07f69da96f4b…``) and the same
+kernel, Mesa and CTS as below (:exp:`36.56.104.183/E009`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 16 24 20
+
+   * - Sample
+     - Pass
+     - Not supported
+     - Fail or lost device
+   * - ``vk-default``, one of each 320
+     - 1997
+     - 8049
+     - 0
+   * - ``vk-default``, one of each 320, ``--first 160``
+     - 1996
+     - 8049
+     - 0
+   * - ``robustness``, one of each 40
+     - 1035
+     - 1427
+     - 0
+
+The first run of the second sample had three failures (:exp:`36.56.104.183/E008`), all of them errors of Mesa
+that the BXE-2-32 has too:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 36 24
+
+   * - Cases
+     - Cause
+     - Fixed in
+   * - ``memory_model.*.image.guard_nonlocal.workgroup.comp``
+     - The tasks that wait at a barrier used the registers that the last one needed to start
+     - ``15-barrier-registers``
+   * - ``image.host_image_copy.simple.*`` with ETC2, EAC and ASTC
+     - The layers of the buffer, and the rows of linear images, were not counted in blocks
+     - ``16-block-copies``
 
 BXE-2-32
 --------
@@ -104,6 +147,9 @@ The firmwares before this one passed all of the 1964 cases that were supported b
 ``robustBufferAccess2``, also with the preemption of fragments only, at 307.2 MHz (:exp:`E090`) and
 at 819.2 MHz (:exp:`E091`). Without preemption, and before ``VK_EXT_4444_formats``, all of the 1941 cases that were
 supported passed.
+
+With the corrections of :exp:`36.56.104.183/E009`, both samples of the BXM-4-64 above pass here too: 1997 of 1997 and
+1996 of 1996.
 
 With the preemption of geometry too (``ctx_switch=0xE``, :exp:`E095`) the result is the same. With six processes of ``deqp-vk`` at
 the same time, the sample takes 4 minutes.

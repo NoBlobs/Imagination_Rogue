@@ -8,7 +8,7 @@ Order:
   1. patchs-enable-k1-bxe_2_32  (power domain, powervr, DT, defconfig, clock)
   2. patchs-community-k1        (only 05-bpif3-eeprom-mac: MAC from the EEPROM)
   3. patchs-community-k3        (only 07-ufs: UFS host driver, for the K3 rootfs)
-  4. patchs-enable-k3-bxm_4_64  (only 04, 05 and 07: powervr BXM-4-64, K3 GPU and UFS DT)
+  4. patchs-enable-k3-bxm_4_64  (only 04, 05, 07 and 08: powervr BXM-4-64, K3 GPU and UFS DT, clock)
   5. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
   6. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
   7. patchs-bug-fix             (powervr driver fixes, 01 to 07)
@@ -58,7 +58,7 @@ BASE = "v7.4"
 # from UFS and v7.4 has no driver for it.
 #
 # From patchs-enable-k3-bxm_4_64 only 04 (BVNC 36.56.104.183 in powervr), 05
-# (GPU node in k3.dtsi and on the Pico-ITX) and 07 (the same for UFS) are applied: 01 and 02 are
+# (GPU node in k3.dtsi and on the Pico-ITX), 07 (the same for UFS) and 08 (GPU at 1 GHz) are applied: 01 and 02 are
 # identical to the K1 ones (same patch-id), 06 has the same diff as the K1
 # 05-defconfig, and 03 (probe without power-domains) is an alternative not
 # needed when the power domain works (see its README).
@@ -67,7 +67,7 @@ GROUPS = [
     ("patchs-community-k1", ["05-bpif3-eeprom-mac"]),
     ("patchs-community-k3", ["07-ufs"]),
     ("patchs-enable-k3-bxm_4_64", ["04-pvr-bxm-4-64", "05-k3-gpu-dts",
-                                   "07-k3-ufs-dts"]),
+                                   "07-k3-ufs-dts", "08-k3-gpu-clock"]),
     ("patchs-community-pvr", None),
     ("patchs-experimental", None),
     ("patchs-bug-fix", ["01-job-cmd-double-free", "02-sync-null-syncobj",

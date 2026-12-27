@@ -42,8 +42,7 @@ Source files (``src/``)
      - ``KCCB_POW`` handling and the power-sync word
        (:doc:`power-hwr-and-stats`).
    * - ``src/mmu.c``
-     - ``KCCB_MMUCACHE``: wait for the running tasks (BXM-4-64 only, see
-       :doc:`scheduler-and-kicks`), SLC flush/inval, BIF invalidation, PM TLB and
+     - ``KCCB_MMUCACHE``: SLC flush/inval, BIF invalidation, PM TLB and
        dynamic MIPS TLB flush.
    * - ``src/sched.c``
      - Context table (``ctxs[256]``), client CCB walk (fences, updates,

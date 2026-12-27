@@ -1,4 +1,4 @@
-From 17f7e715ff94f93ee1d38571d1d308760b011ac8 Mon Sep 17 00:00:00 2001
+From 58a04768214d296b2763cceb2432b518ba091d0c Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Fri, 25 Dec 2026 00:17:14 -0300
 Subject: [PATCH 2/3] pco, nir: compile shaders in parts
@@ -36,7 +36,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 src/imagination/pco/pco_part.c
 
 diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
-index 74e2a9c..3d734a7 100644
+index e27dcf8..be1b916 100644
 --- a/src/compiler/nir/nir_intrinsics.py
 +++ b/src/compiler/nir/nir_intrinsics.py
 @@ -3444,6 +3444,13 @@ intrinsic("uvsw_write_pco", src_comp=[1, 0], bit_sizes=[32])
@@ -178,7 +178,7 @@ index 52521f1..d152449 100644
 +   return shader->uvsw_relocs.data;
 +}
 diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
-index 6cdb41b..1ae0d00 100644
+index ef2b926..9628a03 100644
 --- a/src/imagination/pco/pco_data.h
 +++ b/src/imagination/pco/pco_data.h
 @@ -130,6 +130,41 @@ typedef struct _pco_prim_data {
@@ -279,10 +279,10 @@ index cab9fa8..7468fef 100644
            func->type == PCO_FUNC_TYPE_ENTRYPOINT) {
           progress |= pco_insert_uvsw_endtask(func, &last_instr);
 diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
-index 8385fe8..d208ec7 100644
+index 3f2e336..e386f1f 100644
 --- a/src/imagination/pco/pco_internal.h
 +++ b/src/imagination/pco/pco_internal.h
-@@ -391,6 +391,9 @@ typedef struct _pco_shader {
+@@ -392,6 +392,9 @@ typedef struct _pco_shader {
  
     pco_data data; /** Shader data. */
     struct util_dynarray binary; /** Shader binary. */
@@ -292,7 +292,7 @@ index 8385fe8..d208ec7 100644
  } pco_shader;
  
  /** Op info. */
-@@ -1835,6 +1838,9 @@ bool pco_nir_lower_algebraic_late(nir_shader *shader);
+@@ -1836,6 +1839,9 @@ bool pco_nir_lower_algebraic_late(nir_shader *shader);
  bool pco_nir_lower_alpha_to_coverage(nir_shader *shader);
  bool pco_nir_merge_fs_outputs(nir_shader *shader);
  bool pco_nir_remap_fs_outputs(nir_shader *shader, pco_fs_data *fs);
@@ -302,7 +302,7 @@ index 8385fe8..d208ec7 100644
  bool pco_nir_lower_alu(nir_shader *shader);
  bool pco_nir_lower_atomics(nir_shader *shader, pco_data *data);
  bool pco_nir_lower_barriers(nir_shader *shader, pco_data *data);
-@@ -1866,7 +1872,8 @@ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
+@@ -1873,7 +1879,8 @@ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
  bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data);
  bool pco_nir_pfo(nir_shader *shader,
                   pco_fs_data *fs,
@@ -313,10 +313,10 @@ index 8385fe8..d208ec7 100644
  bool pco_nir_16bit_xfb(nir_shader *shader);
  bool pco_nir_point_size_xfb(nir_shader *shader);
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index 56c61e9..ffe5641 100644
+index 6e5964c..4183756 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
-@@ -916,6 +916,25 @@ void pco_link_nir(pco_ctx *ctx,
+@@ -957,6 +957,25 @@ void pco_link_nir(pco_ctx *ctx,
     }
  }
  
@@ -342,7 +342,7 @@ index 56c61e9..ffe5641 100644
  /**
   * \brief Performs reverse linking optimizations on consecutive NIR shader
   * stages.
-@@ -934,15 +953,10 @@ void pco_rev_link_nir(pco_ctx *ctx,
+@@ -975,15 +994,10 @@ void pco_rev_link_nir(pco_ctx *ctx,
  {
     const int64_t start_time = os_time_get();
  
@@ -361,7 +361,7 @@ index 56c61e9..ffe5641 100644
        nir_foreach_shader_out_variable (out_var, producer) {
           if (!varyings_match(out_var, in_var))
              continue;
-@@ -1222,17 +1236,24 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1460,17 +1474,24 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
     NIR_PASS(_, nir, pco_nir_lower_mem_image_descs, data);
  
     if (nir->info.stage == MESA_SHADER_FRAGMENT) {
@@ -395,7 +395,7 @@ index 56c61e9..ffe5641 100644
  
        /* The second source is only used by the blending. */
        nir_foreach_shader_out_variable_safe(var, nir)
-@@ -1247,9 +1268,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1485,9 +1506,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        };
        NIR_PASS(_, nir, nir_opt_peephole_select, &peep_opts);
        NIR_PASS(_, nir, pco_nir_lower_interpolation, &data->fs);
@@ -408,7 +408,7 @@ index 56c61e9..ffe5641 100644
        NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics);
     } else if (nir->info.stage == MESA_SHADER_VERTEX) {
 diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
-index d34cec1..d535cbf 100644
+index 86fc0d0..4f13757 100644
 --- a/src/imagination/pco/pco_nir_pvfio.c
 +++ b/src/imagination/pco/pco_nir_pvfio.c
 @@ -37,6 +37,7 @@ struct pfo_state {
@@ -419,7 +419,7 @@ index d34cec1..d535cbf 100644
  };
  
  /** Per-vertex input pass state. */
-@@ -728,7 +729,18 @@ static bool handle_early_frag(nir_shader *shader, struct pfo_state *state)
+@@ -730,7 +731,18 @@ static bool handle_early_frag(nir_shader *shader, struct pfo_state *state)
      * after the first one? is_helper_invocation result is position-dependent (on
      * discards)!
      */
@@ -439,7 +439,7 @@ index d34cec1..d535cbf 100644
  
     util_dynarray_foreach (&state->stores, nir_intrinsic_instr *, store) {
        cond_disable_frag_store(&b, *store, is_helper);
-@@ -1038,9 +1050,13 @@ static bool lower_color_write_enable(nir_builder *b,
+@@ -1040,9 +1052,13 @@ static bool lower_color_write_enable(nir_builder *b,
   * \param[in,out] shader NIR shader.
   * \param[in,out] fs Fragment shader-specific data.
   * \param[in] prim How the primitives are assembled.
@@ -454,7 +454,7 @@ index d34cec1..d535cbf 100644
  {
     assert(shader->info.stage == MESA_SHADER_FRAGMENT);
  
-@@ -1051,6 +1067,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
+@@ -1053,6 +1069,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
     struct pfo_state state = {
        .fs = fs,
        .prim = prim,
@@ -462,7 +462,7 @@ index d34cec1..d535cbf 100644
     };
  
     state.loads = UTIL_DYNARRAY_INIT;
-@@ -1083,10 +1100,20 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
+@@ -1085,10 +1102,20 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs, const pco_prim_data *prim)
     /* TODO: Move this check and others to outside the pass to align with
      * rest of the codebase.
      */
@@ -485,7 +485,7 @@ index d34cec1..d535cbf 100644
        progress |= handle_early_frag(shader, &state);
  
     progress |= sink_outputs(shader, &state);
-@@ -1113,7 +1140,7 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+@@ -1115,7 +1142,7 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
     unsigned start_comp = nir_intrinsic_component(intr);
     unsigned num_comps = intr->def.num_components;
  
@@ -494,7 +494,7 @@ index d34cec1..d535cbf 100644
     assert(location >= VERT_ATTRIB_GENERIC0 &&
            location <= VERT_ATTRIB_GENERIC15);
  
-@@ -1123,6 +1150,9 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+@@ -1125,6 +1152,9 @@ static bool lower_pvi(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
     nir_def *attrib = state->attribs[location - VERT_ATTRIB_GENERIC0];
     assert(attrib);
  
@@ -792,7 +792,7 @@ index 0000000..ca3e18f
 +   return b.shader;
 +}
 diff --git a/src/imagination/pco/pco_ra.c b/src/imagination/pco/pco_ra.c
-index 815c88c..58a3dfd 100644
+index b199a16..76a656b 100644
 --- a/src/imagination/pco/pco_ra.c
 +++ b/src/imagination/pco/pco_ra.c
 @@ -58,6 +58,10 @@ typedef struct _pco_ra_ctx {
@@ -806,7 +806,7 @@ index 815c88c..58a3dfd 100644
     unsigned spilled_temps;
  
     pco_ref spill_inst_addr_comps[2];
-@@ -832,20 +836,26 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
+@@ -957,20 +961,26 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
        return false;
     }
     if (!allocated || force_spill) {
@@ -842,7 +842,7 @@ index 815c88c..58a3dfd 100644
  
           setup_spill_base(func->parent_shader, ctx->spill_inst_addr_comps);
           ctx->state = PCO_RA_CTX_STATE_SPILLING;
-@@ -1180,12 +1190,25 @@ bool pco_ra(pco_shader *shader)
+@@ -1377,11 +1387,24 @@ bool pco_ra(pco_shader *shader)
     /* FIXME: Temporarily disable vtxin allocation due to vec handling bug. */
     hw_vtxins = 0;
  
@@ -858,7 +858,6 @@ index 815c88c..58a3dfd 100644
 +      alloc_max = true;
 +
     /* TODO: different number of temps available if preamble/phase change. */
-    /* TODO: different number of temps available if barriers are in use. */
     /* TODO: support for internal registers. */
     pco_ra_ctx ctx = {
        .allocable_vtxins = hw_vtxins,
@@ -868,7 +867,7 @@ index 815c88c..58a3dfd 100644
     };
  
     if (shader->stage == MESA_SHADER_COMPUTE) {
-@@ -1229,10 +1252,10 @@ bool pco_ra(pco_shader *shader)
+@@ -1443,10 +1466,10 @@ bool pco_ra(pco_shader *shader)
           continue;
  
        ctx.state = PCO_RA_CTX_STATE_OPTIMAL;
@@ -881,7 +880,7 @@ index 815c88c..58a3dfd 100644
        }
        progress |= preproc_vecs(func);
        while (ctx.state != PCO_RA_CTX_STATE_DONE) {
-@@ -1241,11 +1264,12 @@ bool pco_ra(pco_shader *shader)
+@@ -1455,11 +1478,12 @@ bool pco_ra(pco_shader *shader)
              /* Fallback to maximum temp allocation in case optimal allocation
               * fails
               */
@@ -897,10 +896,10 @@ index 815c88c..58a3dfd 100644
           MAX2(shader->data.common.vtxins, func->vtxins);
     }
 diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
-index 8a582b5..3460548 100644
+index 38816f7..a216351 100644
 --- a/src/imagination/pco/pco_trans_nir.c
 +++ b/src/imagination/pco/pco_trans_nir.c
-@@ -2662,6 +2662,32 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -2663,6 +2663,32 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        instr = trans_load_reg(tctx, intr, dest, src[0], PCO_REG_CLASS_VTXIN);
        break;
  

@@ -41,10 +41,10 @@ and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 to 10 come las
 - The results quoted in the READMEs of 01 to 04 come from the reports of testGpuFwLinuxPvr on the
   BPI-F3.
 - 01 to 05 run on the K1 and the K3 with Linux 7.4 (2026-12-23).
-- 06: its cases (`geom-hold`, `rec-gap`) pass on the K1 (2026-12-25). Not run on the K3.
-- 07: tested in a model on a PC. On the K1 it runs with all of the suites (2026-12-25), but the race was never seen there. Not
-  run on the K3, where it was suspected.
-- 08, 09 and 10 were tested on the K1 (2026-12-25), not on the K3.
+- 06: its cases (`geom-hold`, `rec-gap`) pass on the K1 (2026-12-25) and on the K3 (2026-12-26).
+- 07: tested in a model on a PC. On the K1 it runs with all of the suites (2026-12-25), but the race was never seen there, nor on
+  the K3 (2026-12-26), where it was suspected.
+- 08, 09 and 10 were tested on the K1 (2026-12-25) and on the K3 (2026-12-26).
 
 ## Not here
 

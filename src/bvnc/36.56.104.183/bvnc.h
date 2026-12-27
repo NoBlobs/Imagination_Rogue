@@ -169,32 +169,21 @@
 #define BVNC_POWER_UNITS_MASK           0u
 
 /**
- * Detect a lockup from the lack of progress (off: the registers
- * and the budget are those of the BXE-2-32 (Q45), not tried on this GPU).
+ * Detect a lockup from the lack of progress (E074 of the BXE-2-32, E007 of
+ * this GPU), with the registers and the budget of the BXE-2-32 (Q45).
  * ``EXP="-DBVNC_PROGRESS_CHECK=<0 or 1>"`` overrides it.
  */
 #ifndef BVNC_PROGRESS_CHECK
-#define BVNC_PROGRESS_CHECK             0
+#define BVNC_PROGRESS_CHECK             1
 #endif
 
 /**
  * After a warm boot, run the commands that the contexts still have, without
- * a new kick from the host. Off: Q55 was answered for the BXE-2-32, and this
- * was not tried on this GPU.
+ * a new kick from the host (Q55, E086 of the BXE-2-32, E007 of this GPU).
  * ``EXP="-DBVNC_KEEP_CTX=<0 or 1>"`` overrides it.
  */
 #ifndef BVNC_KEEP_CTX
-#define BVNC_KEEP_CTX                   0
-#endif
-
-/**
- * How long a KCCB ``MMUCACHE`` waits for the running tasks before it
- * invalidates the MMU caches, in microseconds (0: does not wait).
- * A workaround until Q48 is answered (E004): not in the specification.
- * ``EXP="-DBVNC_MMU_INVAL_WAIT_US=<n>"`` overrides it.
- */
-#ifndef BVNC_MMU_INVAL_WAIT_US
-#define BVNC_MMU_INVAL_WAIT_US          100000
+#define BVNC_KEEP_CTX                   1
 #endif
 
 /*

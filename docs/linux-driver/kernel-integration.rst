@@ -50,8 +50,9 @@ The node of the K1, without the table of frequencies:
 * ``patchs-performance/01-dvfs`` adds the table: 307.2, 409.6, 491.52, 614.4 and 819.2 MHz. The driver
   uses it only with ``powervr.dvfs=linux`` or ``powervr.dvfs=firmware`` (:exp:`E097`).
 
-The node of the K3 has the same address and interrupt, ``K3_PMDOMAIN_GPU``, and neither a frequency nor
-a table: nobody has measured its clock.
+The node of the K3 has the same address and interrupt, ``K3_PMDOMAIN_GPU``, and no table.
+``08-k3-gpu-clock`` sets 1 GHz (:exp:`36.56.104.183/E008`). It needs ``CLK_SET_RATE_UNGATE`` in the clock driver:
+if the rate changes with the gate closed, a CPU hangs at the first load of ``powervr``.
 
 The number of the GPU
 ---------------------

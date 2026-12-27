@@ -622,7 +622,7 @@ static bool ctx_process(struct ctx_ent *e)
 				}
 			}
 			/* the per-BVNC admission test (priority) is in seq.c */
-			if (!g.forced_idle && !g.hold_kicks && !g.fault &&
+			if (!g.forced_idle && !g.fault &&
 			    bvnc_kick_admit(dm, ctx) && overlap_admit(e, ctx, dm, id, payload)) {
 				TRACE(SFID_MTS_9, dm, ctx->ccb_fw_addr, type);
 				ctl->dep_offset = roff;

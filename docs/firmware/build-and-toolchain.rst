@@ -127,7 +127,7 @@ Its ``seq.c`` follows its own specification in:
   timeout returns ``POLL_FAILURE``), ``POW_OFF`` (dusts down, SLC drained);
 * the kick admission test by strict priority (``scheduler.md`` 5). The overlap rules are common to
   both GPUs (:doc:`scheduler-and-kicks`);
-* the TQ_3D launch order (``0x0F00`` before ``ISP_RENDER``), the
+* the TQ_3D launch (``ISP_RENDER`` before and after ``0x0F00``; :exp:`36.56.104.183/E007`), the
   ``ISP_ZLS_END`` wait, ``USC_TRIGGER`` forwarded to the host, the multicore
   compute control, and no ``0x0258`` at the first geometry kick.
 
@@ -268,8 +268,7 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
    * - ``EXP_TQ_FORCE_FAULT``, ``EXP_NO_PDS_BASE``
      - Cause a page fault on purpose, in transfers or in the PDS programs (:exp:`E025`)
 
-Three values of ``bvnc.h`` can be changed in the same way: ``BVNC_PROGRESS_CHECK``, ``BVNC_KEEP_CTX`` and
-``BVNC_MMU_INVAL_WAIT_US``.
+Two values of ``bvnc.h`` can be changed in the same way: ``BVNC_PROGRESS_CHECK`` and ``BVNC_KEEP_CTX``.
 
 The knobs of the PM bring-up (:exp:`E028`–:exp:`E040`: ``EXP_TA``,
 ``EXP_CANARY``, ``EXP_HS_MODE``, ``EXP_PM_*``, ``EXP_CLK_ON``, ``EXP_SP32``,

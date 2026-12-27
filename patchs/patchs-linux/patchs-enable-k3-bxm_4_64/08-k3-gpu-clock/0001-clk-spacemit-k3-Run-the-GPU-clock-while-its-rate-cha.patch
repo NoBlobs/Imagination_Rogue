@@ -1,0 +1,31 @@
+From f7b63c74726be01da329e96e744664d6b2f70e17 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sat, 26 Dec 2026 19:59:48 -0300
+Subject: [PATCH 1/2] clk: spacemit: k3: Run the GPU clock while its rate
+ changes
+
+The first load of powervr hangs a CPU for good on a register access if
+the rate of gpu_clk was changed with its gate closed, although the
+frequency change bit clears. This is what assigned-clock-rates does. The
+same change with the gate open works.
+
+Open the gate for the change.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/clk/spacemit/ccu-k3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/clk/spacemit/ccu-k3.c b/drivers/clk/spacemit/ccu-k3.c
+index f321c7e03..56c1d38b6 100644
+--- a/drivers/clk/spacemit/ccu-k3.c
++++ b/drivers/clk/spacemit/ccu-k3.c
+@@ -931,7 +931,7 @@ static const struct clk_parent_data gpu_parents[] = {
+ 	CCU_PARENT_HW(pll2_d5),
+ };
+ CCU_MUX_DIV_GATE_FC_DEFINE(gpu_clk, gpu_parents, APMU_GPU_CLK_RES_CTRL, 12, 3,
+-			   BIT(15), 18, 3, BIT(4), 0);
++			   BIT(15), 18, 3, BIT(4), CLK_SET_RATE_UNGATE);
+ 
+ CCU_GATE_DEFINE(mc_ahb_clk, CCU_PARENT_HW(axi_clk), APMU_PMUA_MC_CTRL, BIT(1), 0);
+ 

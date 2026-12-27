@@ -76,9 +76,8 @@ How it is made
 State
 =====
 
-On the BXE-2-32 (``36.29.52.182``, SpacemiT K1), all of the tests that the board can run pass. The
-BXM-4-64 (``36.56.104.183``, SpacemiT K3) ran an older version, and has not run
-what was added since 2026-12-25. The results are in :doc:`/acceptance-tests/index`, and what is open in
+On the BXE-2-32 (``36.29.52.182``, SpacemiT K1) and the BXM-4-64 (``36.56.104.183``, SpacemiT K3),
+all of the tests that the boards can run pass. The results are in :doc:`/acceptance-tests/index`, and what is open in
 :doc:`status-and-experiments`.
 
 Unless a page says otherwise, the behaviour described here was measured on the BXE-2-32.

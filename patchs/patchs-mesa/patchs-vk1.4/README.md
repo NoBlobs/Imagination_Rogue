@@ -7,27 +7,25 @@ What these patches add to Mesa `f725b21c8d5`, how it works, and how it was teste
 `../patchs-bug-fix`.
 
 **Everything that Vulkan 1.4 requires is implemented** on the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3), and so are
-the optional features that looked possible on this hardware. All of it passes our tests on both boards, but
-for the exception in "Summary". Timestamps need the firmware and
+the optional features that looked possible on this hardware. All of it passes our tests on both boards. Timestamps need the firmware and
 the kernel patches of this repository (see "Timestamps").
 
-**Of the CTS, only a sample ran, on the BXE-2-32** (`docs/acceptance-tests/mesa-cts.rst`). Until all of it runs on both boards the features are off and Mesa reports 1.2, unless `--exp all` is used.
+**Of the CTS, only samples ran** (`docs/acceptance-tests/mesa-cts.rst`). Until all of it runs on both boards the features are off and Mesa reports 1.2, unless `--exp all` is used.
 
 ## Summary
 
 | Test | BXE-2-32 (K1) | BXM-4-64 (K3) |
 |---|---|---|
-| `testGpuFwVulkan all`, everything on | 64 pass, 0 fail, 0 skip (64 tests) | 61 pass, 0 fail (version 0.4, 61 tests) |
+| `testGpuFwVulkan all`, everything on | 64 pass, 0 fail, 0 skip (64 tests) | 64 pass, 0 fail, 0 skip (64 tests) |
 | `testGpuFwVulkan all`, numbered patches only (version 0.3) | 49 pass, 2 skip | 49 pass, 2 skip |
-| `vk1.4-test`, everything on | 32 pass, 0 fail | 28 pass, 0 fail |
-| `vk1.4-options` | all pass | all pass, but `sparse-image` fails sometimes (see "Known issues"), with and without robustness. `poly-bresenham` has not run there with the new rule |
+| `vk1.4-test`, everything on | 34 pass, 0 fail | 34 pass, 0 fail |
+| `vk1.4-options` | all pass | all 115 results pass |
 | zink, everything on | OpenGL 3.3, OpenGL ES 3.1 | OpenGL 3.3, OpenGL ES 3.1 |
 
 `poly-bresenham` failed before on both, because the test was wrong: it asked for the same pixels as the lines of the hardware. Vulkan
 lets a pixel be one unit away, and lets triangles without an area be discarded. With that rule, `SEED=1` to `20` pass on the
-BXE-2-32: 6 to 76 of about 14500 pixels are not the same, and none is more than one unit away. The first, third and fourth rows include `../patchs-performance`. For the K1 they are from
-2026-12-26, with the newest patches, up to `36-robust-buffer-access2`, and the `../EXP-*` folders. **The K3 has not run
-those yet**, nor the tests that were added with them.
+BXE-2-32: 6 to 76 of about 14500 pixels are not the same, and none is more than one unit away. The first, third and fourth rows include `../patchs-performance`. They are from
+2026-12-26 (zink on the K3: before), with the newest patches, up to `36-robust-buffer-access2`, and the `../EXP-*` folders.
 
 What is wrong, or has a cost (see also "Known issues"):
 
@@ -239,15 +237,13 @@ They are in the firmware or in the kernel driver. The questions about the GPU ar
 
 - **Power-off between a geometry and its fragment** loses the render, on both GPUs
   ([E071](../../../docs/logRefs/36.29.52.182/E071-power-off-after-geometry.md), Q47). Mesa submits both together, so its
-  applications do not take this path. Fixed in the firmware on the BXE
-  ([E075](../../../docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md)), not tested on the BXM.
-- **Page faults at address 0 on the BXM**, if the kernel changes the page tables while a job runs. `sparse-image` of
-  `vk1.4-options` failed because of this in about one of ten runs. The other tests did not fail
-  ([E004](../../../docs/logRefs/36.56.104.183/E004-mmucache-during-a-job.md), Q48).
-- **Transfers that hang on the BXM** when more processes use the GPU than it has page catalogue slots (7). The firmware has the
-  sequence of the answer to Q51, which did not run on the BXM yet ([E006](../../../docs/logRefs/36.56.104.183/E006-transfers-beside-other-clients.md), Q51).
-- **A hang without a page fault** is only detected after 30 s on the BXM. On the BXE it takes 0.1 s to 0.4 s
-  ([E070](../../../docs/logRefs/36.29.52.182/E070-faults-and-hangs.md), Q45).
+  applications do not take this path. Fixed in our firmware
+  ([E075](../../../docs/logRefs/36.29.52.182/E075-pm-state-at-power-off.md)).
+- **An endless loop** is only stopped after 30 s. Other hangs take 0.1 s to 0.4 s
+  ([E074](../../../docs/logRefs/36.29.52.182/E074-progress-check.md)).
+
+Three problems of the BXM-4-64 are gone: page faults at address 0 in `sparse-image`, transfers that hang beside more than 7 processes, and hangs that were only
+detected after 30 s ([E007](../../../docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)).
 
 ## Build and run
 
@@ -521,7 +517,7 @@ In compute shaders the quad operations are shuffles.
 On the BXE-2-32 the `sg-*` tests of `test/vk1.4-options` confirm what the code assumes
 ([E078](../../../docs/logRefs/36.29.52.182/E078-fine-derivatives.md)): `setl` and `savl` work in fragment shaders as they do in compute
 shaders, the fine derivatives are exact for integers up to 65535, and the four fragments of a quad have consecutive numbers. It needs
-`patchs-bug-fix/04-fine-derivatives`: without it, the quad operations are wrong. **Not tested on the BXM-4-64.**
+`patchs-bug-fix/04-fine-derivatives`: without it, the quad operations are wrong. They pass on the BXM-4-64 too.
 
 With zink from the same Mesa and `--exp all`, both boards report OpenGL 3.3 (core and compatibility) and OpenGL ES 3.1.
 OpenGL 4.0 needs tessellation.
@@ -592,7 +588,6 @@ The driver with all the patches (`--exp all`) also cross-compiles for riscv64 wi
   first (`ci/deqp-pvr-vk.toml` of Mesa, `docs/acceptance-tests/mesa-cts.rst`). The groups for each folder are below. The first one to
   run is `ssbo.phys.layout.*`: its failures are why Mesa turned `bufferDeviceAddress` off.
 - **The newer tests on the BXE-2-32**, see "Summary".
-- **Subgroups in fragment shaders, and quad operations** (`30-fragment-subgroups`) have not run on the BXM-4-64, see "Subgroups".
 
 | Folder | CTS groups (`dEQP-VK.`) |
 |---|---|

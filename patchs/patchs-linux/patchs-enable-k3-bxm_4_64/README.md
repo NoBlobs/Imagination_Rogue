@@ -25,6 +25,7 @@ What is missing, and which folder provides it:
 | [05-k3-gpu-dts](05-k3-gpu-dts/README.md) | ours | 2 | `gpu@cac00000` node in `k3.dtsi`, enabled on the Pico-ITX |
 | [06-defconfig](06-defconfig/README.md) | ours | 1 | `SPACEMIT_PM_DOMAINS` and `DRM_POWERVR` in the riscv defconfig |
 | [07-k3-ufs-dts](07-k3-ufs-dts/README.md) | ours | 1 | `ufs@c0e00000` node, enabled on the Pico-ITX, which has its root filesystem on UFS |
+| [08-k3-gpu-clock](08-k3-gpu-clock/README.md) | ours | 2 | GPU at 1 GHz instead of the 307.2 MHz it has after reset, and the correction of the clock driver that it needs |
 
 Folders 01 and 02 are identical to those of `../patchs-enable-k1-bxe_2_32`: the power domain driver is
 the same for the K1 and the K3. 06 has the same diff as 05 of the K1, only the commit message differs.
@@ -33,7 +34,7 @@ The two series must not be applied together without removing the duplicates.
 ## Applying
 
 With `../apply-patchs.py`, which builds K1 and K3 together from **v7.4** (branch `k1-gpu`). From the K3
-it only applies 04, 05 and 07 (plus the UFS driver of `../patchs-community-k3/07-ufs`): 01 and 02 come
+it only applies 04, 05, 07 and 08 (plus the UFS driver of `../patchs-community-k3/07-ufs`): 01 and 02 come
 from the K1 (same patch-id), 06 has the same diff as the 05-defconfig of the K1, and 03 is not needed
 when the power domain works.
 

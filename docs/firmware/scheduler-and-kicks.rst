@@ -63,15 +63,8 @@ pending; it is traced as ``DBG_4`` with ``0xE0440300``, the context and the
 number of kicks dropped so far. The walks stop at the last entry in use
 (``ctxs_top``), so a large table costs little while few contexts exist.
 
-While a ``KCCB_MMUCACHE`` waits for the running tasks, ``g.hold_kicks`` keeps new
-ones from starting. Only the BXM-4-64 waits, as a workaround for a page fault at
-address 0 (:exp:`36.56.104.183/E004`, Q48): at most ``BVNC_MMU_INVAL_WAIT_US``
-(100 ms; the host gives the command 1 s), and not while a geometry handles an
-out-of-memory event, which may need the host. A task that outlasts the wait is
-traced as ``DBG_2`` with ``0xE1004001`` and is not waited for again. The answer
-to Q48 says that no wait is needed, so it goes away once the BXM-4-64 passes
-without it. Build with
-``EXP="-DBVNC_MMU_INVAL_WAIT_US=0"`` to compare without it.
+A ``KCCB_MMUCACHE`` is executed at once, also while tasks run (Q48). The BXM-4-64
+waited for them until :exp:`36.56.104.183/E007`.
 
 Each cCCB command begins with a ``0x28``-byte ``rogue_fwif_ccb_cmd_header``
 (magic ``0x2ABC`` in high half, bit ``0x8000`` marking a task, ``cmd_size``
@@ -236,6 +229,9 @@ Follows the transfer table in :dc:`kick-compute-and-3d` (verified in
 3. Launch with ``ISP_RENDER = isp_render`` immediately followed by
    ``BCAST[0x0F00] = 1`` (writing ``ISP_RENDER`` earlier lost the first
    tile of multi-tile transfers; :exp:`E023`), then poke ``MTS_SCHEDULE = 0``.
+   The BXM-4-64 writes ``ISP_RENDER`` once more after it. Its specification has
+   only that write, but then the transfer starts with the value of the last job
+   (:exp:`36.56.104.183/E007`).
 4. Completion: ``PIXELBE_END_RENDER``, per-DM cache flush and trace
    ``MAIN_4``.
 
