@@ -29,7 +29,9 @@ Reference board
      - Arch Linux (RISC-V) since :exp:`E045`, Debian 13 before. Linux 7.4 with the patches of
        ``patchs/patchs-linux``, booted via U-Boot / GRUB EFI
    * - Display
-     - None in mainline: all Vulkan and dEQP tests run headless (off-screen)
+     - None in mainline; HDMI at 1920x1080@60Hz works with the ported K1 driver in
+       ``patchs/patchs-linux/patchs-enable-k1-bxe_2_32/07-k1-display`` (Vulkan and dEQP tests can also
+       run headless/off-screen)
    * - Mesa
      - Mesa ``pvr`` Vulkan ICD (``powervr_mesa_icd.riscv64.json``). A Mesa without
        our patches requires ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``

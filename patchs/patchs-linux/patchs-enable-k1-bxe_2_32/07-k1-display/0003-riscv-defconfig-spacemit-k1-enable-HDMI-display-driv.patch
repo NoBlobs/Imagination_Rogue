@@ -1,0 +1,30 @@
+From fdddaf7df33857975175c5b93ffe3db8d0b710a4 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 19:12:32 -0300
+Subject: [PATCH 3/3] riscv: defconfig: spacemit: k1: enable HDMI display
+ driver
+
+Enable CONFIG_DRM_SPACEMIT_K1=m and CONFIG_SPACEMIT_K1_HDMI=m alongside the
+K3 display driver in the riscv defconfig.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/configs/defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/riscv/configs/defconfig b/arch/riscv/configs/defconfig
+index 150d68ba7..a06283191 100644
+--- a/arch/riscv/configs/defconfig
++++ b/arch/riscv/configs/defconfig
+@@ -198,6 +198,8 @@ CONFIG_DRM_POWERVR=m
+ CONFIG_DRM_RADEON=m
+ CONFIG_DRM_NOUVEAU=m
+ CONFIG_DRM_SPACEMIT=m
++CONFIG_DRM_SPACEMIT_K1=m
++CONFIG_SPACEMIT_K1_HDMI=m
+ CONFIG_SPACEMIT_INNO_DP=y
+ CONFIG_DRM_SUN4I=m
+ CONFIG_DRM_VIRTIO_GPU=m
+-- 
+2.47.3
+

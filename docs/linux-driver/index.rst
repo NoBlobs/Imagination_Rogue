@@ -34,7 +34,7 @@ What the patches add
      - What it has
      - By default
    * - ``patchs-enable-k1-bxe_2_32``, ``patchs-enable-k3-bxm_4_64``
-     - The power domain, the device tree and the number of each GPU
+     - The power domain, the device tree, the number of each GPU, and the ported K1 HDMI display driver
      - On
    * - ``patchs-community-*``
      - Work of others that is not in Linux yet. ``-pvr`` lets Mesa ask for the version of the firmware,
@@ -55,7 +55,8 @@ What the patches add
      - Off
 
 Only the first group is needed to start the GPU. All of the results of this project are with all of the groups.
-The display of the K3 was added on 2026-12-29: the results before :exp:`36.56.104.183/E010` don't have it.
+The display of the K3 and the ported HDMI display of the K1 were added on 2026-12-29: the results before
+:exp:`36.56.104.183/E010` don't have them.
 
 Parameters
 ==========

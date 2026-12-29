@@ -75,6 +75,7 @@ come last, because they change code of the other groups:
   patchs-performance/13-render-setup          (end-of-tile programs, datasets)
   patchs-performance/14-combined-samplers     (samplers that shaders don't copy)
   patchs-performance/15-submit-without-waiting (vkQueueSubmit() doesn't wait)
+  patchs-performance/16-register-copies       (avoid copies around virtual registers, drop no-op mbyp)
   patchs-bug-fix/17-linear-images             (filtering and storage)
   patchs-bug-fix/18-bgra-storage-images       (stores to B8G8R8A8_UNORM)
   patchs-bug-fix/19-buffer-copy-alignment     (copies to unaligned addresses)

@@ -34,10 +34,17 @@ Steps
    * - ``pco_encode_ir()``
      - PCO IR to the binary
 
-The passes of ``pco_process_ir()``, in order: constants, optimization, removal of dead
-code, booleans and control flow, scheduling, register allocation, and grouping. The USC
-executes *instruction groups*, which do several operations at once, so the last pass puts
-instructions that fit together in one group.
+The passes of ``pco_process_ir()``, in order: constants, optimization, virtual-register
+copy removal, removal of dead code, booleans and control flow, scheduling, register
+allocation, and grouping. The USC executes *instruction groups*, which do several
+operations at once, so the last pass puts instructions that fit together in one group.
+
+When NIR leaves SSA, values that come from branches or change in loops become virtual
+registers, which PCO read and wrote with separate ``mbyp`` instructions.
+``patchs-performance/16-register-copies`` adds ``pco_opt_vregs()`` right after the first
+``pco_opt()`` to read and write virtual registers directly inside a basic block when safe,
+and fixes the no-op ``mbyp`` removal at the end of ``pco_ra`` so copies such as
+``mbyp r0, r0`` are dropped (:exp:`36.56.104.183/E011`).
 
 ``pco_isa.py``, ``pco_ops.py`` and ``pco_map.py`` describe the instructions, and Mesa
 generates the encoder from them.

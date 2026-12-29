@@ -5,7 +5,7 @@
 of Linux v7.4.
 
 Order:
-  1. patchs-enable-k1-bxe_2_32  (power domain, powervr, DT, defconfig, clock)
+  1. patchs-enable-k1-bxe_2_32  (01 to 06: power domain, powervr, DT, defconfig, clock)
   2. patchs-community-k1        (only 05-bpif3-eeprom-mac: MAC from the EEPROM)
   3. patchs-community-k3        (only 07-ufs: UFS host driver, for the K3 rootfs)
   4. patchs-enable-k3-bxm_4_64  (only 04, 05, 07 and 08: powervr BXM-4-64, K3 GPU and UFS DT, clock)
@@ -18,6 +18,7 @@ Order:
  11. patchs-bug-fix             (08 to 10, which come after 10: 08 also fixes its code)
  12. patchs-performance         (clock that follows the load, performance counters)
  13. patchs-bug-fix             (11, the latest one)
+ 14. patchs-enable-k1-bxe_2_32  (07-k1-display: K1 HDMI display driver, DT and defconfig)
 
 The kernel is changed only through patches in these folders, never by hand in
 the tree. Every run recreates the branch from the original base (v7.4)
@@ -67,7 +68,9 @@ BASE = "v7.4"
 # 05-defconfig, 09 replaces the patch in SKIP, 10 enables the UFS, 11 and 12 complete the display and the USB, and 03 (probe without power-domains) is an alternative not
 # needed when the power domain works (see its README).
 GROUPS = [
-    ("patchs-enable-k1-bxe_2_32", None),
+    ("patchs-enable-k1-bxe_2_32", ["01-clk-pm-aux", "02-power-domain",
+                                   "03-pvr-bxe-2-32", "04-k1-gpu-dts",
+                                   "05-defconfig", "06-k1-gpu-clock"]),
     ("patchs-community-k1", ["05-bpif3-eeprom-mac"]),
     ("patchs-community-k3", ["07-ufs"]),
     ("patchs-enable-k3-bxm_4_64", ["04-pvr-bxm-4-64", "05-k3-gpu-dts",
@@ -89,6 +92,7 @@ GROUPS = [
                        "10-irq-handler-waits-for-suspend"]),
     ("patchs-performance", None),
     ("patchs-bug-fix", ["11-close-with-running-jobs"]),
+    ("patchs-enable-k1-bxe_2_32", ["07-k1-display"]),
 ]
 
 # Patches of downloaded series that are not applied. The folders keep the series

@@ -29,6 +29,7 @@ application can see, or that changes how the GPU works, is in the `EXP-*` folder
 | `13-render-setup` | The end-of-tile programs and the datasets of the render targets are kept, and not made again for every render | always on |
 | `14-combined-samplers` | Shaders don't copy the state of the samplers for `VK_EXT_4444_formats`, unless the image and the sampler are separate | always on |
 | `15-submit-without-waiting` | `vkQueueSubmit()` doesn't wait for the previous submit. Needs `patchs-linux/patchs-bug-fix/11-close-with-running-jobs` | always on |
+| `16-register-copies` | The compiler reads and writes virtual registers directly inside a block instead of copying through SSA temporaries, and drops no-op `mbyp` copies after register allocation | always on |
 | — | Vertex attributes that follow each other are fetched with one DMA | `EXP-group-vertex-attributes` |
 | — | The rasterizer packs pixels of neighbouring triangles in the same task (the firmware already had the switch) | `EXP-enable-pixel-merging` |
 
@@ -57,6 +58,22 @@ With `12` to `15` (2026-12-29, 1 GHz, 1920x1080). The first two are OpenGL with 
 
 The last two free the CPU. The frames per second of these tests are the same, because the GPU is the limit.
 
+With `16-register-copies` (2026-12-29, 1 GHz, 1920x1080, best wall time; see
+[E011](../../../docs/logRefs/36.56.104.183/E011-register-copies.md)):
+
+| What | Before | Now |
+|---|---|---|
+| `const 1` | 6.96 ms | 6.97 ms |
+| `mad 8` | 25.3 ms | 18.1 ms |
+| `mad 16` | 38.0 ms | 21.5 ms |
+| `mad 64` (loop) | 264.9 ms | 104.9 ms |
+| `mad1 64` (loop) | 136.5 ms | 77.0 ms |
+| `tex 1` | 12.7 ms | 12.1 ms |
+| `tex 4` | 23.6 ms | 21.7 ms |
+| `tex 8` | 38.4 ms | 34.6 ms |
+
+`present-heavy` went from 6.8 to 8.5 frames/s.
+
 ## Measured on the K1
 
 The same tests, with everything on. "Before" is the same driver without the path, in the same run.
@@ -68,6 +85,24 @@ The same tests, with everything on. "Before" is the same driver without the path
 | CPU reads of memory that the GPU wrote | 52 MB/s | 4289 MB/s |
 | 2 million vertices with 8 attributes | 165 ms | 108 ms |
 | A loop with 16-bit floats (`EXP-native-float16`) | 401 ms | 240 ms |
+
+With `16-register-copies` on the K1 (2026-12-29, 819.2 MHz, 1920x1080 headless Vulkan, best wall time; see
+[E011](../../../docs/logRefs/36.56.104.183/E011-register-copies.md)):
+
+| What | Before | Now |
+|---|---|---|
+| `const 1` | 12.13 ms | 12.09 ms |
+| `mad 8` (unrolled in pure Vulkan) | 25.73 ms | 25.72 ms |
+| `mad 16` (unrolled in pure Vulkan) | 36.96 ms | 36.94 ms |
+| `mad 64` (loop) | 479.8 ms | 240.1 ms |
+| `mad1 64` (loop) | 299.0 ms | 196.6 ms |
+| `tex 1` | 17.88 ms | 17.83 ms |
+| `tex 4` | 26.07 ms | 26.00 ms |
+| `tex 8` | 38.17 ms | 38.13 ms |
+
+Full suites on the K1 with all patches (`--exp all`, Linux 7.4, free firmware v1.2, 2026-12-29):
+`testGpuFwVulkan -k -L 120 all` passes 64 of 64 (0 fail, 0 skip), `vk1.4-test` 34 of 34, `vk1.4-options`
+115 of 115, and `perf-test` 121 of 121, with 0 GPU resets.
 
 ## Limits
 
@@ -128,6 +163,7 @@ They are in Mesa main, and don't need any of the features above.
   from the wrong register, and the number of registers could be too small. Found by reading the code; no program that shows it is known.
 - **Sample mask, alpha to coverage and alpha to one** (`12`, `0001`): a draw that only changed one of them used the previous one.
 - **`gl_BaseVertex`** (`03`, `0001`): wrong in consecutive draws that only change the base vertex.
+- **No-op copies after register allocation** (`16`, `0001`): the check at the end of `pco_ra.c` still tested for SSA variables and virtual registers after they had already become hardware registers, so it never dropped `mbyp r0, r0`.
 
 These two are in our own `05-dynamic-states`, and only show with pipelines whose states are nearly all dynamic, as Zink makes them:
 
