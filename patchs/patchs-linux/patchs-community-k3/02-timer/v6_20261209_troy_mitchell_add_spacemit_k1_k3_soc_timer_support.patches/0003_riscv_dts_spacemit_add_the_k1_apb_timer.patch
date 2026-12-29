@@ -1,0 +1,46 @@
+From: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Subject: riscv: dts: spacemit: Add the K1 APB timer
+Date: Wed, 09 Dec 2026 06:12:47 +0000
+
+Describe the first APB timer block, select counter 0 and wire that
+counter's interrupt so the block can provide a shared clockevent.
+Connect its functional and bus clocks and reset, and select the
+oscillator-derived 1 MHz input for a stable counter rate independent of
+the PLLs.
+
+Tested-by: Frédéric Mahé <frederic.mahe@cirad.fr> # BPI-F3
+Reviewed-by: Iker Pedrosa <ikerpedrosam@gmail.com>
+Reviewed-by: Anand Moon <linux.amoon@gmail.com>
+Tested-by: Anand Moon <linux.amoon@gmail.com>
+Signed-off-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 542bfc0d19f5..f8bee7490bb0 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -583,6 +583,19 @@ i2c5: i2c@d4013800 {
+ 			status = "disabled";
+ 		};
+ 
++		timer0: timer@d4014000 {
++			compatible = "spacemit,k1-timer";
++			reg = <0x0 0xd4014000 0x0 0x100>;
++			clocks = <&syscon_apbc CLK_TIMERS1>,
++				 <&syscon_apbc CLK_TIMERS1_BUS>;
++			clock-names = "func", "bus";
++			spacemit,counter = <0>;
++			assigned-clocks = <&syscon_apbc CLK_TIMERS1>;
++			assigned-clock-rates = <1000000>;
++			interrupts = <23>;
++			resets = <&syscon_apbc RESET_TIMERS1>;
++		};
++
+ 		syscon_apbc: system-controller@d4015000 {
+ 			compatible = "spacemit,k1-syscon-apbc";
+ 			reg = <0x0 0xd4015000 0x0 0x1000>;
+
+-- 
+2.56.0

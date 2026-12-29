@@ -148,7 +148,7 @@ Build flags, the toolchain and the experiment knobs are described in
 | Folder | Content |
 |---|---|
 | [patchs-enable-k1-bxe_2_32](patchs/patchs-linux/patchs-enable-k1-bxe_2_32/README.md) | GPU of the K1: power domain, BVNC, device tree, defconfig |
-| [patchs-enable-k3-bxm_4_64](patchs/patchs-linux/patchs-enable-k3-bxm_4_64/README.md) | the same for the K3, and its UFS |
+| [patchs-enable-k3-bxm_4_64](patchs/patchs-linux/patchs-enable-k3-bxm_4_64/README.md) | the same for the K3, and its UFS, USB and DisplayPort output |
 | [patchs-bug-fix](patchs/patchs-linux/patchs-bug-fix/README.md) | bugs of the `powervr` driver that affect every GPU; three can be triggered without privileges |
 | [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, memory that is cached on the CPU, and asynchronous binds (`VM_BIND`) |
 | [patchs-experimental](patchs/patchs-linux/patchs-experimental/README.md) | `ctx_switch` and `hcs_deadline_ms` parameters |

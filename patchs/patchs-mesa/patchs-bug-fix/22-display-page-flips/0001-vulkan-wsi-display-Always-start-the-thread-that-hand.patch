@@ -1,0 +1,37 @@
+From 3fce5ee2b742d5b181b309a3d0aefcec956bbace Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:35 -0300
+Subject: [PATCH] vulkan/wsi/display: Always start the thread that handles the
+ page flips
+
+The handler of a page flip also flips to the image that is queued behind
+it. Without present wait or presentation timing, it only ran when the
+application called the WSI again. If the application is busy until after
+the vblank, the queued image was shown a frame late or more.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/vulkan/wsi/wsi_common_display.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_display.c b/src/vulkan/wsi/wsi_common_display.c
+index ea546b5..26e6432 100644
+--- a/src/vulkan/wsi/wsi_common_display.c
++++ b/src/vulkan/wsi/wsi_common_display.c
+@@ -3323,10 +3323,9 @@ wsi_display_queue_present(struct wsi_swapchain *drv_chain,
+ 
+    mtx_lock(&wsi->wait_mutex);
+ 
+-   /* Make sure that the page flip handler is processed in finite time if using present wait
+-    * or presentation time. */
+-   if (present_id || chain->base.present_timing.active)
+-      wsi_display_start_wait_thread(wsi);
++   /* Make sure that the page flip handler is processed in finite time: it also flips to the
++    * image that is queued behind this one, and the application may be busy until later. */
++   wsi_display_start_wait_thread(wsi);
+ 
+    memset(&chain->timing_request, 0, sizeof(chain->timing_request));
+    image->flip_sequence = ++chain->flip_sequence;
+-- 
+2.47.3
+

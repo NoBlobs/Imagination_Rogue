@@ -5,7 +5,8 @@
 
 Same model as ../patchs-linux/apply-patchs.py. The patches live in NN-*
 folders inside the patchs-* groups next to this script, applied in the order
-of GROUPS and, in each group, in alphabetical order:
+of GROUPS and, in each group, in alphabetical order. The bug fixes from 17 on
+come last, because they change code of the other groups:
   patchs-bug-fix/01-subpass-external-deps     (VK_SUBPASS_EXTERNAL dependencies)
   patchs-bug-fix/02-layered-load-clears       (deferred clears in a multi-layer LOAD)
   patchs-bug-fix/03-rta-clear-vertex-program  (layered clears after pdsc, cb57b7ac78f)
@@ -70,6 +71,17 @@ of GROUPS and, in each group, in alphabetical order:
   patchs-performance/09-render-to-single-sampled (multisampling in the tiles)
   patchs-performance/10-fast-linking          (pipelines linked without compiling)
   patchs-performance/11-fully-dynamic-states  (blending and captures of Zink)
+  patchs-performance/12-hidden-fragments      (opaque objects, sample mask)
+  patchs-performance/13-render-setup          (end-of-tile programs, datasets)
+  patchs-performance/14-combined-samplers     (samplers that shaders don't copy)
+  patchs-performance/15-submit-without-waiting (vkQueueSubmit() doesn't wait)
+  patchs-bug-fix/17-linear-images             (filtering and storage)
+  patchs-bug-fix/18-bgra-storage-images       (stores to B8G8R8A8_UNORM)
+  patchs-bug-fix/19-buffer-copy-alignment     (copies to unaligned addresses)
+  patchs-bug-fix/20-signals-without-stages    (signals with a stage mask of 0)
+  patchs-bug-fix/21-scaled-vertex-formats     (USCALED and SSCALED)
+  patchs-bug-fix/22-display-page-flips        (images queued for the display)
+  patchs-bug-fix/23-dril-spacemit             (GLX on the display of the K3)
 
 The numbered folders (NN-*) are fixes or features for upstream and are always
 applied. Experiments live in EXP-* folders (no number) and are applied only
@@ -110,7 +122,14 @@ BASE = "f725b21c8d5"
 # patchs-* groups next to the script, with NN-name folders (upstream) inside;
 # and EXP-name folders (experiments) next to the script.
 # patchs-performance changes code that patchs-vk1.4 adds, so it comes after it.
-GROUPS = ("patchs-bug-fix", "patchs-vk1.4", "patchs-performance")
+# Each entry has the first and the last number that it applies: the bug fixes
+# from 17 on change code of the other two groups.
+GROUPS = (
+    ("patchs-bug-fix", 1, 16),
+    ("patchs-vk1.4", 1, 99),
+    ("patchs-performance", 1, 99),
+    ("patchs-bug-fix", 17, 99),
+)
 GROUP_RE = re.compile(r"^patchs-")
 FOLDER_RE = re.compile(r"^\d\d-")
 EXP_PREFIX = "EXP-"
@@ -165,12 +184,13 @@ def exp_folders(names):
 def collect_patches(exp=()):
     """Return the list of patches in application order."""
     found = {g.name for g in HERE.iterdir() if g.is_dir() and GROUP_RE.match(g.name)}
-    if found != set(GROUPS):
+    known = {g for g, _, _ in GROUPS}
+    if found != known:
         sys.exit("error: the patchs-* folders are not the ones of GROUPS: "
-                 + ", ".join(sorted(found ^ set(GROUPS))))
-    groups = [HERE / g for g in GROUPS]
-    dirs = [d for g in groups for d in sorted(g.iterdir())
-            if d.is_dir() and FOLDER_RE.match(d.name)]
+                 + ", ".join(sorted(found ^ known)))
+    dirs = [d for g, first, last in GROUPS for d in sorted((HERE / g).iterdir())
+            if d.is_dir() and FOLDER_RE.match(d.name)
+            and first <= int(d.name[:2]) <= last]
     dirs += exp_folders(exp)
     patches = []
     for d in dirs:

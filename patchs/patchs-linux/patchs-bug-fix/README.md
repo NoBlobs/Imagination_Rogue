@@ -21,6 +21,7 @@ patches were reapplied on the mainline and got a valid author, `Fixes:` tags and
 | [08-unbind-while-in-use](08-unbind-while-in-use/README.md) | the removal of the driver frees what open files still use | oops, or programs that wait forever | root, by unbinding the driver; a device that disappears | not looked up |
 | [09-hard-reset-of-a-hung-gpu](09-hard-reset-of-a-hung-gpu/README.md) | the hard reset gives up when the GPU hangs | the GPU is lost until the module is loaded again | a firmware that stalls while the GPU hangs | not looked up |
 | [10-irq-handler-waits-for-suspend](10-irq-handler-waits-for-suspend/README.md) | the IRQ handler and a runtime suspend wait for each other | the driver stops until a reboot | a request of the firmware that arrives when a suspend starts | not looked up |
+| [11-close-with-running-jobs](11-close-with-running-jobs/README.md) | the memory of a closed file is unmapped while the GPU still uses it | a GPU reset for each job in the queue; the jobs of killed programs delay the others | any process with access to the render node, by exiting | not looked up |
 
 Bugs 01, 02 and 04 can be triggered by an unprivileged process. That is why these three carry
 `Cc: stable@vger.kernel.org`.
@@ -33,7 +34,8 @@ Patches 01 to 04 do not depend on each other or on the enablement series. They a
 `git am` on a clean v7.4-rc4 and on top of `../patchs-enable-k1-bxe_2_32` or
 `../patchs-enable-k3-bxm_4_64`. Patch 05 was only applied after them,
 and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 to 10 come last, after
-`../patchs-vk1.4`, because 08 also changes code of its `05-vm-bind`.
+`../patchs-vk1.4`, because 08 also changes code of its `05-vm-bind`. Patch 11 was
+written after `../patchs-performance`, and comes after it.
 
 ## Verification status
 
@@ -45,6 +47,8 @@ and 06 after 04 and 05. Patch 07 was applied after 06. Patches 08 to 10 come las
 - 07: tested in a model on a PC. On the K1 it runs with all of the suites (2026-12-25), but the race was never seen there, nor on
   the K3 (2026-12-26), where it was suspected.
 - 08, 09 and 10 were tested on the K1 (2026-12-25) and on the K3 (2026-12-26).
+- 11 was tested on the K3 (2026-12-29), and **not yet on the K1**. It needs the firmware of the same date to cancel the
+  first job of each queue, and works without it.
 
 ## Not here
 

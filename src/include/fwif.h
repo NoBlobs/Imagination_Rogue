@@ -201,6 +201,11 @@ static_assert(offsetof(struct ccb_ctl, wrap_mask) == 132);
 static_assert(offsetof(struct ccb_ctl, cmd_size) == 136);
 static_assert(sizeof(struct ccb_ctl) == 144);
 
+/** ``cccb_ctl.started``: the other bits are the offset of a task that started. */
+#define CCCB_STARTED        1u
+/** ``cccb_ctl.started``: no task of this client CCB has started. */
+#define CCCB_NONE_STARTED   2u
+
 /** Control block of a client CCB (``rogue_fwif_cccb_ctl``); offsets in bytes. */
 struct cccb_ctl {                        /* rogue_fwif_cccb_ctl */
 	/** Written by the host. */
@@ -211,7 +216,13 @@ struct cccb_ctl {                        /* rogue_fwif_cccb_ctl */
 	volatile uint32_t dep_offset;
 	/** Ring size in bytes, minus one. */
 	uint32_t wrap_mask;
-	uint32_t read_offset2;
+	/**
+	 * The offset of the last task given to the hardware, with
+	 * :c:macro:`CCCB_STARTED`, or :c:macro:`CCCB_NONE_STARTED`. The host
+	 * cancels the other tasks when a process is killed. 0: nothing processed.
+	 * The original ABI has ``read_offset2`` here, which no Rogue uses.
+	 */
+	volatile uint32_t started;
 	uint32_t read_offset3;
 	uint32_t read_offset4;
 	uint32_t pad;

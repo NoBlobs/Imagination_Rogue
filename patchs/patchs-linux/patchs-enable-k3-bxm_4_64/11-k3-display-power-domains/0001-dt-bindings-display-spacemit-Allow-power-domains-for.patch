@@ -1,0 +1,46 @@
+From 6acd7793e1a52b4cf0a0811782de9ea9734d1695 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:57:13 -0300
+Subject: [PATCH 1/2] dt-bindings: display: spacemit: Allow power domains for
+ the K3
+
+The DPUs and the DisplayPort controllers are in the LCD power domains of
+the K3. Allow a power domain in their nodes.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ .../bindings/display/spacemit/spacemit,k3-inno-dp.yaml         | 3 +++
+ .../bindings/display/spacemit/spacemit,k3-saturn-dpu.yaml      | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-inno-dp.yaml b/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-inno-dp.yaml
+index 8a734c487..afa214e83 100644
+--- a/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-inno-dp.yaml
++++ b/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-inno-dp.yaml
+@@ -50,6 +50,9 @@ properties:
+     items:
+       - const: dp
+ 
++  power-domains:
++    maxItems: 1
++
+   ports:
+     $ref: /schemas/graph.yaml#/properties/ports
+ 
+diff --git a/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-saturn-dpu.yaml b/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-saturn-dpu.yaml
+index 97ea9da4b..65a417feb 100644
+--- a/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-saturn-dpu.yaml
++++ b/Documentation/devicetree/bindings/display/spacemit/spacemit,k3-saturn-dpu.yaml
+@@ -64,6 +64,9 @@ properties:
+       - const: aclk
+       - const: dsc
+ 
++  power-domains:
++    maxItems: 1
++
+   ports:
+     $ref: /schemas/graph.yaml#/properties/ports
+ 
+-- 
+2.47.3
+

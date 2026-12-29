@@ -37,10 +37,11 @@ What the patches add
      - The power domain, the device tree and the number of each GPU
      - On
    * - ``patchs-community-*``
-     - Work of others that is not in Linux yet. ``-pvr`` lets Mesa ask for the version of the firmware
+     - Work of others that is not in Linux yet. ``-pvr`` lets Mesa ask for the version of the firmware,
+       and ``-k3`` has the drivers of the UFS and of the display
      - On
    * - ``patchs-bug-fix``
-     - Ten bugs of the driver. Three of them can be triggered by any program
+     - Eleven bugs of the driver. Three of them can be triggered by any program
      - On
    * - ``patchs-vk1.4``
      - What Mesa needs for Vulkan 1.4: lost contexts, timestamps, memory cached on the CPU, and
@@ -54,6 +55,7 @@ What the patches add
      - Off
 
 Only the first group is needed to start the GPU. All of the results of this project are with all of the groups.
+The display of the K3 was added on 2026-12-29: the results before :exp:`36.56.104.183/E010` don't have it.
 
 Parameters
 ==========

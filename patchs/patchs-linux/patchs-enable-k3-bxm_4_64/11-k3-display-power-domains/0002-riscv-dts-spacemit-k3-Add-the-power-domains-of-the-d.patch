@@ -1,0 +1,57 @@
+From bec26892300ec3b628f5689fbeb863a58acb4d72 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:57:13 -0300
+Subject: [PATCH 2/2] riscv: dts: spacemit: k3: Add the power domains of the
+ display
+
+The bootloader leaves the LCD domains on, and the display works without
+them in the device tree until the kernel turns the unused power domains
+off, after the last driver has probed. Then the monitor loses the image,
+and only a reboot brings it back.
+
+Seen on the K3 Pico-ITX, where it happened when the USB modules loaded.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ arch/riscv/boot/dts/spacemit/k3-display.dtsi | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k3-display.dtsi b/arch/riscv/boot/dts/spacemit/k3-display.dtsi
+index c870b0372..65956bf3d 100644
+--- a/arch/riscv/boot/dts/spacemit/k3-display.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k3-display.dtsi
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <dt-bindings/clock/spacemit,k3-clocks.h>
++#include <dt-bindings/power/spacemit,k3-power.h>
+ #include <dt-bindings/reset/spacemit,k3-resets.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ 
+@@ -23,6 +24,7 @@ dpu0_crtc0: dpu@c0340000 {
+ 			 <&syscon_apmu CLK_APMU_DSI_ESC>,
+ 			 <&syscon_apmu CLK_APMU_LCD_DSC>;
+ 		clock-names = "pxclk", "mclk", "aclk", "escclk", "dscclk";
++		power-domains = <&syscon_apmu K3_PMDOMAIN_LCD0>;
+ 		resets = <&syscon_apmu RESET_APMU_LCD_MCLK>,
+ 			 <&syscon_apmu RESET_APMU_LCD>,
+ 			 <&syscon_apmu RESET_APMU_DSI_ESC>,
+@@ -57,6 +59,7 @@ dpu1_crtc0: dpu@c0440000 {
+ 			 <&syscon_apmu CLK_APMU_DSI4LN2_DSI_ESC>,
+ 			 <&syscon_apmu CLK_APMU_DSI4LN2_LCD_DSC>;
+ 		clock-names = "pxclk", "mclk", "aclk", "escclk", "dscclk";
++		power-domains = <&syscon_apmu K3_PMDOMAIN_LCD1>;
+ 		resets = <&syscon_apmu RESET_APMU_DSI4LN2_LCD_MCLK>,
+ 			 <&syscon_apmu RESET_APMU_DSI4LN2_LCD_SW>,
+ 			 <&syscon_apmu RESET_APMU_DSI4LN2_ESCCLK>,
+@@ -123,6 +126,7 @@ dp1: dp@cac88000 {
+ 		interrupts = <140 IRQ_TYPE_LEVEL_HIGH>;
+ 		clocks = <&syscon_apmu CLK_APMU_EDP1_PXCLK>, <&dp1_phy>;
+ 		clock-names = "pxclk", "pll";
++		power-domains = <&syscon_apmu K3_PMDOMAIN_LCD1>;
+ 		resets = <&syscon_apmu RESET_APMU_EDP1>;
+ 		phys = <&dp1_phy>;
+ 		phy-names = "dp";
+-- 
+2.47.3
+

@@ -1,7 +1,8 @@
 SpacemiT K3 community patches (not yet merged into mainline)
-Base tree: Linux v7.4-rc4
-Source wiki: ../Home.mediawiki
-Checked: 2026-11-29 via b4 am -c (newer-revision check)
+Base tree: Linux v7.4
+Source wiki: Home.mediawiki (K3 section of https://github.com/spacemit-com/linux/wiki, 2026-12-29,
+             then edited by hand: SDHCI(SDIO), Thermal, USB3.0 PHY, UFS DTS and Display)
+Checked: 2026-12-29 on patchwork.kernel.org (linux-riscv, linux-phy, linux-clk, dri-devel)
 
 Format per component:
   <NN-name>/
@@ -9,29 +10,32 @@ Format per component:
     *.cover          cover letter
     *.mbx            full series mailbox
     *.patches/       quilt-ready patches + series file
-    b4.log
+
+00, 02, 03, 04, 07 and 08 were downloaded from lore on 2026-12-29 as they were
+posted: tags given later in replies are not in the patches. The others were
+downloaded with b4.
 
 Components (Review only; Merged skipped):
 
-  00-phy-bulk        dependency for PCIe (v5, applied to tree; cadence/ahci converters skipped)
+  00-phy-bulk        dependency for PCIe  v5 -> v6   (2026-11-30)
+  01-power-domain    latest v5  (2026-11-18)  accepted for v7.5
+  02-timer           v3 -> v6   (2026-12-09)
+  03-efuse           v3 -> v4   (2026-11-29)
+  04-sdhci-drv       v1 -> v2   (2026-12-01, the RESEND)  patches 1 and 2 applied to mmc next
+  05-sdhci-dts       latest v2  (2026-11-25, "tx delay" series)  queued
+  06-pcie            latest v8  (2026-11-25)
+  07-ufs             v9 -> v11  (2026-12-10)
+  08-display         v3 -> v4   (2026-11-29)
+  09-gpu             latest v3  (2026-07-28)
+  10-display-clk     patch 6 of display v3, which v4 needs and no longer has;
+                     applied to the clk-spacemit branch of clk/linux.git
 
-  01-power-domain   wiki v3  → latest v5  (2026-11-18)
-  02-timer          wiki v1  → latest v3  (2026-11-25)
-  03-efuse          wiki v3  = latest v3  (2026-11-22/23)
-  04-sdhci-drv      wiki v1  = latest v1  (2026-09-02)
-  05-sdhci-dts      wiki v1  → latest v2  (2026-11-25, now "tx delay" series)
-  06-pcie           wiki v7  → latest v8  (2026-11-25)
-  07-ufs            wiki v8  → latest v9  (2026-11-28)
-  08-display        wiki v3  = latest v3  (2026-11-21)
-  09-gpu            wiki v3  = latest v3  (2026-07-28)
+../apply-patchs.py applies only 07, 08 (without its defconfig patch) and 10.
 
-Wiki outdated (newer than listed):
-  Power Domain, Timer, SDHCI-DTS, PCIe, UFS
-
-Wiki current:
-  eFuse, SDHCI-DRV, Display, GPU
-
-Not downloaded (wiki Status = N/A, no link):
-  Thermal, Cpufreq, VPU, G2D
+New since the last check, not downloaded:
+  CAN       v2  (2026-12-21)
+  Thermal   v1  (2026-12-28), after an RFC; "Add polling temperature monitoring for SpacemiT K3"
+  USB3 PHY  v1  (2026-12-28), port A
+  eSPI      v2  (2026-12-04), keyboard of the FML13V05
 
 Merged entries intentionally omitted.

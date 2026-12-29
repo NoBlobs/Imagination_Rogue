@@ -9,12 +9,15 @@ Order:
   2. patchs-community-k1        (only 05-bpif3-eeprom-mac: MAC from the EEPROM)
   3. patchs-community-k3        (only 07-ufs: UFS host driver, for the K3 rootfs)
   4. patchs-enable-k3-bxm_4_64  (only 04, 05, 07 and 08: powervr BXM-4-64, K3 GPU and UFS DT, clock)
-  5. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
-  6. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
-  7. patchs-bug-fix             (powervr driver fixes, 01 to 07)
-  8. patchs-vk1.4               (UAPI needed by Vulkan 1.4, UAPI 1.2.0)
-  9. patchs-bug-fix             (08 to 10, which come after 8: 08 also fixes its code)
- 10. patchs-performance         (clock that follows the load, performance counters)
+  5. patchs-community-k3        (only 10-display-clk and 08-display: DisplayPort output of the K3)
+  6. patchs-enable-k3-bxm_4_64  (only 09 to 12: display, UFS and USB in the defconfig, display power domains)
+  7. patchs-community-pvr       (DRM_PVR_DEV_QUERY_FW_INFO_GET, UAPI 1.1.0)
+  8. patchs-experimental        (ctx_switch and hcs_deadline_ms parameters)
+  9. patchs-bug-fix             (powervr driver fixes, 01 to 07)
+ 10. patchs-vk1.4               (UAPI needed by Vulkan 1.4, UAPI 1.2.0)
+ 11. patchs-bug-fix             (08 to 10, which come after 10: 08 also fixes its code)
+ 12. patchs-performance         (clock that follows the load, performance counters)
+ 13. patchs-bug-fix             (11, the latest one)
 
 The kernel is changed only through patches in these folders, never by hand in
 the tree. Every run recreates the branch from the original base (v7.4)
@@ -54,13 +57,14 @@ BASE = "v7.4"
 # that patchs-enable-k1-bxe_2_32 already applies, and 02 to 04 are not part
 # of this branch.
 #
-# From patchs-community-k3 only 07 (UFS host driver) is applied: the K3 boots
-# from UFS and v7.4 has no driver for it.
+# From patchs-community-k3 only 07 (UFS host driver), 08 (display) and 10 (the
+# clock patch that 08 needs) are applied: the K3 boots from UFS, and v7.4 has no
+# driver for it or for the display. The last patch of 08 is in SKIP, see there.
 #
 # From patchs-enable-k3-bxm_4_64 only 04 (BVNC 36.56.104.183 in powervr), 05
 # (GPU node in k3.dtsi and on the Pico-ITX), 07 (the same for UFS) and 08 (GPU at 1 GHz) are applied: 01 and 02 are
 # identical to the K1 ones (same patch-id), 06 has the same diff as the K1
-# 05-defconfig, and 03 (probe without power-domains) is an alternative not
+# 05-defconfig, 09 replaces the patch in SKIP, 10 enables the UFS, 11 and 12 complete the display and the USB, and 03 (probe without power-domains) is an alternative not
 # needed when the power domain works (see its README).
 GROUPS = [
     ("patchs-enable-k1-bxe_2_32", None),
@@ -68,6 +72,11 @@ GROUPS = [
     ("patchs-community-k3", ["07-ufs"]),
     ("patchs-enable-k3-bxm_4_64", ["04-pvr-bxm-4-64", "05-k3-gpu-dts",
                                    "07-k3-ufs-dts", "08-k3-gpu-clock"]),
+    ("patchs-community-k3", ["10-display-clk", "08-display"]),
+    ("patchs-enable-k3-bxm_4_64", ["09-k3-display-defconfig",
+                                   "10-k3-ufs-defconfig",
+                                   "11-k3-display-power-domains",
+                                   "12-k3-usb-defconfig"]),
     ("patchs-community-pvr", None),
     ("patchs-experimental", None),
     ("patchs-bug-fix", ["01-job-cmd-double-free", "02-sync-null-syncobj",
@@ -79,7 +88,17 @@ GROUPS = [
     ("patchs-bug-fix", ["08-unbind-while-in-use", "09-hard-reset-of-a-hung-gpu",
                        "10-irq-handler-waits-for-suspend"]),
     ("patchs-performance", None),
+    ("patchs-bug-fix", ["11-close-with-running-jobs"]),
 ]
+
+# Patches of downloaded series that are not applied. The folders keep the series
+# as they were posted, so what is left out is listed here.
+#
+# The defconfig patch of the display does not apply after our 05-defconfig,
+# which changes the same lines: patchs-enable-k3-bxm_4_64/09 has it rebased.
+SKIP = {
+    "0016_riscv_defconfig_spacemit_k3_enable_display_driver.patch",
+}
 
 
 def git(tree, *args, check=True, capture=False):
@@ -105,7 +124,7 @@ def patches_in(folder):
             sys.exit(f"error: {quilt} has no series file")
         for line in series.read_text().splitlines():
             name = line.split("#", 1)[0].strip()
-            if name:
+            if name and name not in SKIP:
                 patch = quilt / name
                 if not patch.is_file():
                     sys.exit(f"error: {series} names {name}, which does not exist")

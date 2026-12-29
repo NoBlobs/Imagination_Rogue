@@ -1,0 +1,6 @@
+component: 10-display-clk
+latest_version: v3 (patch 6 of the display series)
+tree_status: not in v7.4; applied by Jerome Brunet to the clk-spacemit branch of clk/linux.git
+subject: [PATCH v3 06/17] clk: spacemit: k3: parent eDP/DP pixel clock to the PHY PLL
+link: https://patch.msgid.link/20261121-k3-display-v3-6-ec419e8e96b8@gmail.com
+patches: 1

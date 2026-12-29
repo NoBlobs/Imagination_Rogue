@@ -1,0 +1,111 @@
+From 343ebedcdd2b989b21b8bb8bf62f8a67fec217be Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:35 -0300
+Subject: [PATCH] pvr, pco: Support storage images with B8G8R8A8_UNORM
+
+It is the format of most windows. The swizzle of the texture state only
+applies to the reads, so swap the first and the third component in the
+shader before a store.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_iface.h          |  3 +++
+ src/imagination/pco/pco.c                   |  1 +
+ src/imagination/pco/pco_nir_tex.c           | 14 ++++++++++++++
+ src/imagination/vulkan/pvr_arch_formats.c   |  2 +-
+ src/imagination/vulkan/pvr_arch_tex_state.c |  3 +++
+ 5 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/common/pvr_iface.h b/src/imagination/common/pvr_iface.h
+index 8bd407a..f4da075 100644
+--- a/src/imagination/common/pvr_iface.h
++++ b/src/imagination/common/pvr_iface.h
+@@ -154,6 +154,8 @@ enum pvr_idfwdf_sr_data {
+ #define PVR_PCK_INFO_SCALE_OFFSET 6U
+ #define PVR_PCK_INFO_ROUNDZERO_OFFSET 7U
+ #define PVR_PCK_INFO_UNORM_OFFSET 8U
++/* The first and the third component are swapped in memory. */
++#define PVR_PCK_INFO_SWAP_RB_OFFSET 9U
+ /* Same place as in PCO_SAMPLER_META_BORDER, and as the first bit of the index
+  * of the border color in the second dword of the sampler state.
+  */
+@@ -162,6 +164,7 @@ enum pvr_idfwdf_sr_data {
+ #define PVR_PCK_INFO_SCALE_BIT BITFIELD_BIT(PVR_PCK_INFO_SCALE_OFFSET)
+ #define PVR_PCK_INFO_ROUNDZERO_BIT BITFIELD_BIT(PVR_PCK_INFO_ROUNDZERO_OFFSET)
+ #define PVR_PCK_INFO_UNORM_BIT BITFIELD_BIT(PVR_PCK_INFO_UNORM_OFFSET)
++#define PVR_PCK_INFO_SWAP_RB_BIT BITFIELD_BIT(PVR_PCK_INFO_SWAP_RB_OFFSET)
+ #define PVR_PCK_INFO_BORDER_ALPHA_HIGH_BIT \
+    BITFIELD_BIT(PVR_PCK_INFO_BORDER_ALPHA_HIGH_OFFSET)
+ 
+diff --git a/src/imagination/pco/pco.c b/src/imagination/pco/pco.c
+index 76d89ea..8266b48 100644
+--- a/src/imagination/pco/pco.c
++++ b/src/imagination/pco/pco.c
+@@ -404,6 +404,7 @@ enum pco_pck_format pco_pipe_to_pck_format(enum pipe_format format,
+    case PIPE_FORMAT_R8G8_UNORM:
+    case PIPE_FORMAT_R8G8B8_UNORM:
+    case PIPE_FORMAT_R8G8B8A8_UNORM:
++   case PIPE_FORMAT_B8G8R8A8_UNORM:
+       pck_format = PCO_PCK_FORMAT_U8888;
+       *scale = true;
+       break;
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index 3fe81a1..7c4282e 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -1188,11 +1188,25 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+          nir_def *pck_scale =
+             nir_ubitfield_extract_imm(b, pck_info, PVR_PCK_INFO_SCALE_OFFSET, 1);
+          pck_scale = nir_ine_imm(b, pck_scale, 0);
++         nir_def *pck_swap_rb =
++            nir_ubitfield_extract_imm(b,
++                                      pck_info,
++                                      PVR_PCK_INFO_SWAP_RB_OFFSET,
++                                      1);
++         pck_swap_rb = nir_ine_imm(b, pck_swap_rb, 0);
+          /* nir_def *pck_roundzero = nir_ubitfield_extract_imm(b, pck_info,
+           * PVR_PCK_INFO_ROUNDZERO_OFFSET,
+           * 1); */
+          /* pck_roundzero = nir_ine_imm(b, pck_roundzero, 0); */
+ 
++         /* The swizzle of the texture state only applies to the reads. */
++         nir_def *swapped_data = nir_vec4(b,
++                                          nir_channel(b, write_data, 2),
++                                          nir_channel(b, write_data, 1),
++                                          nir_channel(b, write_data, 0),
++                                          nir_channel(b, write_data, 3));
++         write_data = nir_bcsel(b, pck_swap_rb, swapped_data, write_data);
++
+          /* TODO: ideally would like for only 4 regs to be used, since only one
+           * of these code paths is going to be taken... look into conditional
+           * execution instead
+diff --git a/src/imagination/vulkan/pvr_arch_formats.c b/src/imagination/vulkan/pvr_arch_formats.c
+index 97e5156..aa895cd 100644
+--- a/src/imagination/vulkan/pvr_arch_formats.c
++++ b/src/imagination/vulkan/pvr_arch_formats.c
+@@ -105,7 +105,7 @@ static const struct pvr_format pvr_format_table[] = {
+    FORMAT(R8G8B8A8_UINT,       U8U8U8U8,     VTRI),
+    FORMAT(R8G8B8A8_SINT,       S8S8S8S8,     VTRI),
+    FORMAT(R8G8B8A8_SRGB,       U8U8U8U8,     _TR_),
+-   FORMAT(B8G8R8A8_UNORM,      U8U8U8U8,     VTR_),
++   FORMAT(B8G8R8A8_UNORM,      U8U8U8U8,     VTRI),
+    FORMAT(B8G8R8A8_SRGB,       U8U8U8U8,     _TR_),
+    FORMAT(A8B8G8R8_UNORM,      U8U8U8U8,     VTR_),
+    FORMAT(A8B8G8R8_SNORM,      S8S8S8S8,     VTR_),
+diff --git a/src/imagination/vulkan/pvr_arch_tex_state.c b/src/imagination/vulkan/pvr_arch_tex_state.c
+index 3ce0a09..229fb7c 100644
+--- a/src/imagination/vulkan/pvr_arch_tex_state.c
++++ b/src/imagination/vulkan/pvr_arch_tex_state.c
+@@ -108,6 +108,9 @@ static uint32_t setup_pck_info(VkFormat vk_format)
+    if (util_format_is_unorm(format))
+       pck_info |= PVR_PCK_INFO_UNORM_BIT;
+ 
++   if (format == PIPE_FORMAT_B8G8R8A8_UNORM)
++      pck_info |= PVR_PCK_INFO_SWAP_RB_BIT;
++
+    if (format == PIPE_FORMAT_B4G4R4A4_UNORM ||
+        format == PIPE_FORMAT_R4G4B4A4_UNORM) {
+       pck_info |= PVR_PCK_INFO_BORDER_ALPHA_HIGH_BIT;
+-- 
+2.47.3
+

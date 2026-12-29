@@ -1,0 +1,52 @@
+From 65cc78a8fd879866a6df35e73f4b87c75cbff70d Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:34 -0300
+Subject: [PATCH 1/2] pvr: Report linear filtering for DRM format modifiers
+
+Linear images can be filtered when they are 2D, which was only said with
+the flag of VK_IMG_filter_cubic. Images with a modifier are always 2D,
+so also set the flag that every program checks. Programs that only know
+that one took the buffers of the windows for images that can't be
+filtered.
+
+Images that aren't 2D aren't possible with a modifier: don't take the
+path of the linear ones for them.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_formats.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index 4e9c574..18c4755 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -489,9 +489,15 @@ static void pvr_get_drm_format_modifier_properties_list(
+     * they differ.
+     */
+    VkDrmFormatModifierPropertiesListEXT *p = (void *)ext;
+-   const VkFormatFeatureFlags2 linear_features =
++   VkFormatFeatureFlags2 linear_features =
+       pvr_get_image_format_features2(pdevice, vk_format, VK_IMAGE_TILING_LINEAR);
+ 
++   /* Linear images can only be filtered when they are 2D, and the images with a
++    * modifier are always 2D: say so with the flag that every program knows.
++    */
++   if (linear_features & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_2D_BIT_IMG)
++      linear_features |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
++
+    /* We support LINEAR only yet */
+    if (!linear_features) {
+       p->drmFormatModifierCount = 0;
+@@ -710,7 +716,7 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+          vk_find_struct_const(info->pNext,
+                               PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
+ 
+-      if (drm_format_mod_info &&
++      if (info->type == VK_IMAGE_TYPE_2D && drm_format_mod_info &&
+           drm_format_mod_info->drmFormatModifier == DRM_FORMAT_MOD_LINEAR) {
+          tiling = VK_IMAGE_TILING_LINEAR;
+       } else {
+-- 
+2.47.3
+

@@ -1,0 +1,317 @@
+From ec72efbbf4af02b0fba24ff68b9442f09916fc92 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:34 -0300
+Subject: [PATCH 2/2] pvr, pco: let the hardware skip the hidden fragments
+
+Every fragment shader has the code for the sample mask and for alpha to
+coverage, so it was always able to discard, and every object without
+blending was a punch-through one. The ISP then waits for the shader of
+each fragment, and nothing that is hidden is removed.
+
+Find out when the draw is recorded if the shader discards, or if the
+state can. If not, tell the shader to leave the feedback out, and make
+the object opaque, or translucent if it needs what is in the
+attachments. The feedback is behind a branch, because the instruction
+reports to the ISP even when its predicate is false for all of the
+instances, and then the GPU hangs.
+
+On the BXM-4-64, OpenGL with Zink, 1920x1080:
+
+  1 textured quad                51 ms -> 12.8 ms
+  11 textured quads, overlapped 449 ms -> 12.9 ms
+
+These are together with the patch that stops copying the state of the
+samplers of combined descriptors.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/common/pvr_iface.h           |  3 ++
+ src/imagination/pco/pco_data.h               |  4 ++
+ src/imagination/pco/pco_nir.c                | 46 ++++++++++++++++-
+ src/imagination/pco/pco_nir_pvfio.c          | 39 ++++++++++++++
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 53 +++++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_pipeline.c   |  1 +
+ 6 files changed, 144 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/common/pvr_iface.h b/src/imagination/common/pvr_iface.h
+index 4152284..8bd407a 100644
+--- a/src/imagination/common/pvr_iface.h
++++ b/src/imagination/common/pvr_iface.h
+@@ -171,6 +171,8 @@ enum pvr_idfwdf_sr_data {
+ #define PVR_FS_META_SAMPLE_MASK_OFFSET 9U
+ #define PVR_FS_META_ALPHA_TO_COVERAGE_OFFSET 25U
+ #define PVR_FS_META_SAMPLE_SHADING 26U
++/* No fragment is discarded, so the ISP doesn't wait for the shader. */
++#define PVR_FS_META_NO_FEEDBACK_OFFSET 27U
+ 
+ /** Fragment shader metadata lengths */
+ #define PVR_FS_META_ALPHA_TO_ONE_LENGTH 1U
+@@ -178,6 +180,7 @@ enum pvr_idfwdf_sr_data {
+ #define PVR_FS_META_SAMPLE_MASK_LENGTH 16U
+ #define PVR_FS_META_ALPHA_TO_COVERAGE_LENGTH 1U
+ #define PVR_FS_META_SAMPLE_SHADING_LENGTH 1U
++#define PVR_FS_META_NO_FEEDBACK_LENGTH 1U
+ 
+ /** Sliced view of 3d helpers. */
+ #define PVR_SLICED_VIEW_OFFSET_OFFSET 0U
+diff --git a/src/imagination/pco/pco_data.h b/src/imagination/pco/pco_data.h
+index 9628a03..a424a31 100644
+--- a/src/imagination/pco/pco_data.h
++++ b/src/imagination/pco/pco_data.h
+@@ -278,10 +278,14 @@ typedef struct _pco_fs_data {
+       bool pntc; /** Whether the shader uses point coord. */
+       bool phase_change; /** Whether the shader does a phase change. */
+       bool fbfetch; /** Whether the shader fetches from the framebuffer. */
++      /** Like fbfetch, but not when it is only for the color write enables. */
++      bool output_fetch;
+       bool onchip_ia; /** Whether the shader reads input attachments on-chip. */
+       bool depth_feedback;
+       bool depth_clamp;
+       bool discard;
++      /** Whether it can discard without a sample mask or alpha to coverage. */
++      bool own_discard;
+       bool sample_shading;
+       bool sample_locations;
+       bool alpha_to_coverage;
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 4183756..787ee06 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -316,6 +316,45 @@ static bool fs_leaves_attachments(nir_shader *nir, const pco_fs_data *fs)
+    return false;
+ }
+ 
++/* Whether the shader itself can discard fragments, without what the driver adds
++ * for the sample mask and for alpha to coverage.
++ */
++static bool fs_discards(nir_shader *nir)
++{
++   if (nir->info.fs.early_fragment_tests)
++      return true;
++
++   nir_foreach_function_impl (impl, nir) {
++      nir_foreach_block (block, impl) {
++         nir_foreach_instr (instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            switch (intr->intrinsic) {
++            case nir_intrinsic_demote:
++            case nir_intrinsic_demote_if:
++            case nir_intrinsic_demote_samples:
++            case nir_intrinsic_terminate:
++            case nir_intrinsic_terminate_if:
++               return true;
++
++            case nir_intrinsic_store_output:
++               if (nir_intrinsic_io_semantics(intr).location ==
++                   FRAG_RESULT_SAMPLE_MASK)
++                  return true;
++               break;
++
++            default:
++               break;
++            }
++         }
++      }
++   }
++
++   return false;
++}
++
+ /**
+  * \brief Gathers fragment shader data.
+  *
+@@ -338,7 +377,9 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
+    }
+ 
+    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
+-   data->fs.uses.fbfetch |= fs_leaves_attachments(nir, &data->fs);
++   const bool leaves_attachments = fs_leaves_attachments(nir, &data->fs);
++   data->fs.uses.fbfetch |= leaves_attachments;
++   data->fs.uses.output_fetch |= leaves_attachments || data->fs.uses.onchip_ia;
+    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+    data->fs.uses.fbfetch |= data->fs.ordered_ias && data->fs.uses.onchip_ia;
+ 
+@@ -1476,6 +1517,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+       const enum pco_part part = data->common.part;
+ 
++      if (part != PCO_PART_FS_EPILOG)
++         data->fs.uses.own_discard = fs_discards(nir);
++
+       if (!internal && part != PCO_PART_FS_EPILOG)
+          NIR_PASS(_, nir, pco_nir_lower_alpha_to_coverage);
+ 
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index 4f13757..519e130 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -673,12 +673,32 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
+       }
+    }
+ 
++   /* An opaque object doesn't have a feedback, see pvr_fs_needs_feedback(). This
++    * has to be a branch: the instruction reports to the ISP even when its
++    * predicate is false for all of the instances, and the GPU hangs when the ISP
++    * doesn't expect it.
++    */
++   nir_if *feedback_if = NULL;
++   if (!state->fs->uses.own_discard && !state->depth_feedback_src) {
++      nir_def *no_feedback =
++         nir_ubitfield_extract_imm(b,
++                                   nir_load_fs_meta_pco(b),
++                                   PVR_FS_META_NO_FEEDBACK_OFFSET,
++                                   PVR_FS_META_NO_FEEDBACK_LENGTH);
++      feedback_if = nir_push_if(b, nir_ieq_imm(b, no_feedback, 0));
++   }
++
+    if (discard_cond || state->depth_feedback_src) {
+       nir_isp_feedback_pco(b,
+             discard_cond ? discard_cond : undef,
+             state->depth_feedback_src ? state->depth_feedback_src : undef);
+    }
+ 
++   if (feedback_if) {
++      nir_pop_if(b, feedback_if);
++      nir_progress(true, b->impl, nir_metadata_none);
++   }
++
+    state->fs->uses.discard = !!discard_cond;
+    state->fs->uses.depth_feedback = !!state->depth_feedback_src;
+ 
+@@ -1046,6 +1066,22 @@ static bool lower_color_write_enable(nir_builder *b,
+    return true;
+ }
+ 
++static bool fetches_output(nir_shader *shader)
++{
++   nir_foreach_function_impl (impl, shader) {
++      nir_foreach_block (block, impl) {
++         nir_foreach_instr (instr, block) {
++            if (instr->type == nir_instr_type_intrinsic &&
++                nir_instr_as_intrinsic(instr)->intrinsic ==
++                   nir_intrinsic_load_output)
++               return true;
++         }
++      }
++   }
++
++   return false;
++}
++
+ /**
+  * \brief Per-fragment output pass.
+  *
+@@ -1077,6 +1113,9 @@ bool pco_nir_pfo(nir_shader *shader,
+ 
+    bool progress = false;
+ 
++   /* Before the color write enables add theirs. */
++   fs->uses.output_fetch = fetches_output(shader);
++
+    /* TODO: instead of doing multiple passes, probably better to just cache all
+     * the stores
+     */
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 7e87f9b..ab9b01e 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -7011,6 +7011,44 @@ static VkResult pvr_upload_prim_state(struct pvr_cmd_buffer *const cmd_buffer,
+    return VK_SUCCESS;
+ }
+ 
++/* Whether the ISP has to wait for the shader to know which fragments it
++ * discards. All of the shaders have the code for the sample mask and for alpha
++ * to coverage, but most of the draws don't need it. Without it, the object can be
++ * opaque and the hardware doesn't run the shader for the hidden fragments.
++ */
++static bool pvr_fs_needs_feedback(const struct pvr_cmd_buffer *cmd_buffer)
++{
++   const struct vk_dynamic_graphics_state *const dynamic =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   const pco_fs_data *const fs = &cmd_buffer->state.gfx_pipeline->fs_data.fs;
++
++   return fs->uses.own_discard || fs->uses.depth_feedback ||
++          dynamic->ms.rasterization_samples > VK_SAMPLE_COUNT_1_BIT ||
++          dynamic->ms.alpha_to_coverage_enable || !(dynamic->ms.sample_mask & 1);
++}
++
++/* Whether the result depends on what is already in the attachments. */
++static bool pvr_fs_needs_attachments(const struct pvr_cmd_buffer *cmd_buffer)
++{
++   const pco_fs_data *const fs = &cmd_buffer->state.gfx_pipeline->fs_data.fs;
++   const uint8_t enables =
++      cmd_buffer->vk.dynamic_graphics_state.cb.color_write_enables;
++
++   if (fs->uses.output_fetch)
++      return true;
++
++   if (!fs->meta_present.color_write_enable)
++      return fs->uses.fbfetch;
++
++   for (unsigned i = 0; i < MESA_VK_MAX_COLOR_ATTACHMENTS; i++) {
++      if (fs->output_formats[FRAG_RESULT_DATA0 + i] != PIPE_FORMAT_NONE &&
++          !(enables & BITFIELD_BIT(i)))
++         return true;
++   }
++
++   return false;
++}
++
+ static VkResult pvr_setup_descriptor_mappings(
+    struct pvr_cmd_buffer *const cmd_buffer,
+    enum pvr_stage_allocation stage,
+@@ -7395,6 +7433,9 @@ static VkResult pvr_setup_descriptor_mappings(
+          fs_meta |= BITFIELD_BIT(PVR_FS_META_SAMPLE_SHADING);
+       }
+ 
++      if (!pvr_fs_needs_feedback(cmd_buffer))
++         fs_meta |= BITFIELD_BIT(PVR_FS_META_NO_FEEDBACK_OFFSET);
++
+       struct pvr_suballoc_bo *fs_meta_bo;
+       result = pvr_arch_cmd_buffer_upload_general(cmd_buffer,
+                                                   &fs_meta,
+@@ -8416,8 +8457,15 @@ pvr_setup_isp_faces_and_control(struct pvr_cmd_buffer *const cmd_buffer,
+ 
+       ispa.passtype = fragment_shader_state->pass_type;
+ 
++      if (ispa.passtype == ROGUE_TA_PASSTYPE_PUNCH_THROUGH &&
++          !pvr_fs_needs_feedback(cmd_buffer)) {
++         ispa.passtype = pvr_fs_needs_attachments(cmd_buffer)
++                            ? ROGUE_TA_PASSTYPE_TRANSLUCENT
++                            : ROGUE_TA_PASSTYPE_OPAQUE;
++      }
++
+       if (dynamic_state->cb.logic_op_enable &&
+-          fragment_shader_state->pass_type == ROGUE_TA_PASSTYPE_OPAQUE)
++          ispa.passtype == ROGUE_TA_PASSTYPE_OPAQUE)
+          ispa.passtype = ROGUE_TA_PASSTYPE_TRANSLUCENT;
+ 
+       if (skip_fs)
+@@ -9702,6 +9750,9 @@ static inline bool pvr_ppp_dynamic_state_isp_faces_and_control_dirty(
+                       MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE) ||
+           BITSET_TEST(dynamic_dirty,
+                       MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES) ||
++          BITSET_TEST(dynamic_dirty,
++                      MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) ||
++          BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
+           BITSET_TEST(dynamic_dirty, MESA_VK_DYNAMIC_MS_SAMPLE_MASK);
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_pipeline.c b/src/imagination/vulkan/pvr_arch_pipeline.c
+index 105b84e..af432e4 100644
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -4552,6 +4552,7 @@ static VkResult pvr_link_fs(struct pvr_device *device,
+    fs->blend_consts_needed = epilog_data.fs.blend_consts_needed;
+    fs->meta_present = epilog_data.fs.meta_present;
+    fs->uses.fbfetch = epilog_data.fs.uses.fbfetch;
++   fs->uses.output_fetch |= epilog_data.fs.uses.output_fetch;
+    fs->uses.sample_shading |= epilog_data.fs.uses.sample_shading;
+    fs->uses.alpha_to_coverage = epilog_data.fs.uses.alpha_to_coverage;
+ 
+-- 
+2.47.3
+

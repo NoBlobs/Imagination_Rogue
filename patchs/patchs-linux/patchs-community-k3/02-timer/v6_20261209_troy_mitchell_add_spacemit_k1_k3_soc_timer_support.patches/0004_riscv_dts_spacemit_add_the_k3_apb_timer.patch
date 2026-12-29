@@ -1,0 +1,46 @@
+From: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+Subject: riscv: dts: spacemit: Add the K3 APB timer
+Date: Wed, 09 Dec 2026 06:12:48 +0000
+
+Describe the APB timer at 0xd4016000, select counter 0 and wire that
+counter's interrupt so the block can provide a shared clockevent.
+Select the oscillator-derived 1 MHz input and connect the functional
+clock, bus clock and reset.
+
+The register interface is compatible with K1, so use the K1 fallback
+following the K3 compatible.
+
+Reviewed-by: Iker Pedrosa <ikerpedrosam@gmail.com>
+Reviewed-by: Anand Moon <linux.amoon@gmail.com>
+Signed-off-by: Troy Mitchell <troy.mitchell@linux.spacemit.com>
+---
+ arch/riscv/boot/dts/spacemit/k3.dtsi | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k3.dtsi b/arch/riscv/boot/dts/spacemit/k3.dtsi
+index e89d2cc5ca8c..9584bb93bf33 100644
+--- a/arch/riscv/boot/dts/spacemit/k3.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k3.dtsi
+@@ -777,6 +777,19 @@ syscon_apbc: system-controller@d4015000 {
+ 			#reset-cells = <1>;
+ 		};
+ 
++		timer1: timer@d4016000 {
++			compatible = "spacemit,k3-timer", "spacemit,k1-timer";
++			reg = <0x0 0xd4016000 0x0 0x100>;
++			clocks = <&syscon_apbc CLK_APBC_TIMERS1>,
++				 <&syscon_apbc CLK_APBC_TIMERS1_BUS>;
++			clock-names = "func", "bus";
++			spacemit,counter = <0>;
++			assigned-clocks = <&syscon_apbc CLK_APBC_TIMERS1>;
++			assigned-clock-rates = <1000000>;
++			interrupts = <26 IRQ_TYPE_LEVEL_HIGH>;
++			resets = <&syscon_apbc RESET_APBC_TIMERS1>;
++		};
++
+ 		uart0: serial@d4017000 {
+ 			compatible = "spacemit,k3-uart", "intel,xscale-uart";
+ 			reg = <0x0 0xd4017000 0x0 0x100>;
+
+-- 
+2.56.0

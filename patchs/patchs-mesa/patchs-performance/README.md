@@ -25,6 +25,10 @@ application can see, or that changes how the GPU works, is in the `EXP-*` folder
 | `09-render-to-single-sampled` | `VK_EXT_multisampled_render_to_single_sampled`: the samples stay in the tiles, and only the resolved image is written | `EXP-enable-render-to-single-sampled` |
 | `10-fast-linking` | The libraries of pipelines are linked without compiling, see below. Also a bug fix of the compiler | `EXP-enable-graphics-pipeline-library-fast-linking`, after the one of `07` |
 | `11-fully-dynamic-states` | Two bug fixes of `05`, see below. OpenGL needs them | always on |
+| `12-hidden-fragments` | Objects that can't discard are opaque, so the hardware doesn't shade what is hidden. Also a bug fix, see below | always on |
+| `13-render-setup` | The end-of-tile programs and the datasets of the render targets are kept, and not made again for every render | always on |
+| `14-combined-samplers` | Shaders don't copy the state of the samplers for `VK_EXT_4444_formats`, unless the image and the sampler are separate | always on |
+| `15-submit-without-waiting` | `vkQueueSubmit()` doesn't wait for the previous submit. Needs `patchs-linux/patchs-bug-fix/11-close-with-running-jobs` | always on |
 | — | Vertex attributes that follow each other are fetched with one DMA | `EXP-group-vertex-attributes` |
 | — | The rasterizer packs pixels of neighbouring triangles in the same task (the firmware already had the switch) | `EXP-enable-pixel-merging` |
 
@@ -41,6 +45,17 @@ Time of our own small tests, best of several runs. They show the path alone, not
 | Small triangles, one colour, 1 sample / 4 samples | 15.4 / 38.0 ms | 14.8 / 30.5 ms |
 | Small triangles, blending, 1 sample / 4 samples | 60.6 / 182.5 ms | 56.8 / 141.8 ms |
 | Small triangles, long shader, 1 sample / 4 samples | 154.5 / 519 ms | 114.4 / 468 ms |
+
+With `12` to `15` (2026-12-29, 1 GHz, 1920x1080). The first two are OpenGL with Zink, and have `12` and `14` together:
+
+| What | Before | Now |
+|---|---|---|
+| One quad with a texture | 51 ms | 12.8 ms |
+| Eleven quads with a texture, one over the other | 449 ms | 12.9 ms |
+| `vkQueuePresentKHR()` in `present-swap` | 23.2 ms | 0.08 ms |
+| `vkQueuePresentKHR()` in `present-heavy` | 125 ms | 0.18 ms |
+
+The last two free the CPU. The frames per second of these tests are the same, because the GPU is the limit.
 
 ## Measured on the K1
 
@@ -111,6 +126,7 @@ They are in Mesa main, and don't need any of the features above.
 - **Depth of a level of an image** (`08`, `0003`): renders to a level that isn't the first wrote to the memory of the first one.
 - **Vectors in shaders that spill registers** (`10`, `0001`): a source that isn't a temporary register, like a constant of the pipeline, was read
   from the wrong register, and the number of registers could be too small. Found by reading the code; no program that shows it is known.
+- **Sample mask, alpha to coverage and alpha to one** (`12`, `0001`): a draw that only changed one of them used the previous one.
 - **`gl_BaseVertex`** (`03`, `0001`): wrong in consecutive draws that only change the base vertex.
 
 These two are in our own `05-dynamic-states`, and only show with pipelines whose states are nearly all dynamic, as Zink makes them:

@@ -26,6 +26,10 @@ What is missing, and which folder provides it:
 | [06-defconfig](06-defconfig/README.md) | ours | 1 | `SPACEMIT_PM_DOMAINS` and `DRM_POWERVR` in the riscv defconfig |
 | [07-k3-ufs-dts](07-k3-ufs-dts/README.md) | ours | 1 | `ufs@c0e00000` node, enabled on the Pico-ITX, which has its root filesystem on UFS |
 | [08-k3-gpu-clock](08-k3-gpu-clock/README.md) | ours | 2 | GPU at 1 GHz instead of the 307.2 MHz it has after reset, and the correction of the clock driver that it needs |
+| [09-k3-display-defconfig](09-k3-display-defconfig/README.md) | community (Cody Kang), rebased | 1 | the DisplayPort output in the riscv defconfig; the drivers are in `../patchs-community-k3/08-display` |
+| [10-k3-ufs-defconfig](10-k3-ufs-defconfig/README.md) | ours | 1 | the UFS in the riscv defconfig, built in |
+| [11-k3-display-power-domains](11-k3-display-power-domains/README.md) | ours | 2 | the power domains of the display, so that the kernel doesn't turn it off |
+| [12-k3-usb-defconfig](12-k3-usb-defconfig/README.md) | ours | 1 | the USB 3 controllers and their PHY in the riscv defconfig |
 
 Folders 01 and 02 are identical to those of `../patchs-enable-k1-bxe_2_32`: the power domain driver is
 the same for the K1 and the K3. 06 has the same diff as 05 of the K1, only the commit message differs.
@@ -34,8 +38,9 @@ The two series must not be applied together without removing the duplicates.
 ## Applying
 
 With `../apply-patchs.py`, which builds K1 and K3 together from **v7.4** (branch `k1-gpu`). From the K3
-it only applies 04, 05, 07 and 08 (plus the UFS driver of `../patchs-community-k3/07-ufs`): 01 and 02 come
-from the K1 (same patch-id), 06 has the same diff as the 05-defconfig of the K1, and 03 is not needed
+it only applies 04, 05 and 07 to 12 (plus the UFS driver and the display of `../patchs-community-k3`, folders
+`07-ufs`, `08-display` and `10-display-clk`): 01 and 02 come from the K1 (same patch-id), 06 has the same
+diff as the 05-defconfig of the K1, and 03 is not needed
 when the power domain works.
 
 ```bash
@@ -55,8 +60,8 @@ make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxm defconfig
 make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxm -j$(nproc) Image modules dtbs
 ```
 
-With your own `.config`: `CONFIG_SPACEMIT_K3_CCU=y`, `CONFIG_SPACEMIT_PM_DOMAINS=m` (or `y`) and
-`CONFIG_DRM_POWERVR=m`.
+With your own `.config`: `CONFIG_SPACEMIT_K3_CCU=y`, `CONFIG_SPACEMIT_PM_DOMAINS=m` (or `y`),
+`CONFIG_DRM_POWERVR=m`, and the options of folders 09 (display), 10 (UFS) and 12 (USB).
 
 ## Running on the board
 
@@ -86,7 +91,10 @@ With your own `.config`: `CONFIG_SPACEMIT_K3_CCU=y`, `CONFIG_SPACEMIT_PM_DOMAINS
   `testGpuFwLinuxPvr` passes without an oops or a leak (see
   [E003](../../../docs/logRefs/36.56.104.183/E003-parity-with-the-bxe.md)).
 
+- **Display, USB and UFS v11: tested on the K3 Pico-ITX on 2026-12-29**, with X11 and Wayland desktops, see
+  [E010](../../../docs/logRefs/36.56.104.183/E010-display-and-desktops.md).
+
 ## Before sending upstream
 
-Patches 04 to 07 carry the author's `Signed-off-by`. Patches 01 to 03 are by other authors and must
+Patches 04 to 07, 11 and 12 carry the author's `Signed-off-by`. Patches 01 to 03 are by other authors and must
 only be named as dependencies.

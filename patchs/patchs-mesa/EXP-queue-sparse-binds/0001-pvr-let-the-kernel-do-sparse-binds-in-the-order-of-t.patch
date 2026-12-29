@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 0a62309e94d2bcd395555257538434a4046c8165 Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
 Date: Fri, 25 Dec 2026 06:02:41 -0300
 Subject: [PATCH] pvr: let the kernel do sparse binds in the order of the queue
@@ -35,7 +35,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  10 files changed, 501 insertions(+), 105 deletions(-)
 
 diff --git a/include/drm-uapi/pvr_drm.h b/include/drm-uapi/pvr_drm.h
-index a37d97238d2..f7f1f5ef380 100644
+index a37d972..f7f1f5e 100644
 --- a/include/drm-uapi/pvr_drm.h
 +++ b/include/drm-uapi/pvr_drm.h
 @@ -109,6 +109,7 @@ struct drm_pvr_obj_array {
@@ -155,7 +155,7 @@ index a37d97238d2..f7f1f5ef380 100644
  }
  #endif
 diff --git a/src/imagination/drm-shim/pvr_noop.c b/src/imagination/drm-shim/pvr_noop.c
-index 256bf775cf5..2837e67f4e0 100644
+index 256bf77..2837e67 100644
 --- a/src/imagination/drm-shim/pvr_noop.c
 +++ b/src/imagination/drm-shim/pvr_noop.c
 @@ -470,6 +470,7 @@ static ioctl_fn_t driver_ioctls[] = {
@@ -167,7 +167,7 @@ index 256bf775cf5..2837e67f4e0 100644
  
  static unsigned count_elems(const char *str, const char *delims)
 diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
-index 21a8fa6a4ed..fab63900798 100644
+index b4ec21d..de5e201 100644
 --- a/src/imagination/vulkan/pvr_arch_queue.c
 +++ b/src/imagination/vulkan/pvr_arch_queue.c
 @@ -53,7 +53,9 @@
@@ -190,16 +190,16 @@ index 21a8fa6a4ed..fab63900798 100644
     pvr_arch_render_ctx_destroy(queue->gfx_ctx);
     pvr_arch_compute_ctx_destroy(queue->query_ctx);
     pvr_arch_compute_ctx_destroy(queue->compute_ctx);
-@@ -981,7 +986,7 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
+@@ -933,7 +938,7 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
                                            struct vk_sync_signal *signals,
                                            uint32_t signal_count)
  {
--   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX];
-+   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX + 1];
+-   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX * 2];
++   struct vk_sync_wait signal_waits[PVR_JOB_TYPE_MAX * 2 + 1];
     struct pvr_device *device = queue->device;
     VkResult result;
  
-@@ -1008,6 +1013,15 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
+@@ -978,6 +983,15 @@ static VkResult pvr_process_queue_signals(struct pvr_queue *queue,
           };
        }
  
@@ -215,7 +215,7 @@ index 21a8fa6a4ed..fab63900798 100644
        result = device->ws->ops->null_job_submit(device->ws,
                                                  signal_waits,
                                                  wait_count,
-@@ -1082,72 +1096,145 @@ err_free_waits:
+@@ -1069,72 +1083,145 @@ err_free_waits:
     return result;
  }
  
@@ -399,7 +399,7 @@ index 21a8fa6a4ed..fab63900798 100644
  
  static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
 diff --git a/src/imagination/vulkan/pvr_image.h b/src/imagination/vulkan/pvr_image.h
-index cc69136649c..997f2736cb8 100644
+index cc69136..997f273 100644
 --- a/src/imagination/vulkan/pvr_image.h
 +++ b/src/imagination/vulkan/pvr_image.h
 @@ -17,6 +17,7 @@
@@ -429,7 +429,7 @@ index cc69136649c..997f2736cb8 100644
  void pvr_image_init(struct pvr_device *device,
                      const VkImageCreateInfo *pCreateInfo,
 diff --git a/src/imagination/vulkan/pvr_queue.h b/src/imagination/vulkan/pvr_queue.h
-index 246d99a0b48..d01cdb4efdd 100644
+index 246d99a..d01cdb4 100644
 --- a/src/imagination/vulkan/pvr_queue.h
 +++ b/src/imagination/vulkan/pvr_queue.h
 @@ -44,6 +44,9 @@ struct pvr_queue {
@@ -443,7 +443,7 @@ index 246d99a0b48..d01cdb4efdd 100644
  
  VK_DEFINE_HANDLE_CASTS(pvr_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)
 diff --git a/src/imagination/vulkan/pvr_sparse.c b/src/imagination/vulkan/pvr_sparse.c
-index b14b829c96e..d0c950029c9 100644
+index b14b829..d0c9500 100644
 --- a/src/imagination/vulkan/pvr_sparse.c
 +++ b/src/imagination/vulkan/pvr_sparse.c
 @@ -28,6 +28,7 @@
@@ -537,7 +537,7 @@ index b14b829c96e..d0c950029c9 100644
 -   return VK_SUCCESS;
  }
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm.c b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
-index 782268811a3..2e8f43debff 100644
+index 7822688..2e8f43d 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm.c
 @@ -552,7 +552,8 @@ static const struct pvr_winsys_ops drm_winsys_ops = {
@@ -580,7 +580,7 @@ index 782268811a3..2e8f43debff 100644
        drm_ws->drm_version >= PVR_DRM_VERSION_PACK(1, 2, 0);
  
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
-index a99e38cf6a2..b2125a6d53d 100644
+index a99e38c..b2125a6 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c
 @@ -40,8 +40,12 @@
@@ -811,7 +811,7 @@ index a99e38cf6a2..b2125a6d53d 100644
 +   return result;
  }
 diff --git a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
-index 2bee1b8a6f4..132b9b48afd 100644
+index 2bee1b8..132b9b4 100644
 --- a/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
 +++ b/src/imagination/vulkan/winsys/powervr/pvr_drm_bo.h
 @@ -98,11 +98,18 @@ VkResult pvr_drm_winsys_sparse_vma_alloc(struct pvr_winsys_heap *heap,
@@ -839,7 +839,7 @@ index 2bee1b8a6f4..132b9b48afd 100644
  /*******************************************
     helper macros
 diff --git a/src/imagination/vulkan/winsys/pvr_winsys.h b/src/imagination/vulkan/winsys/pvr_winsys.h
-index 6a037aeef96..081df2b0276 100644
+index 6a037ae..081df2b 100644
 --- a/src/imagination/vulkan/winsys/pvr_winsys.h
 +++ b/src/imagination/vulkan/winsys/pvr_winsys.h
 @@ -369,6 +369,18 @@ struct pvr_winsys_render_submit_info {
@@ -898,5 +898,5 @@ index 6a037aeef96..081df2b0276 100644
        bool supports_cpu_cached : 1;
     } features;
 -- 
-2.56.1
+2.47.3
 

@@ -39,6 +39,13 @@ The patches are in groups `patchs-*`, one `NN-*` folder per patch series:
 | `patchs-bug-fix/14-spilled-virtual-registers` | `pco: Spill virtual registers` | The compiler aborted when there were more values that come from an `if`, or change in a loop, than registers. `15` makes that more likely, because it leaves fewer registers. |
 | `patchs-bug-fix/15-barrier-registers` | `pvr, pco: Fix hangs of work-groups with barriers and many registers` | A compute shader with a barrier, work-groups of more than 32 invocations and more than 16 (BXM-4-64) or 32 registers (BXE-2-32) could hang the GPU, also beside another shader with a barrier. See [E009](../../docs/logRefs/36.56.104.183/E009-barriers-and-registers.md) and `vk1.4-test`, `barrier-regs`. |
 | `patchs-bug-fix/16-block-copies` | `pvr: Fix copies of block compressed images with layers and with a stride` | Copies between a buffer and an ETC2, EAC or ASTC image with several layers used the wrong memory, and those with a linear image failed. Fixes `dEQP-VK.image.host_image_copy.simple.*`. See [E009](../../docs/logRefs/36.56.104.183/E009-barriers-and-registers.md) and `vk1.4-test`, `block-copy`. |
+| `patchs-bug-fix/17-linear-images` | 2 patches | Linear images: filtering with a DRM format modifier, and storage images. Windows are linear images on this driver. |
+| `patchs-bug-fix/18-bgra-storage-images` | 1 patch | Compute shaders can write to `B8G8R8A8_UNORM`, the format of most windows. |
+| `patchs-bug-fix/19-buffer-copy-alignment` | 1 patch | Buffer copies to an address that isn't aligned could fail, because the driver looked at the offset of the source. |
+| `patchs-bug-fix/20-signals-without-stages` | 1 patch | A semaphore with a stage mask of 0 was signalled before the work. wlroots uses that, and `cage` lost the GPU in the first frames. |
+| `patchs-bug-fix/21-scaled-vertex-formats` | 1 patch | The `USCALED` and `SSCALED` vertex formats, which Zink otherwise converts on the CPU for every draw. |
+| `patchs-bug-fix/22-display-page-flips` | 1 patch | Without a window system, a finished image could wait for the next call of the application to be shown. In the common code of Mesa. |
+| `patchs-bug-fix/23-dril-spacemit` | 1 patch | GLX with the GPU on the display of the K3. |
 | `patchs-vk1.4/01-buffer-device-address` | 3 patches | Pointers, coherent accesses and a register allocator bug in the compiler. |
 | `patchs-vk1.4/02-vulkan-1.3-features` | 3 patches | Image robustness, pipeline creation control and feedback, robustness buffer. |
 | `patchs-vk1.4/03-*` to `11-*` | 1 patch each | Variable pointers, pipeline robustness, maintenance6, lost contexts, transfer queue, limits, 8 and 16-bit integers, 8 colour attachments, local read. |
@@ -56,13 +63,16 @@ The patches are in groups `patchs-*`, one `NN-*` folder per patch series:
 | `patchs-vk1.4/35-vertex-buffer-bounds` | 1 patch | `vkCmdBindVertexBuffers2()` with a null buffer crashed, and a size smaller than the buffer was not respected. Only tested on the BXE-2-32. |
 | `patchs-vk1.4/36-robust-buffer-access2` | 1 patch | `robustBufferAccess2`: what is out of bounds reads exactly zero and is not written, component by component. Only tested on the BXE-2-32. |
 | `patchs-vk1.4/37-start-without-variable` | 1 patch | The BXE-2-32 and the BXM-4-64 start without `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER`, so OpenGL uses the GPU by itself. The driver still warns that it is not conformant. |
-| `patchs-performance/01-*` to `11-*` | 1 to 4 patches each | Optional paths that are faster: pipeline cache, cached memory, multi draw, dynamic states, pipeline libraries, multisampling in the tiles, pipelines that are linked without compiling. Also nine bug fixes. Tested on both boards, but for `10-*`, which only ran on the BXE-2-32: see [its guide](patchs-performance/README.md). |
+| `patchs-performance/01-*` to `15-*` | 1 to 4 patches each | Optional paths that are faster: pipeline cache, cached memory, multi draw, dynamic states, pipeline libraries, multisampling in the tiles, pipelines that are linked without compiling. `vkQueueSubmit()` without waiting for the GPU, and hidden fragments that are not shaded. Also ten bug fixes. Tested on both boards, but for `10-*`, which only ran on the BXE-2-32, and `12-*` to `15-*`, only on the BXM-4-64: see [its guide](patchs-performance/README.md). |
 | `EXP-enable-4444-formats`, `EXP-enable-buffer-device-address`, `EXP-enable-fragment-subgroups`, `EXP-enable-optional-features`, `EXP-enable-robust-buffer-access2`, `EXP-enable-sparse`, `EXP-enable-vulkan-1.3-features`, `EXP-enable-vulkan-1.4-features` | 1 patch each | Turn those features on. Only with `--exp all`. |
 | `EXP-enable-cached-memory`, `EXP-enable-dynamic-states`, `EXP-enable-graphics-pipeline-library`, `EXP-enable-graphics-pipeline-library-fast-linking`, `EXP-enable-multi-draw`, `EXP-enable-pixel-merging`, `EXP-enable-render-to-single-sampled`, `EXP-group-vertex-attributes` | 1 patch each | Turn the ones of `patchs-performance` on. Only with `--exp all`. |
 | `EXP-native-float16` | 1 patch | 16-bit floats use `F16SOP`, the instruction of the hardware for them, instead of 32 bits. Only tested on the BXE-2-32. |
 | `EXP-framebuffer-compression` | 1 patch | With `PVR_DEBUG=fbc`, the PBE compresses color attachments that are only drawn to and sampled. Only tested on the BXE-2-32. |
 | `EXP-queue-sparse-binds` | 1 patch | `vkQueueBindSparse` gives its binds and semaphores to the kernel (`DRM_IOCTL_PVR_VM_BIND`) and does not wait on the CPU. It tries the ioctl with a call that does nothing; if the kernel does not have it, nothing changes. Tested on the BXE-2-32 with both. |
 | `EXP-report-vulkan-1.4` | 1 patch | Reports Vulkan 1.4 on the BXE-2-32 and the BXM-4-64. Only with `--exp`, and only with the other ones (the ones for sparse and for the optional features are not needed). |
+
+`patchs-bug-fix/17-*` to `23-*` were found with games and desktops on the K3, see
+[E010](../../docs/logRefs/36.56.104.183/E010-display-and-desktops.md). They only ran on the BXM-4-64.
 
 Vulkan 1.4 has its own document, with what each patch does and how it was tested:
 [`patchs-vk1.4/README.md`](patchs-vk1.4/README.md). The results below are from before it.
@@ -71,7 +81,8 @@ Vulkan 1.4 has its own document, with what each patch does and how it was tested
 
 With `apply-patchs.py`, the same model as `../patchs-linux/apply-patchs.py`: the Mesa tree is
 `./mesa` (git-ignored), and every run recreates the branch `pvr-bxe-2-32` from the base and
-applies the `patchs-*/NN-*` folders in order (bug fixes, Vulkan 1.4, performance) with `git am -3`. `./mesa-upstream` (also
+applies the `patchs-*/NN-*` folders in order (bug fixes 01 to 16, Vulkan 1.4, performance, and the bug fixes from 17 on, which change code of the
+other groups) with `git am -3`. `./mesa-upstream` (also
 git-ignored) is a clone of main used to check the patches against newer upstream.
 
 ```bash

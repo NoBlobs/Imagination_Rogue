@@ -558,6 +558,9 @@ static bool ctx_process(struct ctx_ent *e)
 		return false;
 	}
 
+	if (!ctl->started)
+		ctl->started = CCCB_NONE_STARTED;
+
 	for (uint32_t n = 0; n < MAX_CMDS_PASS; n++) {
 		uint32_t roff = ctl->read_offset;
 		uint32_t woff = ctl->write_offset;
@@ -625,11 +628,23 @@ static bool ctx_process(struct ctx_ent *e)
 			if (!g.forced_idle && !g.fault &&
 			    bvnc_kick_admit(dm, ctx) && overlap_admit(e, ctx, dm, id, payload)) {
 				TRACE(SFID_MTS_9, dm, ctx->ccb_fw_addr, type);
+				uint32_t started = ctl->started;
+
+				/*
+				 * The host cancels a task by making it a CCB_CMD_NULL, and
+				 * takes that back if it finds the task started. kick_task()
+				 * reads the type after this: one of the two sees the other.
+				 */
+				ctl->started = roff | CCCB_STARTED;
+				write_barrier();
 				ctl->dep_offset = roff;
 				if (kick_task(dm, e->addr, ctx, hdr, payload, roff))
 					return true;   /* running: stays at read_offset */
-				if (kick_defer)
-					return progress;        /* stays queued */
+				if (kick_defer) {
+					/* stays queued; a stored task has started before */
+					ctl->started = started;
+					return progress;
+				}
 				/* completed at once (or not supported): retire */
 				cleanup_ctl_done(e);
 			} else {

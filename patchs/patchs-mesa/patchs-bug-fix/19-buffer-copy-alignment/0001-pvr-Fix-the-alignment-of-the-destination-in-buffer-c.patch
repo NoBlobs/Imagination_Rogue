@@ -1,0 +1,47 @@
+From f0dc4ff779f0cf00f9fe488bead6a72e7fd14349 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:35 -0300
+Subject: [PATCH] pvr: Fix the alignment of the destination in buffer copies
+
+The alignment of the destination was calculated with the offset of the
+source. With a texel of 16 or 4 bytes and a destination that isn't
+aligned, the transfer code turns every texel into 4 or more, and the
+width went over the limit of the screen: a rect of 8189 texels became
+one of 32756.
+
+Use the offset of the destination, and texels of one byte when the
+destination isn't aligned to 4.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/rogue/pvr_blit.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/imagination/vulkan/rogue/pvr_blit.c b/src/imagination/vulkan/rogue/pvr_blit.c
+index e74e5d2..31fbdd7 100644
+--- a/src/imagination/vulkan/rogue/pvr_blit.c
++++ b/src/imagination/vulkan/rogue/pvr_blit.c
+@@ -1467,7 +1467,7 @@ static VkResult pvr_cmd_copy_buffer_region(struct pvr_cmd_buffer *cmd_buffer,
+       const VkDeviceSize remaining_size = size - offset;
+       struct pvr_transfer_cmd *transfer_cmd;
+       uint32_t src_align = (src_addr.addr + offset + src_offset) & 0xF;
+-      uint32_t dst_align = (dst_addr.addr + offset + src_offset) & 0xF;
++      uint32_t dst_align = (dst_addr.addr + offset + dst_offset) & 0xF;
+       uint32_t texel_width;
+       VkDeviceSize texels;
+       VkFormat vk_format;
+@@ -1483,7 +1483,10 @@ static VkResult pvr_cmd_copy_buffer_region(struct pvr_cmd_buffer *cmd_buffer,
+          /* Only if address is 128bpp aligned */
+          vk_format = VK_FORMAT_R32G32B32A32_UINT;
+          texel_width = 16U;
+-      } else if (remaining_size >= 4U) {
++      } else if (remaining_size >= 4U && (dst_align % 4U) == 0) {
++         /* The transfer code turns every texel into 4 when the destination isn't
++          * aligned to them, and the widest rects wouldn't fit in the screen.
++          */
+          vk_format = VK_FORMAT_R32_UINT;
+          texel_width = 4U;
+       } else {
+-- 
+2.47.3
+

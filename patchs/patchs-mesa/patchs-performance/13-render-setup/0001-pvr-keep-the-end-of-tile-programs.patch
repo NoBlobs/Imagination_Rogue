@@ -1,0 +1,260 @@
+From 1ccddab1067429a9edf899f1abd6a5c499f14d79 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:34 -0300
+Subject: [PATCH 1/2] pvr: keep the end-of-tile programs
+
+With dynamic rendering, every render compiled its end-of-tile program
+again. Keep up to 256 of them in the device. The key has everything that
+the program depends on, also the addresses of the attachments.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c |  5 +-
+ src/imagination/vulkan/pvr_arch_device.c     |  4 +
+ src/imagination/vulkan/pvr_arch_spm.c        |  4 +-
+ src/imagination/vulkan/pvr_device.h          |  8 ++
+ src/imagination/vulkan/pvr_usc.c             | 91 ++++++++++++++++++++
+ src/imagination/vulkan/pvr_usc.h             | 11 +++
+ 6 files changed, 118 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index ab9b01e..c561ad2 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -674,8 +674,7 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
+          props.msaa_samples = 1;
+    }
+ 
+-   eot =
+-      pvr_usc_eot(device->pdevice->pco_ctx, &props, &device->pdevice->dev_info);
++   eot = pvr_usc_eot_cache_lock(device, &props);
+    usc_temp_count = pco_shader_data(eot)->common.temps;
+ 
+    result = pvr_cmd_buffer_upload_usc(cmd_buffer,
+@@ -684,7 +683,7 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
+                                       4,
+                                       &usc_eot_program);
+ 
+-   ralloc_free(eot);
++   pvr_usc_eot_cache_unlock(device);
+ 
+    if (result != VK_SUCCESS)
+       return result;
+diff --git a/src/imagination/vulkan/pvr_arch_device.c b/src/imagination/vulkan/pvr_arch_device.c
+index 1d4ccc7..9ebeaa3 100644
+--- a/src/imagination/vulkan/pvr_arch_device.c
++++ b/src/imagination/vulkan/pvr_arch_device.c
+@@ -10,6 +10,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "pvr_usc.h"
+ #include "pvr_job_context.h"
+ #include "pvr_device.h"
+ 
+@@ -815,6 +816,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
+    }
+ 
+    simple_mtx_init(&device->shader_parts.lock, mtx_plain);
++   pvr_usc_eot_cache_init(device);
+    device->shader_parts.mem_ctx = ralloc_context(NULL);
+    device->shader_parts.vs_prologs = _mesa_hash_table_u64_create(NULL);
+ 
+@@ -992,6 +994,7 @@ err_dec_device_count:
+    pvr_bo_store_destroy(device);
+ 
+ err_shader_parts_finish:
++   pvr_usc_eot_cache_finish(device);
+    pvr_device_finish_shader_parts(device);
+ 
+    vk_pipeline_cache_destroy(device->vk.mem_cache, NULL);
+@@ -1054,6 +1057,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
+    pvr_bo_suballocator_fini(&device->suballoc_pds);
+    pvr_bo_suballocator_fini(&device->suballoc_general);
+    pvr_bo_store_destroy(device);
++   pvr_usc_eot_cache_finish(device);
+    pvr_device_finish_shader_parts(device);
+    vk_pipeline_cache_destroy(device->vk.mem_cache, NULL);
+    pvr_winsys_destroy(device->ws);
+diff --git a/src/imagination/vulkan/pvr_arch_spm.c b/src/imagination/vulkan/pvr_arch_spm.c
+index 2fb9c06..bab4f94 100644
+--- a/src/imagination/vulkan/pvr_arch_spm.c
++++ b/src/imagination/vulkan/pvr_arch_spm.c
+@@ -546,7 +546,7 @@ VkResult pvr_arch_spm_init_eot_state(
+ 
+    memcpy(props.tile_buffer_addrs, tile_buffer_addrs, sizeof(tile_buffer_addrs));
+ 
+-   eot = pvr_usc_eot(device->pdevice->pco_ctx, &props, dev_info);
++   eot = pvr_usc_eot_cache_lock(device, &props);
+    usc_temp_count = pco_shader_data(eot)->common.temps;
+ 
+    /* TODO: Create a #define in the compiler code to replace the 16. */
+@@ -556,7 +556,7 @@ VkResult pvr_arch_spm_init_eot_state(
+                                16,
+                                &spm_eot_state->usc_eot_program);
+ 
+-   ralloc_free(eot);
++   pvr_usc_eot_cache_unlock(device);
+ 
+    if (result != VK_SUCCESS)
+       return result;
+diff --git a/src/imagination/vulkan/pvr_device.h b/src/imagination/vulkan/pvr_device.h
+index 28d2846..e539b35 100644
+--- a/src/imagination/vulkan/pvr_device.h
++++ b/src/imagination/vulkan/pvr_device.h
+@@ -152,6 +152,14 @@ struct pvr_device {
+       struct pvr_shader_part *fs_passthrough[2];
+    } shader_parts;
+ 
++   /* End-of-tile programs, by struct pvr_eot_key. Dynamic rendering needs them
++    * for every render, and the same few come again and again.
++    */
++   struct {
++      simple_mtx_t lock;
++      struct hash_table *programs;
++   } eot_cache;
++
+    /* Render target state for geometry-only kicks outside a render pass. */
+    struct {
+       struct pvr_rt_dataset *rt_dataset;
+diff --git a/src/imagination/vulkan/pvr_usc.c b/src/imagination/vulkan/pvr_usc.c
+index e440ed6..20489df 100644
+--- a/src/imagination/vulkan/pvr_usc.c
++++ b/src/imagination/vulkan/pvr_usc.c
+@@ -10,6 +10,10 @@
+  * \brief USC internal shader generation.
+  */
+ 
++#include "pvr_device.h"
++#include "pvr_physical_device.h"
++#include "util/hash_table.h"
++#include "util/ralloc.h"
+ #include "hwdef/rogue_hw_defs.h"
+ #include "hwdef/rogue_hw_utils.h"
+ #include "nir/nir.h"
+@@ -194,6 +198,93 @@ pco_shader *pvr_usc_eot(pco_ctx *ctx,
+    return build_shader(ctx, b.shader, &data);
+ }
+ 
++/* Everything that the program depends on, without pointers. */
++struct pvr_eot_key {
++   uint32_t emit_count;
++   uint32_t msaa_samples;
++   uint32_t num_output_regs;
++   uint32_t rta_element_stride[PVR_MAX_COLOR_ATTACHMENTS];
++   uint32_t state_words[PVR_MAX_COLOR_ATTACHMENTS *
++                        ROGUE_NUM_PBESTATE_STATE_WORDS];
++   uint32_t tile_buffer_addrs[PVR_MAX_COLOR_ATTACHMENTS][2];
++};
++
++#define PVR_EOT_CACHE_MAX 256U
++
++DERIVE_HASH_TABLE(pvr_eot_key);
++
++void pvr_usc_eot_cache_init(struct pvr_device *device)
++{
++   simple_mtx_init(&device->eot_cache.lock, mtx_plain);
++   device->eot_cache.programs = NULL;
++}
++
++void pvr_usc_eot_cache_finish(struct pvr_device *device)
++{
++   ralloc_free(device->eot_cache.programs);
++   simple_mtx_destroy(&device->eot_cache.lock);
++}
++
++pco_shader *pvr_usc_eot_cache_lock(struct pvr_device *device,
++                                   struct pvr_eot_props *props)
++{
++   struct pvr_eot_key key;
++   struct hash_entry *entry;
++   pco_shader *eot;
++
++   assert(!props->shared_words);
++   assert(props->emit_count <= PVR_MAX_COLOR_ATTACHMENTS);
++
++   memset(&key, 0, sizeof(key));
++   key.emit_count = props->emit_count;
++   key.msaa_samples = props->msaa_samples;
++   key.num_output_regs = props->num_output_regs;
++   for (unsigned u = 0; u < props->emit_count; u++) {
++      key.rta_element_stride[u] = props->rta_element_stride[u];
++      key.tile_buffer_addrs[u][0] = props->tile_buffer_addrs[u] & 0xffffffff;
++      key.tile_buffer_addrs[u][1] = props->tile_buffer_addrs[u] >> 32;
++   }
++   memcpy(key.state_words,
++          props->state_words,
++          props->emit_count * ROGUE_NUM_PBESTATE_STATE_WORDS *
++             sizeof(uint32_t));
++
++   simple_mtx_lock(&device->eot_cache.lock);
++
++   if (device->eot_cache.programs) {
++      entry = _mesa_hash_table_search(device->eot_cache.programs, &key);
++      if (entry)
++         return entry->data;
++
++      /* The programs have the addresses of the images, so start again when
++       * there are too many.
++       */
++      if (_mesa_hash_table_num_entries(device->eot_cache.programs) >=
++          PVR_EOT_CACHE_MAX) {
++         ralloc_free(device->eot_cache.programs);
++         device->eot_cache.programs = NULL;
++      }
++   }
++
++   if (!device->eot_cache.programs)
++      device->eot_cache.programs = pvr_eot_key_table_create(NULL);
++
++   eot = pvr_usc_eot(device->pdevice->pco_ctx,
++                     props,
++                     &device->pdevice->dev_info);
++   ralloc_steal(device->eot_cache.programs, eot);
++   _mesa_hash_table_insert(device->eot_cache.programs,
++                           ralloc_memdup(eot, &key, sizeof(key)),
++                           eot);
++
++   return eot;
++}
++
++void pvr_usc_eot_cache_unlock(struct pvr_device *device)
++{
++   simple_mtx_unlock(&device->eot_cache.lock);
++}
++
+ /**
+  * Generate a transfer queue shader.
+  *
+diff --git a/src/imagination/vulkan/pvr_usc.h b/src/imagination/vulkan/pvr_usc.h
+index 0bbab5f..e6702be 100644
+--- a/src/imagination/vulkan/pvr_usc.h
++++ b/src/imagination/vulkan/pvr_usc.h
+@@ -22,6 +22,8 @@
+ struct pvr_load_op;
+ 
+ /* EOT shader generation. */
++struct pvr_device;
++
+ struct pvr_eot_props {
+    unsigned emit_count;
+    uint32_t rta_element_stride[PVR_MAX_COLOR_ATTACHMENTS];
+@@ -44,6 +46,15 @@ pco_shader *pvr_usc_eot(pco_ctx *ctx,
+                         struct pvr_eot_props *props,
+                         const struct pvr_device_info *dev_info);
+ 
++/* Like pvr_usc_eot(), but the device keeps the program. Unlock the cache when
++ * the program is no longer needed.
++ */
++pco_shader *pvr_usc_eot_cache_lock(struct pvr_device *device,
++                                   struct pvr_eot_props *props);
++void pvr_usc_eot_cache_unlock(struct pvr_device *device);
++void pvr_usc_eot_cache_init(struct pvr_device *device);
++void pvr_usc_eot_cache_finish(struct pvr_device *device);
++
+ /* Transfer queue shader generation. */
+ struct pvr_tq_props {};
+ 
+-- 
+2.47.3
+

@@ -1,0 +1,458 @@
+From f1d7ebb705af036e9a6de62d30a85290a5db86a8 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:57:13 -0300
+Subject: [PATCH] drm/imagination: Keep the memory of a closed file until its
+ jobs end
+
+When a file was closed, its memory was unmapped at once, also if the GPU
+was still running its jobs or had more of them in the queue. Every one
+of them faulted, and the reset for each fault disturbed the other
+processes. With a file with several contexts, the memory went with the
+first one.
+
+Wait until the jobs of all of the contexts have ended, in a work item,
+so that the process doesn't wait. Hung jobs are reset long before the
+limit of 60 seconds.
+
+The jobs in the queue could then keep the GPU from the other processes
+for a long time after a program is killed. If a signal killed the
+process, turn the ones that have not started into null commands, which
+the firmware completes at once. A process that exits on its own may
+count on its jobs, so they run.
+
+For that, the firmware tells the last job that it started, in a field of
+the control block of the CCCB that no Rogue uses. With a firmware that
+doesn't, the job at the read offset is left alone, as it may be running.
+
+On the K3 (BXM-4-64), killing processes with long compute jobs in the
+queue gave 361 GPU resets, and now none. With 20 processes killed, the
+GPU stays busy for 4.6 s with the new firmware, and 39.5 s with the old
+one.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_cccb.c        |  77 +++++++++
+ drivers/gpu/drm/imagination/pvr_cccb.h        |   1 +
+ drivers/gpu/drm/imagination/pvr_context.c     | 153 ++++++++++++++++--
+ drivers/gpu/drm/imagination/pvr_queue.c       |  19 ++-
+ drivers/gpu/drm/imagination/pvr_queue.h       |   2 +
+ .../drm/imagination/pvr_rogue_fwif_shared.h   |  11 +-
+ .../imagination/pvr_rogue_fwif_shared_check.h |   2 +-
+ 7 files changed, 248 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_cccb.c b/drivers/gpu/drm/imagination/pvr_cccb.c
+index 4fabab41b..c4c215630 100644
+--- a/drivers/gpu/drm/imagination/pvr_cccb.c
++++ b/drivers/gpu/drm/imagination/pvr_cccb.c
+@@ -7,6 +7,7 @@
+ #include "pvr_gem.h"
+ #include "pvr_hwrt.h"
+ 
++#include <linux/bitmap.h>
+ #include <linux/compiler.h>
+ #include <linux/delay.h>
+ #include <linux/jiffies.h>
+@@ -194,6 +195,82 @@ pvr_cccb_write_command_with_header(struct pvr_cccb *pvr_cccb, u32 cmd_type, u32
+ 	pvr_cccb->write_offset += sz_with_hdr;
+ }
+ 
++/**
++ * pvr_cccb_cancel_jobs() - Turn the jobs that have not started into null commands
++ * @pvr_cccb: Target Client CCB. Nothing may be writing commands to it.
++ *
++ * The firmware completes a null command at once, and goes on with the update command
++ * that signals the fence of the job. It sets the started offset before it reads the type
++ * of a job, and this function reads it after it wrote the type: a job that started gets its
++ * type back, which the firmware reads again if the job was preempted. Firmware that doesn't
++ * tell what started moves the read offset only when a job is done: the job there is left
++ * alone.
++ *
++ * Partial renders stay: a running geometry job that is out of memory needs its own to
++ * finish. The firmware skips the others.
++ *
++ * The newest job goes first, so that none runs after one that it depends on was
++ * cancelled.
++ */
++void
++pvr_cccb_cancel_jobs(struct pvr_cccb *pvr_cccb)
++{
++	struct rogue_fwif_cccb_ctl *ctrl = pvr_cccb->ctrl;
++	const unsigned int nbits = pvr_cccb->size / 8;
++	struct rogue_fwif_ccb_cmd_header *hdr;
++	const bool reports_started = READ_ONCE(ctrl->started);
++	unsigned long *jobs;
++	u32 offset, cmd_type;
++
++	/* Commands are multiples of 8 bytes. Without memory, the jobs just run. */
++	jobs = bitmap_zalloc(nbits, GFP_KERNEL);
++	if (!jobs)
++		return;
++
++	offset = READ_ONCE(ctrl->read_offset);
++	while (offset != pvr_cccb->write_offset) {
++		hdr = (struct rogue_fwif_ccb_cmd_header *)&pvr_cccb->cccb[offset];
++		if ((hdr->cmd_type & ROGUE_CCB_TYPE_TASK) &&
++		    hdr->cmd_type != ROGUE_FWIF_CCB_CMD_TYPE_FRAG_PR)
++			__set_bit(offset / 8, jobs);
++
++		offset = (offset + sizeof(*hdr) + hdr->cmd_size) & pvr_cccb->wrap_mask;
++	}
++
++	/* Backwards from the write offset, around the end of the CCCB. */
++	offset = pvr_cccb->write_offset;
++	while (!bitmap_empty(jobs, nbits)) {
++		unsigned long bit = offset ? find_last_bit(jobs, offset / 8) : nbits;
++
++		if (!offset || bit >= offset / 8) {
++			offset = pvr_cccb->size;
++			continue;
++		}
++
++		offset = bit * 8;
++		__clear_bit(bit, jobs);
++		if (!reports_started && offset == READ_ONCE(ctrl->read_offset))
++			break;
++
++		hdr = (struct rogue_fwif_ccb_cmd_header *)&pvr_cccb->cccb[offset];
++		cmd_type = hdr->cmd_type;
++		WRITE_ONCE(hdr->cmd_type, ROGUE_FWIF_CCB_CMD_TYPE_NULL);
++		/*
++		 * Pairs with the barrier of the firmware between the started offset and
++		 * the type. The older jobs may only be cancelled after the ones that
++		 * use them, too.
++		 */
++		mb();
++		if (reports_started &&
++		    READ_ONCE(ctrl->started) == (offset | ROGUE_FWIF_CCCB_STARTED)) {
++			WRITE_ONCE(hdr->cmd_type, cmd_type);
++			break;
++		}
++	}
++
++	bitmap_free(jobs);
++}
++
+ static void fill_cmd_kick_data(struct pvr_cccb *cccb, u32 ctx_fw_addr,
+ 			       struct pvr_hwrt_data *hwrt,
+ 			       struct rogue_fwif_kccb_cmd_kick_data *k)
+diff --git a/drivers/gpu/drm/imagination/pvr_cccb.h b/drivers/gpu/drm/imagination/pvr_cccb.h
+index 943fe8f2c..8cdf36f4e 100644
+--- a/drivers/gpu/drm/imagination/pvr_cccb.h
++++ b/drivers/gpu/drm/imagination/pvr_cccb.h
+@@ -59,6 +59,7 @@ void pvr_cccb_fini(struct pvr_cccb *cccb);
+ void pvr_cccb_write_command_with_header(struct pvr_cccb *pvr_cccb,
+ 					u32 cmd_type, u32 cmd_size, void *cmd_data,
+ 					u32 ext_job_ref, u32 int_job_ref);
++void pvr_cccb_cancel_jobs(struct pvr_cccb *pvr_cccb);
+ void pvr_cccb_send_kccb_kick(struct pvr_device *pvr_dev,
+ 			     struct pvr_cccb *pvr_cccb, u32 cctx_fw_addr,
+ 			     struct pvr_hwrt_data *hwrt);
+diff --git a/drivers/gpu/drm/imagination/pvr_context.c b/drivers/gpu/drm/imagination/pvr_context.c
+index 60124d923..17f05bc9f 100644
+--- a/drivers/gpu/drm/imagination/pvr_context.c
++++ b/drivers/gpu/drm/imagination/pvr_context.c
+@@ -18,6 +18,7 @@
+ #include <drm/drm_auth.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
++#include <drm/drm_print.h>
+ 
+ #include <linux/bug.h>
+ #include <linux/errno.h>
+@@ -28,8 +29,12 @@
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+ #include <linux/types.h>
++#include <linux/workqueue.h>
+ #include <linux/xarray.h>
+ 
++/* How long the jobs of a closed context can still run. Hung jobs are reset long before it. */
++#define PVR_CONTEXT_CLOSE_TIMEOUT (60 * HZ)
++
+ static int
+ remap_priority(struct pvr_file *pvr_file, s32 uapi_priority,
+ 	       enum pvr_context_priority *priority_out)
+@@ -271,6 +276,30 @@ static void pvr_context_kill_queues(struct pvr_context *ctx)
+ 	}
+ }
+ 
++/**
++ * pvr_context_wait_idle() - Wait for the GPU to finish the jobs of a context.
++ * @ctx: Context to wait for. Its queues must have been killed.
++ * @timeout: How long to wait, in jiffies.
++ *
++ * Return: The time left in jiffies, or 0 if the context still has jobs.
++ */
++static long pvr_context_wait_idle(struct pvr_context *ctx, long timeout)
++{
++	switch (ctx->type) {
++	case DRM_PVR_CTX_TYPE_RENDER:
++		timeout = pvr_queue_wait_idle(ctx->queues.geometry, timeout);
++		if (!timeout)
++			return 0;
++		return pvr_queue_wait_idle(ctx->queues.fragment, timeout);
++	case DRM_PVR_CTX_TYPE_COMPUTE:
++		return pvr_queue_wait_idle(ctx->queues.compute, timeout);
++	case DRM_PVR_CTX_TYPE_TRANSFER_FRAG:
++		return pvr_queue_wait_idle(ctx->queues.transfer, timeout);
++	}
++
++	return timeout;
++}
++
+ /**
+  * pvr_context_create() - Create a context.
+  * @pvr_file: File to attach the created context to.
+@@ -545,39 +574,137 @@ int pvr_context_get_state(struct pvr_file *pvr_file,
+ 	return 0;
+ }
+ 
++/*
++ * Drop the jobs that have not started when a signal killed the process: they can keep
++ * the GPU from the other processes for a long time. A process that exits on its own may
++ * count on them.
++ *
++ * A render may read what a compute job writes, even where to find its geometry, so the
++ * renders go first, and in them the fragment jobs.
++ */
++static void pvr_cancel_jobs(struct list_head *contexts)
++{
++	struct pvr_context *ctx;
++
++	if (!(current->flags & PF_EXITING) || !(current->exit_code & 0x7f))
++		return;
++
++	list_for_each_entry(ctx, contexts, file_link) {
++		if (ctx->type == DRM_PVR_CTX_TYPE_RENDER) {
++			pvr_cccb_cancel_jobs(&ctx->queues.fragment->cccb);
++			pvr_cccb_cancel_jobs(&ctx->queues.geometry->cccb);
++		}
++	}
++
++	list_for_each_entry(ctx, contexts, file_link) {
++		if (ctx->type == DRM_PVR_CTX_TYPE_TRANSFER_FRAG)
++			pvr_cccb_cancel_jobs(&ctx->queues.transfer->cccb);
++		else if (ctx->type == DRM_PVR_CTX_TYPE_COMPUTE)
++			pvr_cccb_cancel_jobs(&ctx->queues.compute->cccb);
++	}
++}
++
++/** struct pvr_context_reaper - Contexts of a closed file that still have jobs. */
++struct pvr_context_reaper {
++	/** @work: Work item that waits for the jobs. */
++	struct work_struct work;
++
++	/** @pvr_dev: Device of the contexts. A reference is held on it. */
++	struct pvr_device *pvr_dev;
++
++	/** @contexts: The contexts, linked with &pvr_context.file_link. */
++	struct list_head contexts;
++};
++
++/*
++ * A job that is still running would fault without its memory, and the reset
++ * disturbs the other processes. The contexts can share a VM context: wait for
++ * all of them before anything is unmapped.
++ *
++ * The mappings have to go, even though the contexts are released on their own:
++ * they are part of a reference loop with the buffers and the fences.
++ */
++static void pvr_reap_contexts(struct pvr_device *pvr_dev, struct list_head *contexts)
++{
++	struct pvr_context *ctx, *tmp;
++
++	list_for_each_entry(ctx, contexts, file_link) {
++		if (!pvr_context_wait_idle(ctx, PVR_CONTEXT_CLOSE_TIMEOUT))
++			drm_warn(from_pvr_device(pvr_dev),
++				 "a closed context still has jobs, unmapping its memory\n");
++	}
++
++	/* The references taken by the caller keep these contexts on the list. */
++	list_for_each_entry_safe(ctx, tmp, contexts, file_link) {
++		pvr_vm_unmap_all(ctx->vm_ctx);
++
++		spin_lock(&pvr_dev->ctx_list_lock);
++		list_del_init(&ctx->file_link);
++		spin_unlock(&pvr_dev->ctx_list_lock);
++
++		pvr_context_put(ctx);
++	}
++}
++
++static void pvr_context_reaper_work(struct work_struct *work)
++{
++	struct pvr_context_reaper *reaper = container_of(work, struct pvr_context_reaper, work);
++	struct pvr_device *pvr_dev = reaper->pvr_dev;
++
++	pvr_reap_contexts(pvr_dev, &reaper->contexts);
++	kfree(reaper);
++	drm_dev_put(from_pvr_device(pvr_dev));
++}
++
+ /**
+  * pvr_destroy_contexts_for_file: Destroy any contexts associated with the given file
+  * @pvr_file: Pointer to pvr_file structure.
+  *
+  * Removes all contexts associated with @pvr_file from the device context list and drops initial
+  * references. Contexts will then be destroyed once all outstanding references are dropped.
++ *
++ * The GPU may have seconds of work left. The process doesn't wait for it.
+  */
+ void pvr_destroy_contexts_for_file(struct pvr_file *pvr_file)
+ {
+ 	struct pvr_device *pvr_dev = pvr_file->pvr_dev;
+-	struct pvr_context *ctx;
++	struct pvr_context_reaper *reaper;
++	struct pvr_context *ctx, *tmp;
+ 	unsigned long handle;
++	LIST_HEAD(closing);
++	bool idle = true;
+ 
+ 	xa_for_each(&pvr_file->ctx_handles, handle, ctx)
+ 		pvr_context_destroy(pvr_file, handle);
+ 
+ 	spin_lock(&pvr_dev->ctx_list_lock);
+-	ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
+-
+-	while (!list_entry_is_head(ctx, &pvr_file->contexts, file_link)) {
+-		list_del_init(&ctx->file_link);
++	list_for_each_entry_safe(ctx, tmp, &pvr_file->contexts, file_link) {
++		if (pvr_context_get_if_referenced(ctx))
++			list_move_tail(&ctx->file_link, &closing);
++		else
++			list_del_init(&ctx->file_link);
++	}
++	spin_unlock(&pvr_dev->ctx_list_lock);
+ 
+-		if (pvr_context_get_if_referenced(ctx)) {
+-			spin_unlock(&pvr_dev->ctx_list_lock);
++	pvr_cancel_jobs(&closing);
+ 
+-			pvr_vm_unmap_all(ctx->vm_ctx);
++	list_for_each_entry(ctx, &closing, file_link)
++		idle = idle && pvr_context_wait_idle(ctx, 0);
+ 
+-			pvr_context_put(ctx);
+-			spin_lock(&pvr_dev->ctx_list_lock);
+-		}
+-		ctx = list_first_entry(&pvr_file->contexts, struct pvr_context, file_link);
++	reaper = idle ? NULL : kzalloc(sizeof(*reaper), GFP_KERNEL);
++	if (!reaper) {
++		pvr_reap_contexts(pvr_dev, &closing);
++		return;
+ 	}
+-	spin_unlock(&pvr_dev->ctx_list_lock);
++
++	INIT_WORK(&reaper->work, pvr_context_reaper_work);
++	INIT_LIST_HEAD(&reaper->contexts);
++	list_splice(&closing, &reaper->contexts);
++	reaper->pvr_dev = pvr_dev;
++	drm_dev_get(from_pvr_device(pvr_dev));
++
++	/* Not pvr_device::sched_wq: this may drop the last reference on the device. */
++	queue_work(pvr_release_wq, &reaper->work);
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.c b/drivers/gpu/drm/imagination/pvr_queue.c
+index d89b23748..a57442ba7 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.c
++++ b/drivers/gpu/drm/imagination/pvr_queue.c
+@@ -5,6 +5,7 @@
+ #include <drm/drm_managed.h>
+ #include <drm/gpu_scheduler.h>
+ #include <linux/overflow.h>
++#include <linux/wait_bit.h>
+ 
+ #include "pvr_cccb.h"
+ #include "pvr_context.h"
+@@ -1075,7 +1076,7 @@ pvr_queue_signal_done_fences(struct pvr_queue *queue)
+ 
+ 			dma_fence_signal(job->done_fence);
+ 			pvr_job_release_pm_ref(job);
+-			atomic_dec(&queue->in_flight_job_count);
++			atomic_dec_and_wake_up(&queue->in_flight_job_count);
+ 		}
+ 	}
+ 
+@@ -1555,6 +1556,22 @@ void pvr_queue_kill(struct pvr_queue *queue)
+ 	queue->last_queued_job_scheduled_fence = NULL;
+ }
+ 
++/**
++ * pvr_queue_wait_idle() - Wait for the GPU to finish the jobs of a queue.
++ * @queue: The queue to wait for.
++ * @timeout: How long to wait, in jiffies.
++ *
++ * The queue must have been killed, so that it gets no more jobs.
++ *
++ * Return: The time left in jiffies, or 0 if the queue still has jobs.
++ */
++long pvr_queue_wait_idle(struct pvr_queue *queue, long timeout)
++{
++	return wait_var_event_timeout(&queue->in_flight_job_count,
++				      !atomic_read(&queue->in_flight_job_count),
++				      timeout);
++}
++
+ /**
+  * pvr_queue_destroy() - Destroy a queue.
+  * @queue: The queue to destroy.
+diff --git a/drivers/gpu/drm/imagination/pvr_queue.h b/drivers/gpu/drm/imagination/pvr_queue.h
+index 19c7952d2..8b159aa9f 100644
+--- a/drivers/gpu/drm/imagination/pvr_queue.h
++++ b/drivers/gpu/drm/imagination/pvr_queue.h
+@@ -158,6 +158,8 @@ struct pvr_queue *pvr_queue_create(struct pvr_context *ctx,
+ 
+ void pvr_queue_kill(struct pvr_queue *queue);
+ 
++long pvr_queue_wait_idle(struct pvr_queue *queue, long timeout);
++
+ void pvr_queue_destroy(struct pvr_queue *queue, bool cleanup_queue_entity);
+ 
+ void pvr_queue_process(struct pvr_queue *queue);
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared.h
+index fe54c1cad..068f2b551 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared.h
+@@ -93,6 +93,9 @@ struct rogue_fwif_cmd_geom_frag_shared {
+ 	u32 pr_buffer_fw_addr[ROGUE_FWIF_PRBUFFER_MAXSUPPORTED];
+ };
+ 
++/* Flag in rogue_fwif_cccb_ctl::started. */
++#define ROGUE_FWIF_CCCB_STARTED BIT(0)
++
+ /*
+  * Client Circular Command Buffer (CCCB) control structure.
+  * This is shared between the Server and the Firmware and holds byte offsets
+@@ -123,8 +126,12 @@ struct rogue_fwif_cccb_ctl {
+ 	/* Offset wrapping mask, total capacity in bytes of the CCB-1 */
+ 	u32 wrap_mask;
+ 
+-	/* Only used if SUPPORT_AGP is present. */
+-	u32 read_offset2;
++	/*
++	 * Offset of the last job that the firmware started, with
++	 * ROGUE_FWIF_CCCB_STARTED, or another value if it has not started any. 0 if
++	 * the firmware doesn't tell. This was read_offset2, only used with SUPPORT_AGP.
++	 */
++	u32 started;
+ 
+ 	/* Only used if SUPPORT_AGP4 is present. */
+ 	u32 read_offset3;
+diff --git a/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared_check.h b/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared_check.h
+index 59ef0a9aa..4ddc45575 100644
+--- a/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared_check.h
++++ b/drivers/gpu/drm/imagination/pvr_rogue_fwif_shared_check.h
+@@ -22,7 +22,7 @@ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, write_offset, 0);
+ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, read_offset, 4);
+ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, dep_offset, 8);
+ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, wrap_mask, 12);
+-OFFSET_CHECK(struct rogue_fwif_cccb_ctl, read_offset2, 16);
++OFFSET_CHECK(struct rogue_fwif_cccb_ctl, started, 16);
+ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, read_offset3, 20);
+ OFFSET_CHECK(struct rogue_fwif_cccb_ctl, read_offset4, 24);
+ SIZE_CHECK(struct rogue_fwif_cccb_ctl, 32);
+-- 
+2.47.3
+

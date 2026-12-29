@@ -49,7 +49,8 @@ Display (N/A in the wiki): no K1 series exists. On 2026-11-24 Zhi Long asked on
 the list ("drm/spacemit: K1 DPU and the K3 display series") about adding the K1
 to the K3 Saturn DPU driver; Cody Kang (2026-11-28) has no K1 plan and says
 "there are already people working with SpacemiT on that". The K3 display series
-is now at v4 (2026-11-29), and its clk patch was applied by Jerome Brunet.
+is now at v4 (2026-11-29), and its clk patch was applied by Jerome Brunet
+(both are in ../patchs-community-k3).
 
 GPU: no one has posted the powervr BVNC entry for 36.29.52.182; it is in
 ../patchs-enable-k1-bxe_2_32/03-pvr-bxe-2-32.

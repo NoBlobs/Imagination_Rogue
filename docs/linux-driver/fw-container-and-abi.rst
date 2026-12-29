@@ -206,7 +206,9 @@ Authoritative layouts live in ``pvr_rogue_fwif*.h`` and
    * - ``rogue_fwif_cccb_ctl`` (cCCB)
      - —
      - ``write_offset``, ``read_offset``, ``dep_offset``, ``wrap_mask``,
-       ``read_offset2..4``
+       ``started`` (``read_offset2`` in the original ABI: the last task given
+       to the hardware, which tells the driver what it can still cancel),
+       ``read_offset3..4``
    * - ``rogue_fwif_ccb_cmd_header``
      - ``0x28`` B
      - ``cmd_type`` (``0x2ABCxxxx``, bit 15 = task), ``cmd_size``,

@@ -1,0 +1,29 @@
+From 21dcb0f5f120a6de2789bd0f3ed5803448302e2e Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 09:27:58 -0300
+Subject: [PATCH] riscv: defconfig: Enable the SpacemiT UFS host driver
+
+The K3 Pico-ITX has its root filesystem on UFS, and the defconfig has no
+UFS at all, so a kernel built from it does not find the disk. Build the
+UFS core and the SpacemiT host driver in, to mount it without an initramfs.
+---
+ arch/riscv/configs/defconfig | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/riscv/configs/defconfig b/arch/riscv/configs/defconfig
+index ba4dd824a..8a761827b 100644
+--- a/arch/riscv/configs/defconfig
++++ b/arch/riscv/configs/defconfig
+@@ -251,6 +251,9 @@ CONFIG_MMC_SPI=y
+ CONFIG_MMC_DW=y
+ CONFIG_MMC_DW_STARFIVE=y
+ CONFIG_MMC_SUNXI=y
++CONFIG_SCSI_UFSHCD=y
++CONFIG_SCSI_UFSHCD_PLATFORM=y
++CONFIG_SCSI_UFS_SPACEMIT=y
+ CONFIG_RTC_CLASS=y
+ CONFIG_RTC_DRV_SUN6I=y
+ CONFIG_DMADEVICES=y
+-- 
+2.47.3
+
