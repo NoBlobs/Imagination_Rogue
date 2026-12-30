@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 14:10:00 -0300
+Subject: [PATCH] pco: Lower fsign with float comparisons
+
+O_FSIGN tests the sign bit as s32, so it returns -1.0 for -0.0 even when
+signed-zero preservation is not requested, and can misread stale upper
+bits on 16-bit floats. Lower nir_op_fsign unconditionally using float
+comparisons, and run pco_nir_lower_alu after pco_nir_opt so algebraic
+optimizations do not fold it back into nir_op_fsign.
+
+Fixes dEQP-VK.glsl.builtin.precision_fp16_storage16b.sign.* and
+dEQP-VK.spirv_assembly.instruction.*.float16.arithmetic_*.fsign*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c     |  1 +
+ src/imagination/pco/pco_nir_alu.c | 38 ++++++++++++++++++-------------
+ 2 files changed, 23 insertions(+), 16 deletions(-)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 00000000000..00000000000 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1734,6 +1734,7 @@ void pco_nir_post_process(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+    NIR_PASS(_, nir, nir_opt_dce);
+ 
+    pco_nir_opt(ctx, nir, data, false);
++   NIR_PASS(_, nir, pco_nir_lower_alu);
+ 
+    /* The algebraic optimizations can remove the extension of a small integer
+     * before it is used, so this has to come after them.
+diff --git a/src/imagination/pco/pco_nir_alu.c b/src/imagination/pco/pco_nir_alu.c
+index 00000000000..00000000000 100644
+--- a/src/imagination/pco/pco_nir_alu.c
++++ b/src/imagination/pco/pco_nir_alu.c
+@@ -28,13 +28,12 @@
+ static bool
+ pco_nir_lower_alu_instr(nir_builder *b, nir_alu_instr *alu, void *cb_data)
+ {
+-   if (!nir_alu_instr_is_signed_zero_inf_nan_preserve(alu))
+-      return false;
+-
+    uint32_t old_fp_math_ctrl = b->fp_math_ctrl;
+    switch (alu->op) {
+    case nir_op_fmax:
+    case nir_op_fmin:
++      if (!nir_alu_instr_is_signed_zero_inf_nan_preserve(alu))
++         break;
+       /* All hardware comparison instructions return false if any operand is NaN
+        * so a NaN check before is needed.
+        * Directly return the other operand if one of the operands is NaN,
+@@ -61,21 +60,28 @@ pco_nir_lower_alu_instr(nir_builder *b, nir_alu_instr *alu, void *cb_data)
+       return true;
+ 
+    case nir_op_fsign:
+-      /* Explicitly check for -0.0 as fsign requires that to be the result in
+-       * case the input is also -0.0.
++      /* O_FSIGN tests the sign bit as s32, so it returns -1.0 for -0.0 (even
++       * when signed-zero preservation is not requested) and can misread stale
++       * upper bits on 16-bit floats. Lower it with float comparisons to handle
++       * +0.0, -0.0, and 16-bit values accurately.
+        */
+-      if (!nir_alu_instr_is_signed_zero_preserve(alu))
+-         break;
+-
+       b->fp_math_ctrl = alu->fp_math_ctrl;
+       b->cursor = nir_after_instr(&alu->instr);
+-      nir_def *alu_src = nir_ssa_for_alu_src(b, alu, 0);
+-      nir_def *fsign_sz = nir_bcsel(b,
+-                                    nir_feq(b, alu_src, nir_imm_float(b, -0.0)),
+-                                    nir_imm_float(b, -0.0),
+-                                    &alu->def);
+-      alu->fp_math_ctrl &= ~nir_fp_preserve_signed_zero;
+-      nir_def_rewrite_uses_after(&alu->def, fsign_sz);
++      {
++         unsigned bit_size = alu->def.bit_size;
++         nir_def *alu_src = nir_ssa_for_alu_src(b, alu, 0);
++         nir_def *zero = nir_imm_floatN_t(b, 0.0, bit_size);
++         nir_def *one = nir_imm_floatN_t(b, 1.0, bit_size);
++         nir_def *neg_one = nir_imm_floatN_t(b, -1.0, bit_size);
++         nir_def *res = nir_bcsel(b,
++                                  nir_flt(b, alu_src, zero),
++                                  neg_one,
++                                  nir_bcsel(b,
++                                            nir_flt(b, zero, alu_src),
++                                            one,
++                                            alu_src));
++         nir_def_rewrite_uses_after(&alu->def, res);
++      }
+       b->fp_math_ctrl = old_fp_math_ctrl;
+       return true;
+ 
+-- 
+2.56.1

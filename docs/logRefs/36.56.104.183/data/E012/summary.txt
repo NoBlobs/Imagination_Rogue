@@ -1,0 +1,12 @@
+START 2026-12-30T13:21:50Z
+ICD: /home/thalles/egt/new.json
+END 2026-12-30T16:21:44Z elapsed=10794s
+     72 Crash
+     30 DeviceLost
+    299 Fail
+2518932 NotSupported
+ 695175 Pass
+      9 QualityWarning
+     26 Timeout
+FAIL_COUNT 436
+RESETS 44

@@ -16,3 +16,6 @@
 | [E009](E009-barriers-and-registers.md) | 2026-12-26 | Why compute jobs hung at a barrier, and why two copies of the CTS failed | Mesa, not the firmware: the tasks that wait at a barrier could use so many registers that the last one of their work-group never started. The BXE-2-32 has it too, from 36 registers. Fixed, with the copies of compressed images with layers or linear |
 | [E010](E010-display-and-desktops.md) | 2026-12-29 | Do games, compositors and desktops work on the display of the K3? | Yes, after fixes in Mesa, Linux and the firmware: fourteen patches of Mesa, one of `powervr`, and the power domains and the USB of the K3. 0 A.D. is still very slow, cause unknown |
 | [E011](E011-register-copies.md) | 2026-12-29 | Why did arithmetic and loop shaders spend time in `mbyp` copies, and how much faster are they without them? | NIR out-of-SSA virtual register copies plus a dead no-op check in `pco_ra.c`. Fixed in `patchs-performance/16-register-copies`: `mad 64` 264.9 -> 104.9 ms, `present-heavy` 6.8 -> 8.5 fps, 3000 random shaders and all suites pass |
+| [E012](E012-full-vulkan-cts.md) | 2026-12-30 | Full Vulkan CTS (`vk-default`, 3,214,543 cases) | 695,175 Pass (99.94% of executed), 2,518,932 NotSupported, 436 non-Pass (299 Fail, 72 Crash, 30 DeviceLost, 26 Timeout, 9 QW), 44 resets; 403 shared with BXE-2-32 |
+
+The raw data is in [data/](data/).

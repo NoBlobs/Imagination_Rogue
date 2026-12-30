@@ -90,7 +90,7 @@ diff --git a/src/imagination/pco/pco_nir_sync.c b/src/imagination/pco/pco_nir_sy
 index e94bf80..baaf13f 100644
 --- a/src/imagination/pco/pco_nir_sync.c
 +++ b/src/imagination/pco/pco_nir_sync.c
-@@ -702,6 +702,365 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
+@@ -702,6 +702,374 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
     return true;
  }
  
@@ -404,6 +404,15 @@ index e94bf80..baaf13f 100644
 +      new_def = lower_fs_ballot(b, intr->src[0].ssa);
 +      break;
 +
++   case nir_intrinsic_vote_any:
++      new_def = nir_ine_imm(b, lower_fs_ballot(b, intr->src[0].ssa), 0);
++      break;
++
++   case nir_intrinsic_vote_all:
++      new_def =
++         nir_ieq_imm(b, lower_fs_ballot(b, nir_inot(b, intr->src[0].ssa)), 0);
++      break;
++
 +   case nir_intrinsic_read_invocation:
 +   case nir_intrinsic_read_first_invocation:
 +   case nir_intrinsic_shuffle:
@@ -456,7 +465,7 @@ index e94bf80..baaf13f 100644
  bool pco_nir_lower_subgroups(nir_shader *shader)
  {
     if (shader->info.internal)
-@@ -710,6 +1069,13 @@ bool pco_nir_lower_subgroups(nir_shader *shader)
+@@ -710,6 +1078,13 @@ bool pco_nir_lower_subgroups(nir_shader *shader)
     assert(!shader->info.api_subgroup_size ||
            shader->info.api_subgroup_size == ROGUE_MAX_INSTANCES_PER_TASK);
  

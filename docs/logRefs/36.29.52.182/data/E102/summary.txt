@@ -1,0 +1,12 @@
+START 2026-12-30T10:24:27Z
+ICD: /usr/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
+END 2026-12-30T11:46:06Z
+     70 Crash
+      1 DeviceLost
+    298 Fail
+2518938 NotSupported
+ 695107 Pass
+      9 QualityWarning
+    120 Timeout
+FAIL_COUNT 498
+RESETS 0

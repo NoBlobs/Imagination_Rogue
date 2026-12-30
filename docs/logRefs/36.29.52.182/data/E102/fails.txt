@@ -1,0 +1,498 @@
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_excluded.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_excluded.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_included.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_included.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_excluded.method2.size_req_storage_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2_regions (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.general.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.general.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.transfer_dst_optimal.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.transfer_dst_optimal.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.transfer_dst_optimal.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2_regions (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.stride_extra_12.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.stride_extra_12.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.standard_stride.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_zero.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.glsl.builtin.precision_fp16_storage16b.sign.compute.vec2 (1 test failed. Check log for the details)
+QualityWarning dEQP-VK.pipeline.fast_linked_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage (Cached pipeline or stage did not hit the cache)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_649 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_435 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_699 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_593 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_961 (Incorrect multisampled rendering for color attachment 1, color attachment 2)
+QualityWarning dEQP-VK.pipeline.pipeline_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage (Cached pipeline or stage did not hit the cache)
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_0_unused_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_0_3_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_1_3_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_3_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_2_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.null_descriptor_set_in_monolithic_pipeline exit code -11
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_all_stages_link_time_opt (Fail)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.sample_mask_pipeline_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.dedicated_allocation.attachment_allocation.roll.45 (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_2.d32_sfloat_s8_uint.depth_zero_stencil_none_testing_depth_ignore_stencil_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_2.d32_sfloat_s8_uint.depth_zero_stencil_zero_testing_stencil_ignore_depth_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_4.d32_sfloat_s8_uint.depth_zero_stencil_zero_testing_depth_ignore_stencil_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.random.seed10 (Rendered color image is not correct)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_indirect_count_uint8 ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_uint16 ()
+Fail dEQP-VK.robustness.index_access.draw_indexed_2 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_2 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_count_2 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_pipeline_robustness_2_vert_frag (Fail)
+Fail dEQP-VK.robustness.index_access.draw_multi_indexed_2 (Fail)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_1.fsign_vert (Resource returned doesn't match with expected)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_4.fsign_frag (Resource returned doesn't match with expected)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.scalar.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std140.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std430.row_major_mat4 exit code -9
+Fail dEQP-VK.subgroups.vote.ext_shader_subgroup_vote.frag_helper.anyinvocationarb_uint_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_bvec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i16vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i8vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_int_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u16vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u8vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uvec3_fragment (Failed!)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_indirect exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_beginqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_indirect_endqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.draw_indirect_counter_resubmit exit code -11
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_excluded.method1.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_excluded.method2.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_excluded.method1.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_included.method2.size_req_other_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.general.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.stride_extra_4.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.stride_extra_4.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_extra_12.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+QualityWarning dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_4 (Sample count is greater than expected - sample mask test performed after sample counting)
+Fail dEQP-VK.glsl.builtin.precision_fp16_storage16b.sign.compute.vec3 (1 test failed. Check log for the details)
+Timeout dEQP-VK.pipeline.fast_linked_library.blend.dual_source.multi_attachments.a2r10g10b10_unorm_pack32 exit code -9
+Timeout dEQP-VK.pipeline.fast_linked_library.blend.dual_source.multi_attachments.r16g16b16a16_snorm exit code -9
+QualityWarning dEQP-VK.pipeline.fast_linked_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage_delayed_destroy (Cached pipeline or stage did not hit the cache)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_348 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_614 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_215 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_259 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_883 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_329 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_825 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_96 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_686 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.sample_mask_pipeline_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_526 (Incorrect multisampled rendering for color attachment 2)
+QualityWarning dEQP-VK.pipeline.pipeline_library.creation_feedback.graphics_tests.vertex_stage_fragment_stage_delayed_destroy (Cached pipeline or stage did not hit the cache)
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_0_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_used_trim_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_used_trim_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_used_trim_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_0_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_0_used_fast_lib exit code -11
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_pre_rasterization (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.dedicated_allocation.attachment_allocation.roll.45 (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.clear.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.clear.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.random.seed17_multiview (Rendered color image is not correct)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_0.draw_indexed.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_0.draw_multi_indexed.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_100.draw_indexed.oo_size ()
+Fail dEQP-VK.robustness.index_access.draw_multi_indexed_2_uint16 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_multi_indexed_pipeline_robustness_2_vert_frag (Fail)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.scalar.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std430.row_major_mat4_comp_access exit code -9
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_bvec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_f16vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i16vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i8vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_ivec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u64vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uint16_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uvec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.graphics.subgroupallequal_i64vec2 (Failed!)
+Fail dEQP-VK.texture.multisample.invalid_sample_index.sample_count_4 (Fail)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_indirect_beginqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_indirect_no_offset_array exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_beginqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_indirect_endqueryindexed_streamid_0 exit code -11
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_excluded.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_included.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_included.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_excluded.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_excluded.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_included.method2.size_req_storage_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.transfer_dst_optimal.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.transfer_dst_optimal.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.general.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2_regions (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+QualityWarning dEQP-VK.api.object_management.alloc_callback_fail.pipeline_layout_empty (Allocation callbacks not called)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.stride_extra_4.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.stride_extra_4.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_extra_12.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.glsl.builtin.precision_fp16_storage16b.sign.compute.vec4 (1 test failed. Check log for the details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_697 (Incorrect multisampled rendering for color attachment 1)
+Timeout dEQP-VK.pipeline.monolithic.blend.dual_source.multi_attachments.a2r10g10b10_unorm_pack32 exit code -9
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_348 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_614 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_435 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_736 (Incorrect multisampled rendering for color attachment 2)
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_0_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_used_trim_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_used_trim_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_used_trim_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_0_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_0_used_optimized_lib exit code -11
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_pre_rasterization_link_time_opt (Fail)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.depth_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.sample_mask_pipeline_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.clear.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.clear.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_2.d32_sfloat_s8_uint.depth_none_stencil_zero_testing_stencil_ignore_depth_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_4.d32_sfloat_s8_uint.depth_zero_stencil_none_testing_depth_ignore_stencil_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_4.d32_sfloat_s8_uint.depth_zero_stencil_zero_testing_stencil_ignore_depth_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.random.seed17 (Rendered color image is not correct)
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_100.draw_indexed_indirect.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_100.draw_multi_indexed.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_indirect_uint16 ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_uint8 ()
+Fail dEQP-VK.robustness.index_access.draw_indexed_2_uint16 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_2_uint16 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_count_2_uint16 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_pipeline_robustness_2_vert_frag (Fail)
+Fail dEQP-VK.robustness.index_access.draw_multi_indexed_2_uint8 (Fail)
+Fail dEQP-VK.spirv_assembly.instruction.compute.float16.arithmetic_1.fsign (Output does not match with expected results)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_1.fsign_frag (Resource returned doesn't match with expected)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.scalar.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std430.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.8bit.nested_structs_arrays_instance_arrays.12 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.8bit.scalar.18 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.8bit.scalar.78 exit code -9
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_bvec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_f16vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i16vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i8vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_ivec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u64vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uint64_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.graphics.subgroupallequal_vec4 (Failed!)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_endqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_no_offset_array exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_indirect_no_offset_array exit code -11
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_excluded.method2.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_excluded.method1.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_included.method1.size_req_other_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.general.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.transfer_dst_optimal.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.info.vulkan1p3_limits_validation.max_inline_uniform_total_size (fail)
+Fail dEQP-VK.api.info.vulkan1p4_limits_validation.general (fail)
+QualityWarning dEQP-VK.api.object_management.alloc_callback_fail.pipeline_layout_single (Allocation callbacks not called)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.standard_stride.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.standard_stride.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_extra_4.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_435 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_699 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_593 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_961 (Incorrect multisampled rendering for color attachment 1, color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.depth_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.sample_mask_pipeline_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_649 (Incorrect multisampled rendering for color attachment 1)
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_unused_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_unused_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_unused_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_0_2_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_1_2_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_1_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_1_used_fast_lib exit code -11
+QualityWarning dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.compare_link_times (Liking of one or more combinations took to long)
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_fragment (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.clear.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.clear.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_0.draw_indexed_indirect_count.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_100.draw_indexed_indirect_count.oo_size ()
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_2.fsign_vert (Resource returned doesn't match with expected)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_3.fsign_vert (Resource returned doesn't match with expected)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat3x4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4x3_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.scalar.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std140.row_major_mat4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std430.row_major_mat4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.8bit.all_per_block_buffers.46 exit code -9
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_f16vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i64vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_int16_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_ivec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u64vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uint8_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_vec3_fragment (Failed!)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_beginqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_indirect_endqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple.draw_indirect_counter_resubmit exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_indirect exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_endqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_no_offset_array exit code -11
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_included.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_excluded.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_excluded.method1.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency.ext_mem_flags_included.method2.size_req_storage_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_included.method1.size_req_storage_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2_regions (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.transfer_dst_optimal.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.general.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.general.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.general.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat_s8_uint.transfer_dst_optimal.64x64x2_tq_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.32x32x2_regions_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.transfer_dst_optimal.64x64x2_tq_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.standard_stride.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.standard_stride.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_extra_4.1_instance.vert_only.multiview.no_offset_no_draw_id (Color image comparison failed; check log for more details)
+Fail dEQP-VK.pipeline.fast_linked_library.empty_fs.masked_samples (Fail)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_526 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_348 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_614 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_215 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_259 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_883 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_329 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_825 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_96 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_686 (Incorrect multisampled rendering for color attachment 2)
+Timeout dEQP-VK.pipeline.pipeline_library.blend.dual_source.multi_attachments.r8g8b8a8_unorm exit code -9
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_unused_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_unused_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_unused_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_0_2_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_1_2_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_1_used_optimized_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_1_used_optimized_lib exit code -11
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_fragment_link_time_opt (Fail)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.depth_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.sample_mask_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.pipeline_library.multisample.z_export.sample_mask_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.attachment_allocation.roll.45 (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.dont_care.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.load.clear_draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_2.d32_sfloat_s8_uint.depth_zero_stencil_zero_testing_depth_ignore_stencil_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.depth_stencil_resolve.samples_4.d32_sfloat_s8_uint.depth_none_stencil_zero_testing_stencil_ignore_depth_aspect (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.random.seed80 (Rendered color image is not correct)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.attachment_allocation.roll.45 (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.clear.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.clear.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_indirect_count_uint16 ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_indexed_indirect_uint8 ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_multi_indexed_uint16 ()
+Fail dEQP-VK.robustness.index_access.draw_indexed_2_uint8 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_2_uint8 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_count_2_uint8 (Fail)
+Fail dEQP-VK.robustness.index_access.draw_indexed_indirect_count_pipeline_robustness_2_vert_frag (Fail)
+Fail dEQP-VK.spirv_assembly.instruction.compute.float16.arithmetic_4.fsign (Output does not match with expected results)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_4.fsign_vert (Resource returned doesn't match with expected)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat3x4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4x3_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std140.row_major_mat4_comp_access exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.all_per_block_buffers.22 exit code -9
+DeviceLost dEQP-VK.subgroups.vote.ext_shader_subgroup_vote.frag_helper.allinvocationsarb_uint_fragment (vk.waitForFences(device, 1u, &fence, VK_TRUE, timeoutNanos): VK_ERROR_DEVICE_LOST at vkCmdUtil.cpp:296)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupall_uint_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_float16_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i64vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_int64_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u16vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u8vec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uint_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_vec4_fragment (Failed!)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_indirect_no_offset_array exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency_indirect_beginqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_indirect exit code -11
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding.ext_mem_flags_excluded.method2.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_aliased.ext_mem_flags_excluded.method1.size_req_other_usage_bits exit code -9
+Timeout dEQP-VK.api.buffer_memory_requirements.create_sparse_binding_sparse_residency_sparse_aliased.ext_mem_flags_excluded.method2.size_req_other_usage_bits exit code -9
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.general.32x32x2_regions_img2img (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d16_unorm.transfer_dst_optimal.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d24_unorm_s8_uint.general.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.d32_sfloat.transfer_dst_optimal.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2 (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.api.copy_and_blit.core.use_after_copy.x8_d24_unorm_pack32.general.32x32x2_img2img_msaa (Unexpected output in color buffer; check log for details -- at vktApiUseAfterCopyTests.cpp:1730)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.16_draws.stride_extra_12.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.max_draws.stride_extra_12.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.standard_stride.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+Fail dEQP-VK.draw.renderpass.multi_draw.overlapping.normal.one_draw.stride_zero.1_instance.vert_only.multiview.no_offset (Color image comparison failed; check log for more details)
+QualityWarning dEQP-VK.fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_2 (Sample count is greater than expected - sample mask test performed after sample counting)
+Fail dEQP-VK.glsl.builtin.precision_fp16_storage16b.sign.compute.scalar (1 test failed. Check log for the details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_348 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.dynamic_rendering.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d24_unorm_s8_uint.random_614 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_renderpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint.random_435 (Incorrect multisampled rendering for color attachment 1)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r32g32b32a32_uint_d16_unorm.random_736 (Incorrect multisampled rendering for color attachment 2)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.depth_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.sample_mask_dynamic_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.fast_linked_library.multisample.z_export.sample_mask_static_atc_dynamic_rendering (Unexpected color, depth or stencil result; check log for details)
+Fail dEQP-VK.pipeline.monolithic.multisample.multisampled_render_to_single_sampled.multi_subpass.r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_s8_uint.random_697 (Incorrect multisampled rendering for color attachment 1)
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_0_unused_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_1_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_2_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.set_3_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_0_3_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_1_3_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_2_3_used_fast_lib exit code -11
+Crash dEQP-VK.pipeline.pipeline_library.graphics_library.misc.always_null_set_layout.sets_3_2_used_fast_lib exit code -11
+Fail dEQP-VK.pipeline.pipeline_library.graphics_library.misc.other.view_index_from_device_index_in_all_stages (Fail)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.depth_attachment_stencil_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d24_unorm_s8_uint.stencil_attachment_depth_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.depth_attachment_stencil_aspect.dont_care.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.graphics_pipeline_library.suballocation.ignore_ds_aspect.d32_sfloat_s8_uint.stencil_attachment_depth_aspect.load.draw (Result verification failed)
+Fail dEQP-VK.renderpasses.dynamic_rendering.primary_cmd_buff.random.seed51_multiview (Rendered color image is not correct)
+Fail dEQP-VK.robustness.bind_index_buffer2.offset_0.draw_indexed_indirect.oo_size ()
+Fail dEQP-VK.robustness.bind_index_buffer2.type.draw_multi_indexed_uint8 ()
+Fail dEQP-VK.spirv_assembly.instruction.compute.float16.arithmetic_2.fsign (Output does not match with expected results)
+Fail dEQP-VK.spirv_assembly.instruction.compute.float16.arithmetic_3.fsign (Output does not match with expected results)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_2.fsign_frag (Resource returned doesn't match with expected)
+Fail dEQP-VK.spirv_assembly.instruction.graphics.float16.arithmetic_3.fsign_frag (Resource returned doesn't match with expected)
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.scalar.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std140.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_array.std430.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.scalar.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat3x4_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std140.row_major_mat4x3_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat3x4 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.3_level_unsized_array.std430.row_major_mat4x3 exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.basic_unsized_array.std140.row_major_mat4_comp_access_store_cols exit code -9
+Timeout dEQP-VK.ssbo.phys.layout.random.16bit.scalar.78 exit code -9
+Fail dEQP-VK.subgroups.vote.ext_shader_subgroup_vote.frag_helper.allinvocationsequalarb_bool_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_bool_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_float_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_i64vec4_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_int8_t_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u16vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_u8vec3_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupallequal_uvec2_fragment (Failed!)
+Fail dEQP-VK.subgroups.vote.frag_helper.subgroupany_uint_fragment (Failed!)
+Fail dEQP-VK.texture.multisample.invalid_sample_index.sample_count_2 (Fail)
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_endqueryindexed_streamid_0 exit code -11
+Crash dEQP-VK.transform_feedback.simple.backward_dependency_no_offset_array exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.backward_dependency exit code -11
+Crash dEQP-VK.transform_feedback.simple_fast_gpl.draw_indirect_counter_resubmit exit code -11
+Crash dEQP-VK.transform_feedback.simple_optimized_gpl.backward_dependency_indirect_beginqueryindexed_streamid_0 exit code -11

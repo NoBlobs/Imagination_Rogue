@@ -1,0 +1,870 @@
+[    0.000000] Booting Linux on hartid 0
+[    0.000000] Linux version 7.4.0-k1-gpu (@DT0559CDCDTN) (riscv64-linux-gnu-gcc (Debian 16.2.0-9) 16.2.0, GNU ld (GNU Binutils for Debian) 2.47.50.20261212) #2 SMP PREEMPT_DYNAMIC Tue Dec 29 21:25:10 UTC 2026
+[    0.000000] Machine model: Banana Pi BPI-F3
+[    0.000000] SBI specification v3.0 detected
+[    0.000000] SBI implementation ID=0x1 Version=0x10009
+[    0.000000] SBI TIME extension detected
+[    0.000000] SBI IPI extension detected
+[    0.000000] SBI RFENCE extension detected
+[    0.000000] SBI SRST extension detected
+[    0.000000] SBI DBCN extension detected
+[    0.000000] SBI FWFT extension detected
+[    0.000000] earlycon: sbi0 I/O:0x0 (options '')
+[    0.000000] printk: legacy bootconsole [sbi0] enabled
+[    0.000000] efi: EFI v2.11 by Das U-Boot
+[    0.000000] efi: RTPROP=0x47ffc5040 SMBIOS 3.0=0x7e82f000 INITRD=0x47ffa8040 MEMRESERVE=0x47ffa7040 
+[    0.000000] Reserved memory: created DMA memory pool at 0x000000002ff40000, size 768 KiB
+[    0.000000] OF: reserved mem: initialized node dpu-reserved@2ff40000, compatible id shared-dma-pool
+[    0.000000] OF: reserved mem: 0x000000002ff40000..0x000000002fffffff (768 KiB) nomap non-reusable dpu-reserved@2ff40000
+[    0.000000] SBI HSM extension detected
+[    0.000000] riscv: base ISA extensions abcdfimv
+[    0.000000] riscv: ELF capabilities abcdfimv
+[    0.000000] Ticket spinlock: enabled
+[    0.000000] Zone ranges:
+[    0.000000]   DMA32    [mem 0x0000000000000000-0x00000000ffffffff]
+[    0.000000]   Normal   [mem 0x0000000100000000-0x000000047fffffff]
+[    0.000000] Movable zone start for each node
+[    0.000000] Early memory node ranges
+[    0.000000]   node   0: [mem 0x0000000000000000-0x000000000007ffff]
+[    0.000000]   node   0: [mem 0x0000000000080000-0x000000002ff3ffff]
+[    0.000000]   node   0: [mem 0x000000002ff40000-0x000000002fffffff]
+[    0.000000]   node   0: [mem 0x0000000030000000-0x000000007e82efff]
+[    0.000000]   node   0: [mem 0x000000007e82f000-0x000000007e82ffff]
+[    0.000000]   node   0: [mem 0x000000007e830000-0x000000007f738fff]
+[    0.000000]   node   0: [mem 0x000000007f739000-0x000000007f73afff]
+[    0.000000]   node   0: [mem 0x000000007f73b000-0x000000007f7fffff]
+[    0.000000]   node   0: [mem 0x000000007f800000-0x000000007fffffff]
+[    0.000000]   node   0: [mem 0x0000000100000000-0x000000047fbfffff]
+[    0.000000]   node   0: [mem 0x000000047fc00000-0x000000047fc00fff]
+[    0.000000]   node   0: [mem 0x000000047fc01000-0x000000047ffc4fff]
+[    0.000000]   node   0: [mem 0x000000047ffc5000-0x000000047ffc5fff]
+[    0.000000]   node   0: [mem 0x000000047ffc6000-0x000000047ffc6fff]
+[    0.000000]   node   0: [mem 0x000000047ffc7000-0x000000047ffe8fff]
+[    0.000000]   node   0: [mem 0x000000047ffe9000-0x000000047fffffff]
+[    0.000000] Initmem setup node 0 [mem 0x0000000000000000-0x000000047fffffff]
+[    0.000000] percpu: Embedded 32 pages/cpu s90840 r8192 d32040 u131072
+[    0.000000] pcpu-alloc: s90840 r8192 d32040 u131072 alloc=32*4096
+[    0.000000] pcpu-alloc: [0] 0 [0] 1 [0] 2 [0] 3 [0] 4 [0] 5 [0] 6 [0] 7 
+[    0.000000] Kernel command line: BOOT_IMAGE=/boot/vmlinuz-7.4.0-k1-gpu console=tty0 root=UUID=5b7dac9d-e8ec-406c-9684-0a0eb3320ffa rootwait rootfstype=ext4 earlyprintk clk_ignore_unused pd_ignore_unused swiotlb=65536 workqueue.default_affinity_scope=system console=ttyS0,115200 earlycon=sbi modprobe.blacklist=powervr
+[    0.000000] Unknown kernel command line parameters "earlyprintk", will be passed to user space.
+[    0.000000] printk: log buffer data + meta data: 131072 + 458752 = 589824 bytes
+[    0.000000] Dentry cache hash table entries: 2097152 (order: 12, 16777216 bytes, linear)
+[    0.000000] Inode-cache hash table entries: 1048576 (order: 11, 8388608 bytes, linear)
+[    0.000000] software IO TLB: area num 8.
+[    0.000000] software IO TLB: mapped [mem 0x000000007682f000-0x000000007e82f000] (128MB)
+[    0.000000] Built 1 zonelists, mobility grouping on.  Total pages: 4194304
+[    0.000000] mem auto-init: stack:all(zero), heap alloc:off, heap free:off
+[    0.000000] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=8, Nodes=1
+[    0.000000] Dynamic Preempt: lazy
+[    0.000000] rcu: Preemptible hierarchical RCU implementation.
+[    0.000000] rcu: 	RCU event tracing is enabled.
+[    0.000000] rcu: 	RCU restricting CPUs from NR_CPUS=256 to nr_cpu_ids=8.
+[    0.000000] 	Trampoline variant of Tasks RCU enabled.
+[    0.000000] 	Tracing variant of Tasks RCU enabled.
+[    0.000000] rcu: RCU calculated value of scheduler-enlistment delay is 25 jiffies.
+[    0.000000] rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=8
+[    0.000000] RCU Tasks: Setting shift to 3 and lim to 1 rcu_task_cb_adjust=1 rcu_task_cpu_ids=8.
+[    0.000000] NR_IRQS: 64, nr_irqs: 64, preallocated irqs: 0
+[    0.000000] riscv-intc: 64 local interrupts mapped
+[    0.000000] riscv: providing IPIs using SBI IPI extension
+[    0.000000] rcu: srcu_init: Setting srcu_struct sizes based on contention.
+[    0.000000] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 7645041785100000 ns
+[    0.000000] clocksource: riscv_clocksource: mask: 0xffffffffffffffff max_cycles: 0x588fe9dc0, max_idle_ns: 440795202592 ns
+[    0.000002] sched_clock: 64 bits at 24MHz, resolution 41ns, wraps every 4398046511097ns
+[    0.008115] riscv-timer: Timer interrupt in S-mode is available via sstc extension
+[    0.017290] Console: colour dummy device 80x25
+[    0.020363] printk: legacy console [tty0] enabled
+[    0.027656] Calibrating delay loop (skipped), value calculated using timer frequency.. 48.00 BogoMIPS (lpj=96000)
+[    0.035528] pid_max: default: 32768 minimum: 301
+[    0.041279] landlock: Up and running.
+[    0.044689] Mount-cache hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    0.051693] Mountpoint-cache hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    0.060713] VFS: Finished mounting rootfs on nullfs
+[    0.072836] riscv: ELF compat mode unsupported
+[    0.072913] ASID allocator using 16 bits (65536 entries)
+[    0.080377] rcu: Hierarchical SRCU implementation.
+[    0.084828] rcu: 	Max phase no-delay instances is 1000.
+[    0.090953] Timer migration: 1 hierarchy levels; 8 children per group; 1 crossnode level
+[    0.099640] Remapping and enabling EFI services.
+[    0.104589] smp: Bringing up secondary CPUs ...
+[    0.127312] smp: Brought up 1 node, 8 CPUs
+[    0.129994] Memory: 16261148K/16777216K available (13035K kernel code, 5949K rwdata, 6144K rodata, 2553K init, 487K bss, 509200K reserved, 0K cma-reserved)
+[    0.145168] devtmpfs: initialized
+[    0.167292] posixtimers hash table entries: 4096 (order: 4, 65536 bytes, linear)
+[    0.172498] futex hash table entries: 2048 (131072 bytes on 1 NUMA nodes, total 128 KiB, linear).
+[    0.184441] DMI: SMBIOS 3.7.0 present.
+[    0.185469] DMI: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[    0.195435] DMI: Memory slots populated: 0/0
+[    0.201282] NET: Registered PF_NETLINK/PF_ROUTE protocol family
+[    0.207783] DMA: preallocated 2048 KiB GFP_KERNEL pool for atomic allocations
+[    0.213806] DMA: preallocated 2048 KiB GFP_KERNEL|GFP_DMA32 pool for atomic allocations
+[    0.221098] audit: initializing netlink subsys (disabled)
+[    0.227393] audit: type=2000 audit(0.172:1): state=initialized audit_enabled=0 res=1
+[    0.228990] thermal_sys: Registered thermal governor 'step_wise'
+[    0.234587] cpuidle: using governor menu
+[    0.259662] /soc/multimedia-bus/hdmi@c0400500: Fixed dependency cycle(s) with /soc/multimedia-bus
+[    0.265936] /soc/multimedia-bus: Fixed dependency cycle(s) with /soc/multimedia-bus/hdmi@c0400500
+[    0.311264] HugeTLB: registered 64.0 KiB page size, pre-allocated 0 pages
+[    0.315307] HugeTLB: 0 KiB vmemmap can be freed for a 64.0 KiB page
+[    0.321638] HugeTLB: registered 2.00 MiB page size, pre-allocated 0 pages
+[    0.328504] HugeTLB: 28 KiB vmemmap can be freed for a 2.00 MiB page
+[    0.338138] ACPI: Interpreter disabled.
+[    0.340500] iommu: Default domain type: Translated
+[    0.344068] iommu: DMA domain TLB invalidation policy: strict mode
+[    0.358802] SCSI subsystem initialized
+[    0.360390] libata version 3.00 loaded.
+[    0.360942] usbcore: registered new interface driver usbfs
+[    0.365426] usbcore: registered new interface driver hub
+[    0.370825] usbcore: registered new device driver usb
+[    0.377222] efivars: Registered efivars operations
+[    0.382043] Advanced Linux Sound Architecture Driver Initialized.
+[    0.390077] vgaarb: loaded
+[    0.391656] clocksource: Switched to clocksource riscv_clocksource
+[    0.427160] pnp: PnP ACPI: disabled
+[    0.428849] NET: Registered PF_INET protocol family
+[    0.434081] IP idents hash table entries: 262144 (order: 9, 2097152 bytes, linear)
+[    0.501211] tcp_listen_portaddr_hash hash table entries: 8192 (order: 5, 131072 bytes, linear)
+[    0.507564] TCP established hash table entries: 131072 (order: 8, 1048576 bytes, linear)
+[    0.518824] TCP bind hash table entries: 65536 (order: 9, 2097152 bytes, linear)
+[    0.531400] TCP: Hash tables configured (established 131072 bind 65536)
+[    0.535710] UDP hash table entries: 8192 (order: 7, 524288 bytes, linear)
+[    0.544047] NET: Registered PF_UNIX/PF_LOCAL protocol family
+[    0.549800] RPC: Registered named UNIX socket transport module.
+[    0.554031] RPC: Registered udp transport module.
+[    0.558784] RPC: Registered tcp transport module.
+[    0.563394] RPC: Registered tcp-with-tls transport module.
+[    0.568940] RPC: Registered tcp NFSv4.1 backchannel transport module.
+[    0.591700] cpu1: scalar unaligned word access speed is 7.15x byte access speed (fast)
+[    0.591705] cpu2: scalar unaligned word access speed is 9.09x byte access speed (fast)
+[    0.591701] cpu0: scalar unaligned word access speed is 9.24x byte access speed (fast)
+[    0.591751] cpu3: scalar unaligned word access speed is 10.27x byte access speed (fast)
+[    0.591760] cpu7: scalar unaligned word access speed is 10.11x byte access speed (fast)
+[    0.591788] cpu6: scalar unaligned word access speed is 5.66x byte access speed (fast)
+[    0.591790] cpu5: scalar unaligned word access speed is 5.59x byte access speed (fast)
+[    0.591801] cpu4: scalar unaligned word access speed is 8.65x byte access speed (fast)
+[    0.690152] cpu2: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690180] cpu0: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690260] cpu4: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690293] cpu5: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690356] cpu1: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690429] cpu6: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.690445] cpu7: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.708098] cpu3: vector unaligned word access speed is 0.01x byte access speed (slow)
+[    0.751812] PCI: CLS 0 bytes, default 64
+[    0.755805] NET: Registered PF_INET6 protocol family
+[    0.763817] Segment Routing with IPv6
+[    0.764783] In-situ OAM (IOAM) with IPv6
+[    0.769536] Unpacking initramfs...
+[    0.772558] Initialise system trusted keyrings
+[    0.777584] workingset: timestamp_bits=46 (anon: 41) max_order=22 bucket_order=0 (anon: 0)
+[    0.786632] Key type nfs_keyring registered
+[    0.790287] NFS: Registering the id_resolver key type
+[    0.794454] Key type id_resolver registered
+[    0.798526] Key type id_legacy registered
+[    0.802674] nfs4filelayout_init: NFSv4 File Layout Driver Registering...
+[    0.809380] nfs4flexfilelayout_init: NFSv4 Flexfile Layout Driver Registering...
+[    0.817604] 9p: Installing v9fs 9p2000 file system support
+[    0.823099] Key type asymmetric registered
+[    0.826567] Asymmetric key parser 'x509' registered
+[    0.831690] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 244)
+[    0.839868] io scheduler mq-deadline registered
+[    0.843535] io scheduler kyber registered
+[    0.847799] io scheduler bfq registered
+[    0.864066] riscv-plic: interrupt-controller@e0000000: mapped 160 interrupts with 8 handlers for 16 contexts.
+[    1.116569] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled
+[    1.157766] loop: module loaded
+[    1.168192] e1000e: Intel(R) PRO/1000 Network Driver
+[    1.170340] e1000e: Copyright(c) 1999 - 2015 Intel Corporation.
+[    1.180275] usbcore: registered new interface driver uas
+[    1.182978] usbcore: registered new interface driver usb-storage
+[    1.189672] mousedev: PS/2 mouse device common for all mice
+[    1.239381] mmc0: SDHCI controller on d4281000.mmc [d4281000.mmc] using ADMA
+[    1.248144] [drm] Initialized simpledrm 1.0.0 for simple-framebuffer.0 on minor 0
+[    1.338869] Console: switching to colour frame buffer device 240x67
+[    1.371585] mmc0: new HS400 Enhanced strobe MMC card at address 0001
+[    1.374021] mmcblk0: mmc0:0001 A3V012 116 GiB
+[    1.385629]  mmcblk0: p1 p2 p3 p4 p5 p6 p7 p8 p9
+[    1.391531] mmcblk0boot0: mmc0:0001 A3V012 4.00 MiB
+[    1.397426] mmcblk0boot1: mmc0:0001 A3V012 4.00 MiB
+[    1.403391] mmcblk0rpmb: mmc0:0001 A3V012 16.0 MiB, chardev (242:0)
+[    1.452729] simple-framebuffer simple-framebuffer.0: [drm] fb0: simpledrmdrmfb frame buffer device
+[    1.462638] usbcore: registered new interface driver usbhid
+[    1.467495] usbhid: USB HID core driver
+[    1.473284] riscv-pmu-sbi: SBI PMU extension is available
+[    1.476880] riscv-pmu-sbi: 16 firmware and 18 hardware counters
+[    1.493311] NET: Registered PF_PACKET protocol family
+[    1.495904] 9pnet: Installing 9P2000 support
+[    1.500361] Key type dns_resolver registered
+[    1.541552] printk: legacy bootconsole [sbi0] disabled
+[    1.546302] Loading compiled-in X.509 certificates
+[    1.628533] printk: console [ttyS0] disabled
+[    1.630100] d4017000.serial: ttyS0 MMIO32:0x00000000d4017000 (irq = 15, base_baud = 907421) is a XScale
+[    1.631202] printk: console [ttyS0] enabled
+[    1.638171] /soc/i2c@d401d800/pmic@41: Fixed dependency cycle(s) with /soc/i2c@d401d800/pmic@41/regulators/buck5
+[    1.937161] spacemit-p1-rtc spacemit-p1-rtc.2.auto: registered as rtc0
+[    1.938470] spacemit-p1-rtc spacemit-p1-rtc.2.auto: hctosys: unable to read the hardware clock
+[    1.950196] sdhci-spacemit d4280000.mmc: Got CD GPIO
+[    1.983807] mmc1: SDHCI controller on d4280000.mmc [d4280000.mmc] using ADMA
+[    1.986209] spacemit-k1-pcie ca400000.pcie: host bridge /soc/pcie-bus/pcie@ca400000 ranges:
+[    1.986383] spacemit-k1-pcie ca400000.pcie:       IO 0x009f002000..0x009f101fff -> 0x0000000000
+[    1.986457] spacemit-k1-pcie ca400000.pcie:      MEM 0x0090000000..0x009effffff -> 0x0090000000
+[    1.986453] spacemit-k1-pcie ca800000.pcie: host bridge /soc/pcie-bus/pcie@ca800000 ranges:
+[    1.986608] spacemit-k1-pcie ca800000.pcie:       IO 0x00b7002000..0x00b7101fff -> 0x0000000000
+[    1.986706] spacemit-k1-pcie ca800000.pcie:      MEM 0x00a0000000..0x00afffffff -> 0x00a0000000
+[    1.986783] spacemit-k1-pcie ca800000.pcie:      MEM 0x00b0000000..0x00b6ffffff -> 0x00b0000000
+[    1.989987] at24 2-0050: 256 byte 24c02 EEPROM, read-only
+[    2.089824] spacemit-k1-pcie ca400000.pcie: iATU: unroll T, 8 ob, 8 ib, align 4K, limit 4G
+[    2.090297] spacemit-k1-pcie ca800000.pcie: iATU: unroll T, 8 ob, 8 ib, align 4K, limit 4G
+[    2.334760] clk: Not disabling unused clocks
+[    2.334862] PM: genpd: Not disabling unused power domains
+[    2.334916] ALSA device list:
+[    2.334942]   No soundcards found.
+[    2.688302] Freeing initrd memory: 15292K
+[    3.063644] spacemit-k1-pcie ca400000.pcie: Device found, but not active
+[    3.063980] spacemit-k1-pcie ca400000.pcie: PCI host bridge to bus 0001:00
+[    3.064033] pci_bus 0001:00: root bus resource [bus 00-ff]
+[    3.065588] pci_bus 0001:00: root bus resource [io  0x0000-0xfffff]
+[    3.067796] pci_bus 0001:00: root bus resource [mem 0x90000000-0x9effffff]
+[    3.069829] pci 0001:00:00.0: [1e5d:3003] type 01 class 0x060400 PCIe Root Port
+[    3.071564] pci 0001:00:00.0: BAR 0 [mem 0x00000000-0x000fffff]
+[    3.073457] pci 0001:00:00.0: BAR 1 [mem 0x00000000-0x000fffff]
+[    3.075221] pci 0001:00:00.0: PCI bridge to [bus 01-ff]
+[    3.077114] pci 0001:00:00.0:   bridge window [io  0x0000-0x0fff]
+[    3.078834] pci 0001:00:00.0:   bridge window [mem 0x00000000-0x000fffff]
+[    3.079810] spacemit-k1-pcie ca800000.pcie: Device found, but not active
+[    3.080567] pci 0001:00:00.0:   bridge window [mem 0x00000000-0x000fffff 64bit pref]
+[    3.083969] pci 0001:00:00.0: supports D1
+[    3.085710] pci 0001:00:00.0: PME# supported from D0 D1 D3hot D3cold
+[    3.090525] pci 0001:00:00.0: BAR 0 [mem 0x90000000-0x900fffff]: assigned
+[    3.090687] spacemit-k1-pcie ca800000.pcie: PCI host bridge to bus 0002:00
+[    3.092374] pci 0001:00:00.0: BAR 1 [mem 0x90100000-0x901fffff]: assigned
+[    3.094025] pci_bus 0002:00: root bus resource [bus 00-ff]
+[    3.095715] pci 0001:00:00.0: PCI bridge to [bus 01-ff]
+[    3.097392] pci_bus 0002:00: root bus resource [io  0x100000-0x1fffff] (bus address [0x0000-0xfffff])
+[    3.099083] pci_bus 0001:00: resource 4 [io  0x0000-0xfffff]
+[    3.100801] pci_bus 0002:00: root bus resource [mem 0xa0000000-0xafffffff pref]
+[    3.102516] pci_bus 0001:00: resource 5 [mem 0x90000000-0x9effffff]
+[    3.104253] pci_bus 0002:00: root bus resource [mem 0xb0000000-0xb6ffffff]
+[    3.107839] pci 0002:00:00.0: [1e5d:3003] type 01 class 0x060400 PCIe Root Port
+[    3.109610] pci 0002:00:00.0: BAR 0 [mem 0x00000000-0x000fffff]
+[    3.111368] pci 0002:00:00.0: BAR 1 [mem 0x00000000-0x000fffff]
+[    3.113165] pci 0002:00:00.0: PCI bridge to [bus 01-ff]
+[    3.114897] pci 0002:00:00.0:   bridge window [io  0x100000-0x100fff]
+[    3.116661] pci 0002:00:00.0:   bridge window [mem 0x00000000-0x000fffff]
+[    3.118410] pci 0002:00:00.0:   bridge window [mem 0x00000000-0x000fffff 64bit pref]
+[    3.120237] pci 0002:00:00.0: supports D1
+[    3.121958] pci 0002:00:00.0: PME# supported from D0 D1 D3hot D3cold
+[    3.126646] pci 0002:00:00.0: BAR 0 [mem 0xb0000000-0xb00fffff]: assigned
+[    3.127191] pcieport 0001:00:00.0: PME: Signaling with IRQ 23
+[    3.128441] pci 0002:00:00.0: BAR 1 [mem 0xb0100000-0xb01fffff]: assigned
+[    3.131777] pci 0002:00:00.0: PCI bridge to [bus 01-ff]
+[    3.133454] pci_bus 0002:00: resource 4 [io  0x100000-0x1fffff]
+[    3.135137] pci_bus 0002:00: resource 5 [mem 0xa0000000-0xafffffff pref]
+[    3.136874] pci_bus 0002:00: resource 6 [mem 0xb0000000-0xb6ffffff]
+[    3.139257] pcieport 0002:00:00.0: PME: Signaling with IRQ 24
+[    3.143086] Freeing unused kernel image (initmem) memory: 2552K
+[    3.148258] Checked W+X mappings: passed, no W+X pages found
+[    3.150040] Run /init as init process
+[    3.151798]   with arguments:
+[    3.151811]     /init
+[    3.151816]     earlyprintk
+[    3.151820]   with environment:
+[    3.151823]     HOME=/
+[    3.151827]     TERM=linux
+[    3.175793] systemd[1]: System time advanced to built-in epoch: Wed 2026-11-11 12:06:54 UTC
+[    3.587404] systemd[1]: Successfully made /usr/ read-only.
+[    4.267757] systemd[1]: systemd 262.2-1-arch running in system mode (+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE)
+[    4.271956] systemd[1]: Detected architecture riscv64.
+[    4.273855] systemd[1]: Running in initrd.
+[    4.324440] systemd[1]: Hostname set to <k1-16g-emmc-arch-mainline>.
+[    4.392533] systemd[1]: bpf-restrict-fs: BPF LSM hook not enabled in the kernel, BPF LSM not supported.
+[    4.632421] systemd[1]: Queued start job for default target Initrd Default Target.
+[    4.657829] systemd[1]: Started Dispatch Password Requests to Console Directory Watch.
+[    4.683912] systemd[1]: Expecting device /dev/disk/by-uuid/5b7dac9d-e8ec-406c-9684-0a0eb3320ffa...
+[    4.707875] systemd[1]: Expecting device /dev/disk/by-uuid/74FC-56D2...
+[    4.728093] systemd[1]: Reached target Initrd /usr File System.
+[    4.748073] systemd[1]: Reached target Path Units.
+[    4.768065] systemd[1]: Reached target Slice Units.
+[    4.788060] systemd[1]: Reached target Swaps.
+[    4.808078] systemd[1]: Reached target Timer Units.
+[    4.828597] systemd[1]: Listening on Journal Socket (/dev/log).
+[    4.848617] systemd[1]: Listening on Journal Sockets.
+[    4.868390] systemd[1]: Listening on udev Kernel Socket.
+[    4.888828] systemd[1]: Listening on udev Varlink Socket.
+[    4.908033] systemd[1]: Reached target Socket Units.
+[    4.924378] systemd[1]: Create List of Static Device Nodes skipped, unmet condition check ConditionFileNotEmpty=/lib/modules/7.4.0-k1-gpu/modules.devname
+[    4.928004] systemd[1]: Early Battery Level Check skipped, unmet condition check ConditionDirectoryNotEmpty=/sys/class/power_supply
+[    4.948704] systemd[1]: Starting Journal Service...
+[    4.964802] systemd[1]: Load Kernel Modules skipped, no trigger condition checks were met.
+[    4.969865] systemd[1]: TPM PCR NvPCR Initialization Separator skipped, unmet condition check ConditionSecurity=measured-os
+[    4.971821] systemd[1]: TPM PCR OS Separator skipped, unmet condition check ConditionSecurity=measured-os
+[    4.976270] systemd[1]: TPM PCR Barrier (initrd) skipped, unmet condition check ConditionSecurity=measured-os
+[    4.985123] systemd[1]: Starting Apply Kernel Variables...
+[    5.030920] systemd[1]: Starting Create Static Device Nodes in /dev gracefully...
+[    5.052220] systemd[1]: Starting Virtual Console Setup...
+[    5.077805] systemd[1]: Finished Apply Kernel Variables.
+[    5.111036] systemd-journald[162]: Collecting audit messages is disabled.
+[    5.135396] systemd[1]: Finished Virtual Console Setup.
+[    5.157563] systemd[1]: Starting dracut ask for additional cmdline parameters...
+[    5.203506] systemd[1]: Started Journal Service.
+[    7.508838] mmp-pdma d4000000.dma-controller: initialized 16 channels
+[    8.311663] random: crng init done
+[    8.409576] EXT4-fs (mmcblk0p6): mounted filesystem 5b7dac9d-e8ec-406c-9684-0a0eb3320ffa ro with ordered data mode. Quota mode: disabled.
+[    9.241091] systemd-journald[162]: Received SIGTERM from PID 1 (systemd).
+[    9.391749] systemd[1]: System time advanced to timestamp on /var/lib/systemd/timesync/clock: Wed 2026-12-30 10:35:38 UTC
+[   10.167741] systemd[1]: systemd 263-1-arch running in system mode (+PAM +AUDIT -SELINUX +APPARMOR -IMA +IPE +SMACK +SECCOMP +GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 +KMOD +LIBCRYPTSETUP +LIBCRYPTSETUP_PLUGINS +LIBFDISK +PCRE2 +PWQUALITY +P11KIT +QRENCODE +TPM2 +BZIP2 +LZ4 +XZ +ZLIB +ZSTD +BPF_FRAMEWORK +BTF +XKBCOMMON +UTMP +LIBARCHIVE +EXPERIMENTAL-ENVVAR)
+[   10.176045] systemd[1]: Detected architecture riscv64.
+[   10.318654] systemd[1]: bpf-restrict-fs: BPF LSM hook not enabled in the kernel, BPF LSM not supported.
+[   11.774299] systemd[1]: initrd-switch-root.service: Deactivated successfully.
+[   11.782456] systemd[1]: Stopped Switch Root.
+[   11.801584] systemd[1]: systemd-journald.service: Scheduled restart job, restart counter is at 1.
+[   11.813732] systemd[1]: Created slice Slice /system/dirmngr.
+[   11.834823] systemd[1]: Created slice Slice /system/getty.
+[   11.854048] systemd[1]: Created slice Slice /system/gpg-agent.
+[   11.874109] systemd[1]: Created slice Slice /system/gpg-agent-browser.
+[   11.894046] systemd[1]: Created slice Slice /system/gpg-agent-extra.
+[   11.914026] systemd[1]: Created slice Slice /system/gpg-agent-ssh.
+[   11.938027] systemd[1]: Created slice Slice /system/keyboxd.
+[   11.962068] systemd[1]: Created slice Slice /system/modprobe.
+[   11.985977] systemd[1]: Created slice Slice /system/serial-getty.
+[   12.010029] systemd[1]: Created slice Slice /system/systemd-fsck.
+[   12.029358] systemd[1]: Created slice User and Session Slice.
+[   12.048287] systemd[1]: Started Dispatch Password Requests to Console Directory Watch.
+[   12.072234] systemd[1]: Started Forward Password Requests to Wall Directory Watch.
+[   12.104121] systemd[1]: Arbitrary Executable File Formats File System Automount Point skipped, unmet condition check ConditionPathExists=/proc/sys/fs/binfmt_misc
+[   12.108210] systemd[1]: Expecting device /dev/disk/by-uuid/74FC-56D2...
+[   12.139849] systemd[1]: Expecting device /dev/ttyS0...
+[   12.159977] systemd[1]: Reached target Local dm-clone Devices.
+[   12.180087] systemd[1]: Reached target Image Downloads.
+[   12.196069] systemd[1]: Stopped target Switch Root.
+[   12.216038] systemd[1]: Stopped target Initrd File Systems.
+[   12.236002] systemd[1]: Stopped target Initrd Root File System.
+[   12.256029] systemd[1]: Reached target Local Integrity Protected Volumes.
+[   12.276098] systemd[1]: Reached target Path Units.
+[   12.296074] systemd[1]: Reached target Remote File Systems.
+[   12.312030] systemd[1]: Reached target Slice Units.
+[   12.332105] systemd[1]: Reached target Swaps.
+[   12.352081] systemd[1]: Reached target Local Verity Protected Volumes.
+[   12.372524] systemd[1]: Listening on Device-mapper event daemon FIFOs.
+[   12.399939] systemd[1]: Listening on Query the User Interactively for a Password.
+[   12.428989] systemd[1]: Listening on Process Core Dump Socket.
+[   12.455276] systemd[1]: Listening on Credential Encryption/Decryption.
+[   12.479299] systemd[1]: Listening on Disk Encryption Enrollment Service Socket.
+[   12.504022] systemd[1]: Listening on Factory Reset Management.
+[   12.527728] systemd[1]: Listening on First Boot Settings Service Socket.
+[   12.552545] systemd[1]: Listening on Hostname Service Socket.
+[   12.576716] systemd[1]: Listening on Console Output Muting Service Socket.
+[   12.600184] systemd[1]: TPM PCR Measurements skipped, unmet condition check ConditionSecurity=measured-os
+[   12.602178] systemd[1]: Make TPM PCR Policy skipped, unmet condition check ConditionSecurity=measured-uki
+[   12.615099] systemd[1]: Listening on Disk Repartitioning Service Socket.
+[   12.644116] systemd[1]: Listening on Simple Block Device Backed Storage Provider.
+[   12.672113] systemd[1]: Listening on Simple File System Backed Storage Provider.
+[   12.699334] systemd[1]: Listening on System Install Tool.
+[   12.724671] systemd[1]: Listening on System Updates.
+[   12.744573] systemd[1]: Listening on Time & Date Service Socket.
+[   12.764648] systemd[1]: Listening on udev Varlink Socket.
+[   12.784615] systemd[1]: Listening on User Database Manager Socket.
+[   12.812466] systemd[1]: Mounting Huge Pages File System...
+[   12.831851] systemd[1]: Mounting POSIX Message Queue File System...
+[   12.860049] systemd[1]: Mounting Kernel Debug File System...
+[   12.888782] systemd[1]: Mounting Kernel Trace File System...
+[   12.908947] systemd[1]: tmp.mount: x-systemd.graceful-option=usrquota specified, but option is not available, suppressing.
+[   12.919062] systemd[1]: Mounting Temporary Directory /tmp...
+[   12.941042] systemd[1]: Starting Create List of Static Device Nodes...
+[   12.965011] systemd[1]: Starting Load Kernel Module configfs...
+[   12.980056] systemd[1]: Load Kernel Module drm skipped, unmet condition check ConditionKernelModuleLoaded=!drm
+[   12.991100] systemd[1]: Starting Load Kernel Module fuse...
+[   13.016340] systemd[1]: Clear Stale Hibernate Storage Info skipped, unmet condition check ConditionPathExists=/sys/firmware/efi/efivars/HibernateLocation-8cf2644b-4b0b-428f-9387-6d876050dc67
+[   13.035950] systemd[1]: Starting Journal Service...
+[   13.054585] systemd[1]: Load Kernel Modules skipped, no trigger condition checks were met.
+[   13.059552] systemd[1]: TPM PCR Machine ID Measurement skipped, unmet condition check ConditionSecurity=measured-os
+[   13.064348] systemd[1]: TPM PCR OS Separator skipped, unmet condition check ConditionSecurity=measured-os
+[   13.074512] systemd[1]: Starting Remount Root and Kernel File Systems...
+[   13.105106] systemd[1]: Starting Apply Kernel Variables...
+[   13.124141] systemd[1]: Early TPM SRK Setup skipped, unmet condition check ConditionSecurity=measured-os
+[   13.126004] systemd[1]: TPM PCR NvPCR Initialization Separator skipped, unmet condition check ConditionPathExists=/etc/initrd-release
+[   13.132199] systemd[1]: Reached target Local Encrypted Volumes.
+[   13.168042] systemd[1]: TPM NvPCR Product ID Measurement skipped, unmet condition check ConditionSecurity=measured-os
+[   13.176927] systemd[1]: Starting Load udev Rules from Credentials...
+[   13.186894] EXT4-fs (mmcblk0p6): re-mounted 5b7dac9d-e8ec-406c-9684-0a0eb3320ffa r/w.
+[   13.200244] systemd-journald[379]: Collecting audit messages is disabled.
+[   13.223181] systemd[1]: Starting Coldplug All udev Devices...
+[   13.251312] systemd[1]: Started Journal Service.
+[   13.521434] systemd-journald[379]: Received client request to flush runtime journal.
+[   13.559772] systemd-journald[379]: /var/log/journal/72e1055809b045b0aa4c89cd43e083b1/system.journal: Realtime clock jumped backwards relative to last journal entry, rotating.
+[   13.563766] systemd-journald[379]: Rotating system journal.
+[   15.343098] System boots up not because of SoC watchdog reset.
+
+[   15.404851] **********************************************************
+[   15.407110] **   NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE   **
+[   15.409556] **                                                      **
+[   15.411595] ** trace_printk() being used. Allocating extra memory.  **
+[   15.413458] **                                                      **
+[   15.415343] ** This means that this is a DEBUG kernel and it is     **
+[   15.418123] ** unsafe for production use.                           **
+[   15.420221] **                                                      **
+[   15.423084] ** If you see this message and you are not debugging    **
+[   15.425293] ** the kernel, report this immediately to your vendor!  **
+[   15.427338] **                                                      **
+[   15.429546] **   NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE NOTICE   **
+[   15.431684] **********************************************************
+[   15.444096] xhci-hcd xhci-hcd.3.auto: xHCI Host Controller
+[   15.446360] xhci-hcd xhci-hcd.3.auto: new USB bus registered, assigned bus number 1
+[   15.451865] xhci-hcd xhci-hcd.3.auto: hcc params 0x0220fe6d hci version 0x110 quirks 0x0000808000000010
+[   15.458113] xhci-hcd xhci-hcd.3.auto: irq 29, io mem 0xc0a00000
+[   15.460444] xhci-hcd xhci-hcd.3.auto: xHCI Host Controller
+[   15.462320] xhci-hcd xhci-hcd.3.auto: new USB bus registered, assigned bus number 2
+[   15.464343] xhci-hcd xhci-hcd.3.auto: Host supports USB 3.0 SuperSpeed
+[   15.468377] hub 1-0:1.0: USB hub found
+[   15.470483] hub 1-0:1.0: 1 port detected
+[   15.477056] display class register
+[   15.477526] usb usb2: We don't know the algorithms for LPM for this host, disabling LPM.
+[   15.485270] hub 2-0:1.0: USB hub found
+[   15.490745] hub 2-0:1.0: 1 port detected
+[   15.596814] Console: switching to colour dummy device 80x25
+[   15.617008] usbcore: registered new device driver onboard-usb-dev
+[   15.632161] [drm] spacemit_dpu_bind()
+[   15.632480] spacemit-dpu-drv soc:multimedia-bus:dpu-online2-hdmi: assigned reserved memory node dpu-reserved@2ff40000
+[   15.633046] [drm] dpu plane init ok
+[   15.633123] spacemit-drm-drv c0440000.display-subsystem-hdmi: bound soc:multimedia-bus:dpu-online2-hdmi (ops 0xffffffff01d65810)
+[   15.633734] spacemit-drm-drv c0440000.display-subsystem-hdmi: bound c0400500.hdmi (ops 0xffffffff01d02670)
+[   15.634620] [drm] Initialized spacemit 1.0.0 for c0440000.display-subsystem-hdmi on minor 0
+[   15.636719] [drm] spacemit_hdmi_connector_detect() hdmi status connected
+[   15.636806] [drm] spacemit_hdmi_get_edid_block() len 128
+[   15.655805] [drm] spacemit_hdmi_get_edid_block() len 128
+[   15.656276] [drm] setting 1920x1080@60Hz as preferred mode
+[   15.661748] [drm] spacemit_crtc_atomic_enable(power on)
+[   15.661838] [drm] dpu_init 
+[   15.661894] [drm] spacemit_hdmi_encoder_enable()
+[   15.661905] [drm] spacemit_hdmi_setup() id 0xa28501, hdmi 8bpc 
+[   15.662622] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662688] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662718] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662745] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662773] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662798] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662824] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662852] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662881] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.662909] [drm:dpu_isr [spacemit_k1_drm]] *ERROR* Under Run! DPU_Mclk = 0, DPU BW = 0
+[   15.664060] [drm] DPU type 0 id 2 Start!
+[   15.664124] Console: switching to colour frame buffer device 240x67
+[   15.704994] spacemit-drm-drv c0440000.display-subsystem-hdmi: [drm] fb0: spacemitdrmfb frame buffer device
+[   15.735387] k1_emac cac80000.ethernet end0: renamed from eth0
+[   15.736552] k1_emac cac81000.ethernet end1: renamed from eth1
+[   16.471724] usb 1-1: new high-speed USB device number 2 using xhci-hcd
+[   16.650978] hub 1-1:1.0: USB hub found
+[   16.651181] hub 1-1:1.0: 5 ports detected
+[   16.745685] usb 2-1: new SuperSpeed USB device number 2 using xhci-hcd
+[   16.891053] hub 2-1:1.0: USB hub found
+[   16.891428] hub 2-1:1.0: 4 ports detected
+[   17.471659] usb 1-1.2: new low-speed USB device number 3 using xhci-hcd
+[   17.592613] RTL8211F Gigabit Ethernet cac80000.ethernet:01: attached PHY driver (mii_bus:phy_addr=cac80000.ethernet:01, irq=POLL)
+[   17.639584] k1_emac cac80000.ethernet end0: Link is Down
+[   17.684530] RTL8211F Gigabit Ethernet cac81000.ethernet:01: attached PHY driver (mii_bus:phy_addr=cac81000.ethernet:01, irq=POLL)
+[   17.710862] input: Dell KB216 Wired Keyboard as /devices/platform/soc/soc:storage-bus/c0a00000.usb/xhci-hcd.3.auto/usb1/1-1/1-1.2/1-1.2:1.0/0003:413C:2113.0001/input/input0
+[   17.731387] k1_emac cac81000.ethernet end1: Link is Down
+[   17.768981] hid-generic 0003:413C:2113.0001: input: USB HID v1.11 Keyboard [Dell KB216 Wired Keyboard] on usb-xhci-hcd.3.auto-1.2/input0
+[   17.774823] input: Dell KB216 Wired Keyboard System Control as /devices/platform/soc/soc:storage-bus/c0a00000.usb/xhci-hcd.3.auto/usb1/1-1/1-1.2/1-1.2:1.1/0003:413C:2113.0002/input/input1
+[   17.831011] input: Dell KB216 Wired Keyboard Consumer Control as /devices/platform/soc/soc:storage-bus/c0a00000.usb/xhci-hcd.3.auto/usb1/1-1/1-1.2/1-1.2:1.1/0003:413C:2113.0002/input/input2
+[   17.831380] hid-generic 0003:413C:2113.0002: input: USB HID v1.11 Device [Dell KB216 Wired Keyboard] on usb-xhci-hcd.3.auto-1.2/input1
+[   17.951702] usb 1-1.4: new low-speed USB device number 4 using xhci-hcd
+[   18.157095] input: Logitech USB Optical Mouse as /devices/platform/soc/soc:storage-bus/c0a00000.usb/xhci-hcd.3.auto/usb1/1-1/1-1.4/1-1.4:1.0/0003:046D:C077.0003/input/input3
+[   18.157542] hid-generic 0003:046D:C077.0003: input: USB HID v1.11 Mouse [Logitech USB Optical Mouse] on usb-xhci-hcd.3.auto-1.4/input0
+[   18.239646] usb 1-1.5: new high-speed USB device number 5 using xhci-hcd
+[   19.680973] k1_emac cac80000.ethernet end0: Link is Up - 1Gbps/Full - flow control off
+[   25.883766] spacemit,k1-ccu d4015000.system-controller: sync_state() pending due to d4018000.thermal
+[   25.883871] spacemit,k1-ccu d4282800.system-controller: sync_state() pending due to cac00000.gpu
+[   25.885740] [drm] spacemit_hdmi_connector_detect() hdmi status connected
+[   25.885822] [drm] spacemit_hdmi_get_edid_block() len 128
+[   25.903668] [drm] spacemit_hdmi_get_edid_block() len 128
+[   25.904143] [drm] setting 1920x1080@60Hz as preferred mode
+[   33.804765] powervr cac00000.gpu: [drm] Running on unsupported hardware; you may encounter bugs!
+[   33.811487] powervr cac00000.gpu: [drm] loaded firmware powervr/rogue_36.29.52.182_v1.fw
+[   33.811597] powervr cac00000.gpu: [drm] FW version v1.2 (build 1 OS)
+[   33.815681] [drm] Initialized powervr 1.2.0 for cac00000.gpu on minor 1
+[   33.821235] dldo1: disabling
+[  755.486058] deqp-vk[1362]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fa2a67000+673000]
+[  755.486240] CPU: 0 UID: 1000 PID: 1362 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[  755.486292] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[  755.486346] epc : 0000003fa2abca7c ra : 0000003fa2ac368a sp : 0000003fc0736a90
+[  755.486387]  gp : 0000002ae2540910 tp : 0000003fa31bc240 t0 : 0000003fa1cfcc88
+[  755.486425]  t1 : 0000002ae9345b80 t2 : 0000000000000002 s0 : 0000002ae9343b80
+[  755.486462]  s1 : 0000003fa3708ce0 a0 : 0000002ae9343b80 a1 : 000000800004b100
+[  755.486501]  a2 : 0000000000000000 a3 : 0000002ae9463a40 a4 : 0000000000001000
+[  755.486539]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[  755.486576]  s2 : 0000000000000000 s3 : 0000000000006840 s4 : 0000000000000001
+[  755.486614]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ae85b22d0
+[  755.486652]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fc0736ed0
+[  755.486688]  s11: 0000002ae9461ef0 t3 : 0000003fa3349164 t4 : 0000000000000001
+[  755.486725]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[  755.486763] status: 8000000200006620 badaddr: 0000000000000480 cause: 000000000000000d
+[  755.486811] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[  768.053079] deqp-vk[1378]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f828f2000+673000]
+[  768.053255] CPU: 5 UID: 1000 PID: 1378 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[  768.053308] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[  768.053363] epc : 0000003f82947a7c ra : 0000003f8294e68a sp : 0000003ffc59ff70
+[  768.053405]  gp : 0000002ad81fc910 tp : 0000003f83047240 t0 : 0000003f80b16388
+[  768.053444]  t1 : 0000002afa576ce0 t2 : 0000000000000002 s0 : 0000002afa574ce0
+[  768.053483]  s1 : 0000003f83593ce0 a0 : 0000002afa574ce0 a1 : 0000008000142d80
+[  768.053521]  a2 : 0000000000000000 a3 : 0000002af7d20c40 a4 : 0000000000001000
+[  768.053561]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[  768.053599]  s2 : 0000000000000000 s3 : 000000000006af40 s4 : 0000000000000001
+[  768.053637]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af76e59d0
+[  768.053677]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000000000000000
+[  768.053716]  s11: 0000002af7d1e5e0 t3 : 0000003f831d4164 t4 : 0000000000000001
+[  768.053754]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[  768.053792] status: 8000000200006620 badaddr: 0000000000000480 cause: 000000000000000d
+[  768.053842] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[  776.531547] deqp-vk[1395]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f81829000+673000]
+[  776.531943] CPU: 5 UID: 1000 PID: 1395 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[  776.532022] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[  776.532086] epc : 0000003f8187ea7c ra : 0000003f8188568a sp : 0000003fde7a1c70
+[  776.532132]  gp : 0000002ad679e910 tp : 0000003f81f7e240 t0 : 0000003f80a5d008
+[  776.532175]  t1 : 0000002b053bbdd0 t2 : 0000000000000002 s0 : 0000002b053b9dd0
+[  776.532213]  s1 : 0000003f824cace0 a0 : 0000002b053b9dd0 a1 : 00000080000ff780
+[  776.532251]  a2 : 0000000000000000 a3 : 0000002b05340860 a4 : 0000000000001000
+[  776.532290]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[  776.532327]  s2 : 0000000000000000 s3 : 0000000000071bc0 s4 : 0000000000000001
+[  776.532365]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b04ce1190
+[  776.532404]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fde7a20b0
+[  776.532440]  s11: 0000002b06834080 t3 : 0000003f8210b164 t4 : 0000000000000001
+[  776.532478]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[  776.532515] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[  776.532563] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[  781.037961] deqp-vk[1415]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f7fc6f000+673000]
+[  781.038134] CPU: 1 UID: 1000 PID: 1415 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[  781.038187] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[  781.038242] epc : 0000003f7fcc4a7c ra : 0000003f7fccb68a sp : 0000003ffe0af380
+[  781.040204]  gp : 0000002adf801910 tp : 0000003f803c4240 t0 : 0000003f7ef04c88
+[  781.042046]  t1 : 0000002aeee61220 t2 : 0000000000000002 s0 : 0000002aeee5f220
+[  781.043900]  s1 : 0000003f80910ce0 a0 : 0000002aeee5f220 a1 : 000000800004b100
+[  781.045572]  a2 : 0000000000000000 a3 : 0000002aed5224b0 a4 : 0000000000001000
+[  781.047243]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[  781.048968]  s2 : 0000000000000000 s3 : 0000000000006840 s4 : 0000000000000001
+[  781.051718]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002aed3257d0
+[  781.053951]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003ffe0af7c0
+[  781.056318]  s11: 0000002aed23c7e0 t3 : 0000003f80551164 t4 : 0000000000000001
+[  781.058062]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[  781.059813] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[  781.061471] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2111.166691] deqp-vk[3082]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fb6a31000+673000]
+[ 2111.168701] CPU: 3 UID: 1000 PID: 3082 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2111.170481] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2111.172293] epc : 0000003fb6a86a7c ra : 0000003fb6a8d68a sp : 0000003fee862ed0
+[ 2111.174022]  gp : 0000002add6dd910 tp : 0000003fb7186240 t0 : 0000003fb5cc6c88
+[ 2111.175829]  t1 : 0000002b18d96970 t2 : 0000000000000002 s0 : 0000002b18d94970
+[ 2111.177550]  s1 : 0000003fb76d2ce0 a0 : 0000002b18d94970 a1 : 000000800004b100
+[ 2111.179694]  a2 : 0000000000000000 a3 : 0000002b18e29e40 a4 : 0000000000001000
+[ 2111.182251]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2111.184833]  s2 : 0000000000000000 s3 : 0000000000006840 s4 : 0000000000000001
+[ 2111.186697]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b17ff4c50
+[ 2111.188398]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fee863310
+[ 2111.190196]  s11: 0000002b18e80440 t3 : 0000003fb7313164 t4 : 0000000000000001
+[ 2111.192034]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2111.193822] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2111.195677] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2118.280895] deqp-vk[3097]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f853b1000+673000]
+[ 2118.282816] CPU: 1 UID: 1000 PID: 3097 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2118.284740] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2118.286604] epc : 0000003f85406a7c ra : 0000003f8540d68a sp : 0000003fc14abaa0
+[ 2118.288498]  gp : 0000002ae2778910 tp : 0000003f85b06240 t0 : 0000003f8459afc8
+[ 2118.290213]  t1 : 0000002af8684990 t2 : 0000000000000002 s0 : 0000002af8682990
+[ 2118.292056]  s1 : 0000003f86052ce0 a0 : 0000002af8682990 a1 : 000000800015bd80
+[ 2118.293786]  a2 : 0000000000000000 a3 : 0000002af8259bb0 a4 : 0000000000001000
+[ 2118.295450]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2118.299691]  s2 : 0000000000000000 s3 : 000000000006fb80 s4 : 0000000000000001
+[ 2118.302087]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af805ff50
+[ 2118.304099]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fc14abee0
+[ 2118.305960]  s11: 0000002af9b79ab0 t3 : 0000003f85c93164 t4 : 0000000000000001
+[ 2118.307848]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2118.309569] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2118.311385] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2122.836617] deqp-vk[3113]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fa0e9f000+673000]
+[ 2122.838549] CPU: 6 UID: 1000 PID: 3113 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2122.840411] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2122.842154] epc : 0000003fa0ef4a7c ra : 0000003fa0efb68a sp : 0000003fe8598700
+[ 2122.843975]  gp : 0000002aca43d910 tp : 0000003fa15f4240 t0 : 0000003fa0134c88
+[ 2122.845699]  t1 : 0000002aee08d3e0 t2 : 0000000000000002 s0 : 0000002aee08b3e0
+[ 2122.848331]  s1 : 0000003fa1b40ce0 a0 : 0000002aee08b3e0 a1 : 000000800004b100
+[ 2122.850648]  a2 : 0000000000000000 a3 : 0000002aec740070 a4 : 0000000000001000
+[ 2122.853104]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2122.854801]  s2 : 0000000000000000 s3 : 0000000000006840 s4 : 0000000000000001
+[ 2122.856523]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002aec543dd0
+[ 2122.858182]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fe8598b40
+[ 2122.859920]  s11: 0000002aec477620 t3 : 0000003fa1781164 t4 : 0000000000000001
+[ 2122.861613]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2122.863805] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2122.866091] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2129.706748] deqp-vk[3125]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f872bb000+673000]
+[ 2129.708794] CPU: 3 UID: 1000 PID: 3125 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2129.710598] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2129.712900] epc : 0000003f87310a7c ra : 0000003f8731768a sp : 0000003fca115dc0
+[ 2129.715433]  gp : 0000002addec5910 tp : 0000003f87a10240 t0 : 0000003f854ec848
+[ 2129.717958]  t1 : 0000002b1cf20170 t2 : 0000000000000002 s0 : 0000002b1cf1e170
+[ 2129.719798]  s1 : 0000003f87f5cce0 a0 : 0000002b1cf1e170 a1 : 0000008000166d80
+[ 2129.721501]  a2 : 0000000000000000 a3 : 0000002b1ca881b0 a4 : 0000000000001000
+[ 2129.723162]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2129.724966]  s2 : 0000000000000000 s3 : 0000000000079400 s4 : 0000000000000001
+[ 2129.726697]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b1c88be10
+[ 2129.728401]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fca116200
+[ 2129.730534]  s11: 0000002b1e3b7340 t3 : 0000003f87b9d164 t4 : 0000000000000001
+[ 2129.732956]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2129.735104] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2129.736912] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2134.398367] deqp-vk[3137]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f9aeff000+673000]
+[ 2134.400455] CPU: 5 UID: 1000 PID: 3137 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2134.402309] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2134.404177] epc : 0000003f9af54a7c ra : 0000003f9af5b68a sp : 0000003fe8305290
+[ 2134.405961]  gp : 0000002adc8d5910 tp : 0000003f9b654240 t0 : 0000003f9a199e88
+[ 2134.407797]  t1 : 0000002afc74c4a0 t2 : 0000000000000002 s0 : 0000002afc74a4a0
+[ 2134.409570]  s1 : 0000003f9bba0ce0 a0 : 0000002afc74a4a0 a1 : 0000008000103800
+[ 2134.411252]  a2 : 0000000000000000 a3 : 0000002afae030b0 a4 : 0000000000001000
+[ 2134.417933]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2134.419800]  s2 : 0000000000000000 s3 : 000000000000ba40 s4 : 0000000000000001
+[ 2134.421548]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002afac06910
+[ 2134.423312]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fe83056d0
+[ 2134.425165]  s11: 0000002afab281a0 t3 : 0000003f9b7e1164 t4 : 0000000000000001
+[ 2134.426943]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2134.431699] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2134.433520] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2302.261550] deqp-vk[3193]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f90e7a000+673000]
+[ 2302.263501] CPU: 7 UID: 1000 PID: 3193 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2302.265404] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2302.267320] epc : 0000003f90ecfa7c ra : 0000003f90ed668a sp : 0000003fdb4f2130
+[ 2302.269251]  gp : 0000002ae3211910 tp : 0000003f915cf240 t0 : 0000003f9010d848
+[ 2302.270992]  t1 : 0000002b1c9dc8e0 t2 : 0000000000000002 s0 : 0000002b1c9da8e0
+[ 2302.272817]  s1 : 0000003f91b1bce0 a0 : 0000002b1c9da8e0 a1 : 000000800004b100
+[ 2302.274536]  a2 : 0000000000000000 a3 : 0000002b1b81e350 a4 : 0000000000001000
+[ 2302.276314]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2302.278048]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 2302.282678]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b1b6249d0
+[ 2302.284517]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fdb4f2570
+[ 2302.287766]  s11: 0000002b1b526990 t3 : 0000003f9175c164 t4 : 0000000000000001
+[ 2302.289882]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2302.291737] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2302.293494] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2310.358678] deqp-vk[3510]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fae2df000+673000]
+[ 2310.360750] CPU: 2 UID: 1000 PID: 3510 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2310.362610] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2310.365463] epc : 0000003fae334a7c ra : 0000003fae33b68a sp : 0000003fd60b51e0
+[ 2310.368273]  gp : 0000002acf47e910 tp : 0000003faea34240 t0 : 0000003fac4c1b08
+[ 2310.370514]  t1 : 0000002af6c55950 t2 : 0000000000000002 s0 : 0000002af6c53950
+[ 2310.372295]  s1 : 0000003faef80ce0 a0 : 0000002af6c53950 a1 : 00000080000e4080
+[ 2310.374130]  a2 : 0000000000000000 a3 : 0000002af3cf0520 a4 : 0000000000001000
+[ 2310.375989]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2310.377808]  s2 : 0000000000000000 s3 : 00000000000696c0 s4 : 0000000000000001
+[ 2310.379715]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af3af7190
+[ 2310.382345]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fd60b5620
+[ 2310.384901]  s11: 0000002af3a37e80 t3 : 0000003faebc1164 t4 : 0000000000000001
+[ 2310.386752]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2310.388650] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2310.390501] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2316.335257] deqp-vk[3806]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f9aacf000+673000]
+[ 2316.337269] CPU: 1 UID: 1000 PID: 3806 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2316.339045] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2316.341172] epc : 0000003f9ab24a7c ra : 0000003f9ab2b68a sp : 0000003fc439c310
+[ 2316.343125]  gp : 0000002ae4145910 tp : 0000003f9b224240 t0 : 0000003f99d62848
+[ 2316.344908]  t1 : 0000002afb2bed50 t2 : 0000000000000002 s0 : 0000002afb2bcd50
+[ 2316.346802]  s1 : 0000003f9b770ce0 a0 : 0000002afb2bcd50 a1 : 000000800004b100
+[ 2316.349537]  a2 : 0000000000000000 a3 : 0000002af9976d40 a4 : 0000000000001000
+[ 2316.352072]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2316.354591]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 2316.356537]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af977b350
+[ 2316.358509]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000000000000000
+[ 2316.360531]  s11: 0000002af96812c0 t3 : 0000003f9b3b1164 t4 : 0000000000000001
+[ 2316.362488]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2316.365120] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2316.367743] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2323.986566] deqp-vk[3828]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fa2dbf000+673000]
+[ 2323.988576] CPU: 1 UID: 1000 PID: 3828 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2323.990369] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2323.992272] epc : 0000003fa2e14a7c ra : 0000003fa2e1b68a sp : 0000003ff2631ca0
+[ 2323.994160]  gp : 0000002ac5f97910 tp : 0000003fa3514240 t0 : 0000003fa0fae9c8
+[ 2323.998125]  t1 : 0000002af9bb82e0 t2 : 0000000000000002 s0 : 0000002af9bb62e0
+[ 2324.000885]  s1 : 0000003fa3a60ce0 a0 : 0000002af9bb62e0 a1 : 00000080000db480
+[ 2324.002880]  a2 : 0000000000000000 a3 : 0000002afb0bfd30 a4 : 0000000000001000
+[ 2324.004770]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2324.006580]  s2 : 0000000000000000 s3 : 0000000000076580 s4 : 0000000000000001
+[ 2324.008493]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af958f050
+[ 2324.010298]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000000000000000
+[ 2324.012157]  s11: 0000002afb0b2520 t3 : 0000003fa36a1164 t4 : 0000000000000001
+[ 2324.014805]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2324.017655] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2324.019651] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2366.304992] deqp-vk[4145]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3faeba0000+673000]
+[ 2366.306953] CPU: 2 UID: 1000 PID: 4145 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2366.308816] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2366.310568] epc : 0000003faebf5a7c ra : 0000003faebfc68a sp : 0000003fce586ea0
+[ 2366.312992]  gp : 0000002ab2ff5910 tp : 0000003faf2f5240 t0 : 0000003fade33848
+[ 2366.315300]  t1 : 0000002ad6d4d7f0 t2 : 0000000000000002 s0 : 0000002ad6d4b7f0
+[ 2366.317737]  s1 : 0000003faf841ce0 a0 : 0000002ad6d4b7f0 a1 : 000000800004b100
+[ 2366.319522]  a2 : 0000000000000000 a3 : 0000002ad640b3b0 a4 : 0000000000001000
+[ 2366.321250]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2366.322923]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 2366.324625]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ad61ecfb0
+[ 2366.326273]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fce5872e0
+[ 2366.327950]  s11: 0000002ad6fdec90 t3 : 0000003faf482164 t4 : 0000000000000001
+[ 2366.329897]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2366.332291] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2366.334534] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2371.462091] deqp-vk[4203]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f90460000+673000]
+[ 2371.463999] CPU: 1 UID: 1000 PID: 4203 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2371.465754] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2371.467449] epc : 0000003f904b5a7c ra : 0000003f904bc68a sp : 0000003ffab11ef0
+[ 2371.469197]  gp : 0000002ac5d96910 tp : 0000003f90bb5240 t0 : 0000003f8f6f5c88
+[ 2371.470924]  t1 : 0000002ae11e3610 t2 : 0000000000000002 s0 : 0000002ae11e1610
+[ 2371.472677]  s1 : 0000003f91101ce0 a0 : 0000002ae11e1610 a1 : 000000800004b100
+[ 2371.474365]  a2 : 0000000000000000 a3 : 0000002ae0d77a20 a4 : 0000000000001000
+[ 2371.476083]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2371.477765]  s2 : 0000000000000000 s3 : 0000000000006840 s4 : 0000000000000001
+[ 2371.479577]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ae0b7ca90
+[ 2371.481751]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003ffab12330
+[ 2371.483970]  s11: 0000002ae0d770d0 t3 : 0000003f90d42164 t4 : 0000000000000001
+[ 2371.485744]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2371.487416] status: 8000000200006620 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2371.489247] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2376.073092] deqp-vk[4247]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f86f9d000+673000]
+[ 2376.074955] CPU: 1 UID: 1000 PID: 4247 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2376.076835] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2376.078591] epc : 0000003f86ff2a7c ra : 0000003f86ff968a sp : 0000003fe2f90e50
+[ 2376.085339]  gp : 0000002ac32c3910 tp : 0000003f876f2240 t0 : 0000003f862384c8
+[ 2376.087186]  t1 : 0000002ad55c6360 t2 : 0000000000000002 s0 : 0000002ad55c4360
+[ 2376.089066]  s1 : 0000003f87c3ece0 a0 : 0000002ad55c4360 a1 : 000000800011fa80
+[ 2376.090784]  a2 : 0000000000000000 a3 : 0000002ad3cae770 a4 : 0000000000001000
+[ 2376.092561]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2376.094244]  s2 : 0000000000000000 s3 : 000000000000c080 s4 : 0000000000000001
+[ 2376.099820]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ad3ab3b50
+[ 2376.101875]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fe2f91290
+[ 2376.103551]  s11: 0000002ad39eb1f0 t3 : 0000003f8787f164 t4 : 0000000000000001
+[ 2376.105349]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2376.107075] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2376.108856] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2382.981603] deqp-vk[4291]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f9ade2000+673000]
+[ 2382.983567] CPU: 5 UID: 1000 PID: 4291 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2382.985415] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2382.987213] epc : 0000003f9ae37a7c ra : 0000003f9ae3e68a sp : 0000003ff2c0a4f0
+[ 2382.988988]  gp : 0000002ac034c910 tp : 0000003f9b537240 t0 : 0000003f98fc9cc8
+[ 2382.990726]  t1 : 0000002afa516840 t2 : 0000000000000002 s0 : 0000002afa514840
+[ 2382.992504]  s1 : 0000003f9ba83ce0 a0 : 0000002afa514840 a1 : 0000008000138080
+[ 2382.994186]  a2 : 0000000000000000 a3 : 0000002af8eaac60 a4 : 0000000000001000
+[ 2383.000847]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2383.002592]  s2 : 0000000000000000 s3 : 0000000000073880 s4 : 0000000000000001
+[ 2383.004396]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af73a1b50
+[ 2383.006051]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003ff2c0a930
+[ 2383.007802]  s11: 0000002afa4d7bd0 t3 : 0000003f9b6c4164 t4 : 0000000000000001
+[ 2383.009478]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2383.011126] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2383.015827] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2391.967978] deqp-vk[4362]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fa7794000+673000]
+[ 2391.969869] CPU: 7 UID: 1000 PID: 4362 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2391.971830] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2391.973600] epc : 0000003fa77e9a7c ra : 0000003fa77f068a sp : 0000003fc581d320
+[ 2391.975418]  gp : 0000002ab8a1a910 tp : 0000003fa7ee9240 t0 : 0000003fa5961c08
+[ 2391.977279]  t1 : 0000002aee14aae0 t2 : 0000000000000002 s0 : 0000002aee148ae0
+[ 2391.983754]  s1 : 0000003fa8435ce0 a0 : 0000002aee148ae0 a1 : 000000800015a780
+[ 2391.985581]  a2 : 0000000000000000 a3 : 0000002aeb4897d0 a4 : 0000000000001000
+[ 2391.987267]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2391.989041]  s2 : 0000000000000000 s3 : 000000000006e7c0 s4 : 0000000000000001
+[ 2391.990831]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002aeb28d390
+[ 2391.992626]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fc581d760
+[ 2391.994387]  s11: 0000002aecddf800 t3 : 0000003fa8076164 t4 : 0000000000000001
+[ 2391.996490]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2391.999063] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2392.001953] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 2398.081159] deqp-vk[4436]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f9f965000+673000]
+[ 2398.083163] CPU: 4 UID: 1000 PID: 4436 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 2398.085083] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 2398.086879] epc : 0000003f9f9baa7c ra : 0000003f9f9c168a sp : 0000003fc4fda870
+[ 2398.088691]  gp : 0000002ae6ed6910 tp : 0000003fa00ba240 t0 : 0000003f9ebf8848
+[ 2398.090430]  t1 : 0000002b28c74810 t2 : 0000000000000002 s0 : 0000002b28c72810
+[ 2398.092205]  s1 : 0000003fa0606ce0 a0 : 0000002b28c72810 a1 : 000000800004b100
+[ 2398.093958]  a2 : 0000000000000000 a3 : 0000002b27339190 a4 : 0000000000001000
+[ 2398.095734]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 2398.097434]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 2398.099122]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b2713bdd0
+[ 2398.100869]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000000000000000
+[ 2398.102580]  s11: 0000002b27055380 t3 : 0000003fa0247164 t4 : 0000000000000001
+[ 2398.107759]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 2398.109900] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 2398.111602] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 3972.895406] deqp-vk[7153]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f7ed1c000+673000]
+[ 3972.897428] CPU: 4 UID: 1000 PID: 7153 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 3972.899168] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 3972.900963] epc : 0000003f7ed71a7c ra : 0000003f7ed7868a sp : 0000003fcdd22d30
+[ 3972.902685]  gp : 0000002ae2e8c910 tp : 0000003f7f471240 t0 : 0000003f7dfaf848
+[ 3972.904432]  t1 : 0000002b0f63afc0 t2 : 0000000000000002 s0 : 0000002b0f638fc0
+[ 3972.906063]  s1 : 0000003f7f9bdce0 a0 : 0000002b0f638fc0 a1 : 000000800004b100
+[ 3972.907762]  a2 : 0000000000000000 a3 : 0000002b0e9856f0 a4 : 0000000000001000
+[ 3972.909386]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 3972.911013]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 3972.915663]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b0e78a590
+[ 3972.917365]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fcdd23170
+[ 3972.919844]  s11: 0000002b0e9c2ae0 t3 : 0000003f7f5fe164 t4 : 0000000000000001
+[ 3972.921906]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 3972.923592] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 3972.925399] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 3977.754422] deqp-vk[7167]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fb64dd000+673000]
+[ 3977.756440] CPU: 0 UID: 1000 PID: 7167 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 3977.758172] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 3977.759982] epc : 0000003fb6532a7c ra : 0000003fb653968a sp : 0000003fdf4142b0
+[ 3977.761670]  gp : 0000002ab9dc7910 tp : 0000003fb6c32240 t0 : 0000003fb5770848
+[ 3977.763808]  t1 : 0000002ada057570 t2 : 0000000000000002 s0 : 0000002ada055570
+[ 3977.766124]  s1 : 0000003fb717ece0 a0 : 0000002ada055570 a1 : 000000800004b100
+[ 3977.768521]  a2 : 0000000000000000 a3 : 0000002ad9c03c00 a4 : 0000000000001000
+[ 3977.770392]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 3977.772122]  s2 : 0000000000000000 s3 : 0000000000004400 s4 : 0000000000000001
+[ 3977.773769]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ad9a08c90
+[ 3977.775395]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000000000000000
+[ 3977.777100]  s11: 0000002ad991a3d0 t3 : 0000003fb6dbf164 t4 : 0000000000000001
+[ 3977.778774]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 3977.781173] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 3977.783438] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 3983.677575] deqp-vk[7179]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f9829b000+673000]
+[ 3983.679537] CPU: 6 UID: 1000 PID: 7179 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 3983.681440] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 3983.683206] epc : 0000003f982f0a7c ra : 0000003f982f768a sp : 0000003ff75eac60
+[ 3983.685057]  gp : 0000002ae8d61910 tp : 0000003f989f0240 t0 : 0000003f964d1648
+[ 3983.686743]  t1 : 0000002af7b972c0 t2 : 0000000000000002 s0 : 0000002af7b952c0
+[ 3983.688437]  s1 : 0000003f98f3cce0 a0 : 0000002af7b952c0 a1 : 0000008000158080
+[ 3983.690054]  a2 : 0000000000000000 a3 : 0000002af7772220 a4 : 0000000000001000
+[ 3983.691767]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 3983.693409]  s2 : 0000000000000000 s3 : 000000000007f200 s4 : 0000000000000001
+[ 3983.695022]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002af7576c90
+[ 3983.697200]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003ff75eb0a0
+[ 3983.699435]  s11: 0000002af9069210 t3 : 0000003f98b7d164 t4 : 0000000000000001
+[ 3983.701597]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 3983.703278] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 3983.705008] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 3988.094178] deqp-vk[7193]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3f87302000+673000]
+[ 3988.101062] CPU: 2 UID: 1000 PID: 7193 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 3988.102837] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 3988.104681] epc : 0000003f87357a7c ra : 0000003f8735e68a sp : 0000003fe69a9270
+[ 3988.106377]  gp : 0000002ae948c910 tp : 0000003f87a57240 t0 : 0000003f8659ce88
+[ 3988.108117]  t1 : 0000002b23ad0550 t2 : 0000000000000002 s0 : 0000002b23ace550
+[ 3988.109739]  s1 : 0000003f87fa3ce0 a0 : 0000002b23ace550 a1 : 0000008000103800
+[ 3988.111344]  a2 : 0000000000000000 a3 : 0000002b23694420 a4 : 0000000000001000
+[ 3988.115716]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 3988.117958]  s2 : 0000000000000000 s3 : 000000000000ba40 s4 : 0000000000000001
+[ 3988.119830]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002b23498050
+[ 3988.121498]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fe69a96b0
+[ 3988.123121]  s11: 0000002b233ae600 t3 : 0000003f87be4164 t4 : 0000000000000001
+[ 3988.124830]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 3988.126491] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 3988.128223] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 
+[ 3993.804261] deqp-vk[7204]: unhandled signal 11 code 0x1 at 0x0000000000000480 in libvulkan_powervr_mesa.so[55a7c,3fb792c000+673000]
+[ 3993.806102] CPU: 1 UID: 1000 PID: 7204 Comm: deqp-vk Not tainted 7.4.0-k1-gpu #2 PREEMPT(lazy) 
+[ 3993.807944] Hardware name: bananapi Banana Pi BPI-F3/Banana Pi BPI-F3, BIOS 2027.01-rc5-00011-gc1c51ea21d33 01/01/2027
+[ 3993.809655] epc : 0000003fb7981a7c ra : 0000003fb798868a sp : 0000003fca55c5e0
+[ 3993.811366]  gp : 0000002ab07c3910 tp : 0000003fb8081240 t0 : 0000003fb5b2fb88
+[ 3993.813090]  t1 : 0000002ae79456c0 t2 : 0000000000000002 s0 : 0000002ae79436c0
+[ 3993.814734]  s1 : 0000003fb85cdce0 a0 : 0000002ae79436c0 a1 : 00000080000efa80
+[ 3993.816459]  a2 : 0000000000000000 a3 : 0000002ae797b230 a4 : 0000000000001000
+[ 3993.818120]  a5 : 0000000000000000 a6 : 0000000000000000 a7 : 0000000100000000
+[ 3993.823730]  s2 : 0000000000000000 s3 : 000000000006f740 s4 : 0000000000000001
+[ 3993.825648]  s5 : 0000000000000000 s6 : 0000000000000000 s7 : 0000002ae731c2d0
+[ 3993.827288]  s8 : 0000000000000040 s9 : 0000000000000040 s10: 0000003fca55ca20
+[ 3993.829003]  s11: 0000002ae7264320 t3 : 0000003fb820e164 t4 : 0000000000000001
+[ 3993.830654]  t5 : 00000000000000ff t6 : 0000000090000001 ssp : 0000000000000000
+[ 3993.832364] status: 8000000200004220 badaddr: 0000000000000480 cause: 000000000000000d
+[ 3993.834012] Code: 8923 3a07 70e2 7442 7902 69e2 8526 74a2 6121 8082 (6703) 4809 

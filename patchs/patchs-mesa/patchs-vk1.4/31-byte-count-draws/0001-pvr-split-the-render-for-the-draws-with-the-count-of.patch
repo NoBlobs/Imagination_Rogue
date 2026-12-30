@@ -23,21 +23,27 @@ diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulk
 index 366a07b65fe..9f5ec0d7ced 100644
 --- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
 +++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
-@@ -11435,9 +11435,11 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+@@ -11435,9 +11435,14 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
  
     pvr_update_draw_state(state, &draw_state);
  
 -   result = pvr_cmd_buffer_insert_barrier_event(cmd_buffer,
 -                                                PVR_PIPELINE_STAGE_GEOM_BIT,
 -                                                PVR_PIPELINE_STAGE_GEOM_BIT);
+-   if (result != VK_SUCCESS)
+-      return;
 +   /* The draw goes to another geometry job, which reads what this one wrote. The
 +    * render is split, because the barrier event of a secondary command buffer
 +    * can't be inside of the render of the primary.
 +    */
-+   result = pvr_cmd_buffer_split_render(cmd_buffer);
-    if (result != VK_SUCCESS)
-       return;
++   if (state->current_sub_cmd &&
++       state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
++      result = pvr_cmd_buffer_split_render(cmd_buffer);
++      if (result != VK_SUCCESS)
++         return;
++   }
  
+    pvr_draw(cmd_buffer,
 -- 
 2.56.1
 

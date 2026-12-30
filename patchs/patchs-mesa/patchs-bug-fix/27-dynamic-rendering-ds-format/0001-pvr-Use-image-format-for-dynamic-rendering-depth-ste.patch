@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 15:15:00 -0300
+Subject: [PATCH] pvr: Use image format for dynamic rendering depth/stencil
+ attachment
+
+With dynamic rendering, a combined depth/stencil image may be bound in
+pDepthAttachment or pStencilAttachment using a single-aspect image view
+(e.g., VK_FORMAT_S8_UINT in pDepthAttachment to ignore depth, or
+VK_FORMAT_D32_SFLOAT in pStencilAttachment to ignore stencil). Setting
+ds_attach->vk_format to iview->vk.view_format caused the subsequent
+is_depth/is_stencil mask in pvr_setup_isp_faces_and_control() to clear
+both aspects to 0.
+
+Use image->vk.format for ds_attach->vk_format and propagate is_depth to
+resolve_ds_attach.
+
+Fixes dEQP-VK.renderpasses.dynamic_rendering.*.suballocation.
+ignore_ds_aspect.* and depth_stencil_resolve.*ignore_*_aspect.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 00000000000..00000000000 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -5493,7 +5493,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+ 
+       image = pvr_image_view_get_image(iview);
+ 
+-      ds_attach->vk_format = iview->vk.view_format;
++      ds_attach->vk_format = image->vk.format;
+       ds_attach->sample_count = image->vk.samples;
+       ds_attach->resolve_target = VK_ATTACHMENT_UNUSED;
+ 
+@@ -5563,6 +5563,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+          resolve_ds_attach->sample_count = 1;
+          resolve_ds_attach->index = attach_idx;
+          resolve_ds_attach->resolve_target = VK_ATTACHMENT_UNUSED;
++         resolve_ds_attach->is_depth = ds_attach->is_depth;
+          resolve_ds_attach->is_stencil = ds_attach->is_stencil;
+          resolve_ds_attach->store_op = ds_attach->store_op;
+          resolve_ds_attach->stencil_store_op = ds_attach->stencil_store_op;
+-- 
+2.56.1

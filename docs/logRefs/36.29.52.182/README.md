@@ -107,5 +107,6 @@ BXE-2-32. The format and the clean-room rule are in [../README.md](../README.md)
 | [E099](E099-robust-buffer-access2.md) | 2026-12-26 | Can Mesa have `robustBufferAccess2`? | Yes. The CTS found 15 wrong loads of texel buffers, now right |
 | [E100](E100-after-the-changes-for-the-bxm.md) | 2026-12-26 | Did the changes for the BXM-4-64 break this GPU? | No. Both suites pass, with every mode of preemption |
 | [E101](E101-opengl-with-zink.md) | 2026-12-26 | Does OpenGL work with Zink? | Yes: 3.3 and ES 3.1. Blending and transform feedback were broken, and are fixed |
+| [E102](E102-full-vulkan-cts.md) | 2026-12-30 | Full Vulkan CTS (`vk-default`, 3,214,543 cases) | 695,107 Pass (99.93% of executed), 2,518,938 NotSupported, 498 non-Pass (298 Fail, 120 Timeout, 70 Crash, 9 QW, 1 DeviceLost); 403 shared with BXM-4-64 |
 
 The raw data is in [data/](data/).
