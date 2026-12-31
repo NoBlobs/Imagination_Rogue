@@ -28,6 +28,7 @@
 #define GEOM_HWRT                0x04
 #define GEOM_PR_BUFFERS          0x08   /* pr_buffer_fw_addr[ZS, MSAA] (cmd_geom_frag_shared) */
 #define GEOM_REGS                0x10
+#define GEOM_VIEW_IDX            0x44   /* view_idx (8-bit, +0x6C from cCCB header) */
 #define GEOM_FLAGS               0x50
 #define GEOM_PR_FENCE            0x54   /* partial_render_geom_frag_fence (rogue_fwif_ufo) */
 #define GEOM_FLAGS_FIRSTKICK     (1u << 0)
@@ -59,7 +60,7 @@
 #define CR_GEOM_CTX_ENABLE       0x0C68
 #define CR_TE_AA                 0x0C00
 #define CR_PPP_MSCTL_SEL         0x0C80   /* msctl or flipped msctl */
-#define CR_PDS_CTRL_GEOM         0x4098   /* cmd_geom.pds_ctrl (8-bit) */
+#define CR_VIEW_IDX_GEOM         0x4098   /* cmd_geom.view_idx (8-bit) */
 #define CR_PM_CTX_SEL_A          0x03D0
 #define CR_PM_CTX_SEL_B          0x03D4
 #define CR_PM_RESET_A            0x0290   /* first-kick PM reset pulses */
@@ -472,8 +473,8 @@ bool kick_geom(fwaddr_t ctxaddr, struct fwcommoncontext *ctx,
 	/* 0x0C78 keeps its boot default; 0x0C80 = msctl, or the flipped one */
 	cr_write64(CR_PPP_MSCTL_SEL, (rd32(common, COMMON_TE_AA) && (flags & GEOM_FLAGS_FLIP)) ?
 		   rd64(common, COMMON_MSCTL_FLIPPED) : rd64(common, COMMON_MSCTL));
-	/* the spec reads pds_ctrl at cmd + 0x6C, padding in the public layout: observed 0 */
-	cr_write32(CR_PDS_CTRL_GEOM, 0);
+	/* cmd_geom.view_idx (at cmd + 0x44, +0x6C from cCCB header) */
+	cr_write32(CR_VIEW_IDX_GEOM, cmd[GEOM_VIEW_IDX]);
 	if (resume && gstate) {
 		/*
 		 * TA resume (Q43): the VDM restarts from the stored state, the A/B

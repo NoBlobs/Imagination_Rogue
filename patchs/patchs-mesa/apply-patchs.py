@@ -130,9 +130,11 @@ GROUPS = (
     ("patchs-vk1.4", 1, 99),
     ("patchs-performance", 1, 99),
     ("patchs-bug-fix", 17, 99),
+    ("patchs-native", 1, 99),
 )
 GROUP_RE = re.compile(r"^patchs-")
 FOLDER_RE = re.compile(r"^\d\d-")
+EXP_DIR = HERE / "patches-experimental"
 EXP_PREFIX = "EXP-"
 
 
@@ -169,15 +171,19 @@ def patches_in(folder):
 
 def exp_folders(names):
     """The EXP-* folders asked for (\"all\" = every one, in alphabetical order)."""
-    avail = sorted(d for d in HERE.iterdir()
+    if not EXP_DIR.is_dir():
+        if names and "all" not in names:
+            sys.exit(f"error: {EXP_DIR} does not exist")
+        return []
+    avail = sorted(d for d in EXP_DIR.iterdir()
                    if d.is_dir() and d.name.startswith(EXP_PREFIX))
     if "all" in names:
         return avail
     out = []
     for n in names:
-        d = HERE / n
+        d = EXP_DIR / n
         if not (d.is_dir() and n.startswith(EXP_PREFIX)):
-            sys.exit(f"error: {n} is not an EXP-* folder in {HERE}")
+            sys.exit(f"error: {n} is not an EXP-* folder in {EXP_DIR}")
         out.append(d)
     return out
 
