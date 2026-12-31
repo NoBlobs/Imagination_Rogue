@@ -19,7 +19,7 @@ FW_BLOCK = 4096
 INFO_VERSION = 3
 FLAGS_OPEN_SOURCE = 1 << 0
 # Local to this repository: the firmware writes timestamps (POST_TIMESTAMP with the payload of
-# struct cmd_post_timestamp, src/include/fwif.h). See patches/patches-linux/07-patches-new-features-UAPI1.3-FWIF1.2/01-*.
+# struct cmd_post_timestamp, src/include/fwif.h). See patches/linux-patches/07-patches-new-features-UAPI1.3-FWIF1.2/01-*.
 FLAGS_TIMESTAMPS = 1 << 31
 # the firmware can ask for another core clock (KCCB_DVFS_CONTROL in fwif.h)
 FLAGS_DVFS = 1 << 30

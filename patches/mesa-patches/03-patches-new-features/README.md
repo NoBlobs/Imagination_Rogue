@@ -265,7 +265,7 @@ vk1.4-options
 To change a patch, commit in `./mesa` and export the commits again:
 
 ```bash
-cd patches/patches-mesa
+cd patches/mesa-patches
 ./apply-patches.py          # recreates the branch pvr-bxe-2-32 in ./mesa from all the patches
 mkdir -p 03-patches-new-features/NN-name
 git -C mesa format-patch -o ../03-patches-new-features/NN-name <last commit before the series>
@@ -421,7 +421,7 @@ are always 0 on both GPUs. The firmware can, so it writes the timestamps
 - The queue family for transfers has no timestamps, which Vulkan allows.
 
 They need the three parts together: the firmware of this repository,
-`patches-linux/patches-vk1.4/02-wait-for-fw-boot` and `03-job-timestamp`. If one is missing,
+`linux-patches/patches-vk1.4/02-wait-for-fw-boot` and `03-job-timestamp`. If one is missing,
 `timestampValidBits` is 0.
 
 ### Sparse binding
@@ -443,7 +443,7 @@ Vulkan 1.4 does not require it. The `sparse` test of `testGpuFwVulkan` does. No 
   81 ms to create on the BXE and 53 ms on the BXM.
 - The CPU does the binds, in `pvr_driver_queue_submit()`, after it waits for the semaphores. The common code
   of Mesa has a thread for a wait that would block, so `vkQueueBindSparse` returns at once.
-- With `EXP-queue-sparse-binds` and a kernel with `patches-linux/patches-vk1.4/05-vm-bind`, the kernel does
+- With `EXP-queue-sparse-binds` and a kernel with `linux-patches/patches-vk1.4/05-vm-bind`, the kernel does
   the binds after the semaphores that they wait for, and the CPU does not wait.
 - Freeing memory that is still bound is safe: the mapping keeps it until the resource is destroyed or the
   block is bound again.

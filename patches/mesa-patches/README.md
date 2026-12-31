@@ -73,7 +73,7 @@ refresh its context lines (its old context, from `ad9b5de2dbe7`, applied only as
 that main introduced after `ad9b5de2dbe7`.
 
 They need a kernel that reports the firmware version (powervr UAPI 1.1.0,
-`DRM_PVR_DEV_QUERY_FW_INFO_GET`, in `patches/patches-linux/00-patches-community-pvr`): without it Mesa assumes
+`DRM_PVR_DEV_QUERY_FW_INFO_GET`, in `patches/linux-patches/00-patches-community-pvr`): without it Mesa assumes
 firmware 1.0 and turns `gs_rta_support` off.
 
 The patches are in groups `patches-*`, one `NN-*` folder per patch series:
@@ -198,6 +198,6 @@ and `d6ad437c38f` (the old one ran twice):
   unreturned, so frame 1 runs out of memory (E067 and E068, `docs/logRefs/36.29.52.182/`). With the fix in
   `src/frag.c`, the test passes with both Mesa versions at 4 million triangles.
 
-On the old base, with patches 01 and 02, firmware v1.1 and the `patches/patches-linux` kernel (2026-11-30, BPI-F3 8 GB):
+On the old base, with patches 01 and 02, firmware v1.1 and the `patches/linux-patches` kernel (2026-11-30, BPI-F3 8 GB):
 testGpuFwVulkan `all` gives 48 pass / 2 skip, the same as the baseline
 `mainline-mesa-pvr-bxe-2-32-manufacturer-fw-1.1` on all 50 tests.

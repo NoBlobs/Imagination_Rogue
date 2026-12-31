@@ -21,7 +21,7 @@ Mesa to the firmware. It does not start the jobs on the GPU: the firmware does
    GPU
 
 These pages describe the driver as this project uses it: Linux 7.4 with the patches of
-``patches/patches-linux/``, which make one kernel for the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3).
+``patches/linux-patches/``, which make one kernel for the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3).
 
 What the patches add
 ====================

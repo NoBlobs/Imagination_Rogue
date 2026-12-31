@@ -3,7 +3,7 @@
 
 # E012: full Vulkan CTS (`vk-default`)
 
-2026-12-30. BXM-4-64 (`36.56.104.183`, SpacemiT K3 Pico-ITX, 1 GHz), Linux 7.4 with `patches/patches-linux`, free firmware v1.2, Mesa `f725b21c8d5` with all patches (`--exp all`, including `16-register-copies`).
+2026-12-30. BXM-4-64 (`36.56.104.183`, SpacemiT K3 Pico-ITX, 1 GHz), Linux 7.4 with `patches/linux-patches`, free firmware v1.2, Mesa `f725b21c8d5` with all patches (`--exp all`, including `16-register-copies`).
 
 ## Question
 

@@ -3,7 +3,7 @@
 
 # E011: redundant register copies in the PCO compiler
 
-2026-12-29. BXM-4-64 (SpacemiT K3 Pico-ITX, 1 GHz), DisplayPort at 1920x1080, Linux 7.4 with `patches/patches-linux`, Mesa `f725b21c8d5` with
+2026-12-29. BXM-4-64 (SpacemiT K3 Pico-ITX, 1 GHz), DisplayPort at 1920x1080, Linux 7.4 with `patches/linux-patches`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`).
 
 ## Question
@@ -22,7 +22,7 @@ Two separate things in `src/imagination/pco/`:
 
 ## Fix
 
-Added as two patches in `patches/patches-mesa/patches-performance/16-register-copies`:
+Added as two patches in `patches/mesa-patches/patches-performance/16-register-copies`:
 
 - `0001-pco-drop-no-op-copies-after-register-allocation.patch`: checks `pco_ref_is_temp()` / `pco_ref_is_vtxin()` and skips atomic
   instructions.

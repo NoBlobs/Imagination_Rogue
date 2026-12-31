@@ -28,7 +28,7 @@ mapped, is read-only or is protected for the parameter manager.
 
 ## Verification
 
-K1 and K3, with Mesa's timestamp queries (`patches-mesa/11-patches-new-features-UAPI1.3-FWIF1.2/01-timestamps`), see
+K1 and K3, with Mesa's timestamp queries (`mesa-patches/11-patches-new-features-UAPI1.3-FWIF1.2/01-timestamps`), see
 [E072](../../../../docs/logRefs/36.29.52.182/E072-timestamps.md):
 
 | Test | Result |

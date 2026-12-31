@@ -19,7 +19,7 @@ would not know that it has to do the same.
 
 ## Verification
 
-Only on the K3 (kernel 7.4.0, 2026-12-24), with `patches-mesa/patches-performance/test/perf-test cached`:
+Only on the K3 (kernel 7.4.0, 2026-12-24), with `mesa-patches/patches-performance/test/perf-test cached`:
 
 | Test | Result |
 |---|---|

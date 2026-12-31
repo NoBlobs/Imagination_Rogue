@@ -3,7 +3,7 @@
 
 # E008: the GPU at 1000 and 1228.8 MHz, and the first CTS samples
 
-2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), firmware v1.2 (sha256 `fc0a07f69da96f4b…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), firmware v1.2 (sha256 `fc0a07f69da96f4b…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`), `ctx_switch=0xC`.
 
 ## Question

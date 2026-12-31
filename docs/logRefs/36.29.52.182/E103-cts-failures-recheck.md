@@ -3,7 +3,7 @@
 
 # E103: Vulkan CTS failure re-check (`58359c2`, without vs. with experimental patches)
 
-2026-12-30. BXE-2-32 (`36.29.52.182`, SpacemiT K1, Banana Pi BPI-F3, 819.2 MHz), Linux 7.4 with `patches/patches-linux` (including `07-k1-display`), free firmware v1.2, Mesa `58359c2` with the reorganized `patches/patches-mesa` series.
+2026-12-30. BXE-2-32 (`36.29.52.182`, SpacemiT K1, Banana Pi BPI-F3, 819.2 MHz), Linux 7.4 with `patches/linux-patches` (including `07-k1-display`), free firmware v1.2, Mesa `58359c2` with the reorganized `patches/mesa-patches` series.
 
 ## Question
 
@@ -27,7 +27,7 @@ Ran the exact union of all 531 non-Pass cases from `E012` and `E102` using 4 par
 
 - **`EXP-enable-fragment-subgroups`:** +22 `NotSupported` -> `Pass`, 0 new failures (`dEQP-VK.subgroups.vote.*fragment`). Promoted to `patches-new-features/57-enable-fragment-subgroups`.
 - **`EXP-enable-render-to-single-sampled`:** +40 `NotSupported` -> `Fail`, 0 `Pass` (`20 pipeline.monolithic` + `20 pipeline.fast_linked_library`). Kept in `patches-experimental/`.
-- **`EXP-queue-sparse-binds`:** 0 regressions; all 26 `create_sparse_binding*` still timed out within 12 s. Promoted to `patches-new-features-1.2/01-queue-sparse-binds` (matches `patches-linux/patches-vk1.4/05-vm-bind`).
+- **`EXP-queue-sparse-binds`:** 0 regressions; all 26 `create_sparse_binding*` still timed out within 12 s. Promoted to `patches-new-features-1.2/01-queue-sparse-binds` (matches `linux-patches/patches-vk1.4/05-vm-bind`).
 - **`EXP-group-vertex-attributes`:** already included in the standard series; removed.
 - **Other deltas:** 1 `dEQP-VK.api.info` `Fail` -> `Pass`; 3 flaky `Pass` -> `Fail` (`2 transform_feedback.simple` + `1 pipeline.pipeline_library`).
 

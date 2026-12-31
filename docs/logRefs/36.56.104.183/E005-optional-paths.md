@@ -9,7 +9,7 @@ merging, attributes in one DMA, attachment reads in order), and are they faster?
 ## Set-up
 
 2026-12-24, K3 (BXM-4-64), Linux 7.4 with the kernel patches of this repository (UAPI 1.2), the firmware with FWIF 1.2, Mesa `f725b21` with all of the
-patches of `patches/patches-mesa` (`--exp all`). Tests: `patches-performance/test/perf-test`, `patches-vk1.4/test`, and `testGpuFwVulkan`.
+patches of `patches/mesa-patches` (`--exp all`). Tests: `patches-performance/test/perf-test`, `patches-vk1.4/test`, and `testGpuFwVulkan`.
 
 ## Observation
 

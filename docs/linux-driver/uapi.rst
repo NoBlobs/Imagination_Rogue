@@ -46,7 +46,7 @@ Versions
      - Linux 7.4
    * - 1.1
      - ``DRM_PVR_DEV_QUERY_FW_INFO_GET``
-     - ``patches-linux/00-patches-community-pvr``
+     - ``linux-patches/00-patches-community-pvr``
    * - 1.2
      - ``GET_CONTEXT_STATE``, CPU-cached memory, ``VM_BIND``
      - ``05-patches-new-features-UAPI1.2``
@@ -301,7 +301,7 @@ For example, for ``VM_BIND``:
 Changing the UAPI
 =================
 
-* The kernel changes only with patches, in ``patches/patches-linux/``. Folders 06 and 08 say why each part exists, and how it was tested.
+* The kernel changes only with patches, in ``patches/linux-patches/``. Folders 06 and 08 say why each part exists, and how it was tested.
 * Give each new feature a way to find out if it is there.
 * New fields go at the end of a struct, and zero has to mean the old behaviour.
 * Copy the header to ``include/drm-uapi/pvr_drm.h`` of Mesa, as a patch too, and add

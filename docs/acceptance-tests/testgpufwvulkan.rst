@@ -131,9 +131,9 @@ BXE-2-32
    * - Firmware
      - v1.2 of this repository (sha256 ``3f9db78d894c8a3a…``)
    * - Kernel
-     - ``7.4.0-00022-gc83ecaf35c99``, with ``patches/patches-linux``
+     - ``7.4.0-00022-gc83ecaf35c99``, with ``patches/linux-patches``
    * - Mesa
-     - ``f725b21c8d5`` with all of ``patches/patches-mesa`` (``--exp all``)
+     - ``f725b21c8d5`` with all of ``patches/mesa-patches`` (``--exp all``)
    * - GPU clock
      - 819.2 MHz
    * - Preemption

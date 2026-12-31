@@ -9,7 +9,7 @@ Vulkan suites say about the K1 with all of the patches, which had only run on th
 ## Set-up
 
 2026-12-25, K1 (BXE-2-32), Linux `7.4.0-00022-gc83ecaf35c99`. Our firmware with the changes of E074 to E076, and the forced
-context store off (Q44). Two kernel modules: UAPI 1.3.0, with `patches-linux/patches-vk1.4/05-vm-bind`, and 1.2.0, without it.
+context store off (Q44). Two kernel modules: UAPI 1.3.0, with `linux-patches/patches-vk1.4/05-vm-bind`, and 1.2.0, without it.
 Since then the version stays 1.2.0 with `VM_BIND` too, and Mesa tries the ioctl instead of reading the version (see the end).
 Mesa `f725b21` with all of the patches (`--exp all`), `EXP-queue-sparse-binds` included.
 
@@ -32,7 +32,7 @@ No warning, page fault or reset in the kernel log of the Vulkan runs.
 
 The other tests of `vk1.4-options` pass, except two groups:
 
-- `poly-bresenham`: 23 of 14548 pixels, the same as on the K3 when all of the tests run in one process. The test was wrong, see `patches/patches-mesa/patches-vk1.4/README.md`;
+- `poly-bresenham`: 23 of 14548 pixels, the same as on the K3 when all of the tests run in one process. The test was wrong, see `patches/mesa-patches/patches-vk1.4/README.md`;
 - `sg-frag-*` and `sg-sample-*`: see [E078](E078-fine-derivatives.md).
 
 ## Conclusion

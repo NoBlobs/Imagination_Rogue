@@ -9,7 +9,7 @@ When a program closed the device, or was killed, the driver unmapped its memory 
 its jobs or had more of them in the queue. Each one faulted, and each fault is a GPU reset, which disturbs the other programs. A
 program with several contexts lost its memory with the first one.
 
-It got much more visible when `patches-mesa/05-patches-performance/14-submit-without-waiting` let programs have more than one submit
+It got much more visible when `mesa-patches/05-patches-performance/14-submit-without-waiting` let programs have more than one submit
 in the queue.
 
 ## The fix

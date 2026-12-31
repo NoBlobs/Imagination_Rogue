@@ -3,7 +3,7 @@
 
 # E097: the clock follows the load
 
-2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, and a device tree with the
+2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`, and a device tree with the
 operating points 307.2, 409.6, 491.52, 614.4 and 819.2 MHz.
 
 ## Question

@@ -3,7 +3,7 @@
 
 # E095: preemption of geometry and of renders with several layers
 
-2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`). GPU at 819.2 MHz.
 
 ## Question

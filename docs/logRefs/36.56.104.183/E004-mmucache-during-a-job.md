@@ -9,7 +9,7 @@ not on the K1. Why?
 ## Set-up
 
 2026-12-24, K3 (BXM-4-64) and K1 (BXE-2-32), Linux 7.4, the firmware with timestamps (E072 of the BXE-2-32), Mesa
-`f725b21` with the local patches, `ONLY=sparse-image` of `patches/patches-mesa/patches-vk1.4/test/vk1.4-options`. Each run is
+`f725b21` with the local patches, `ONLY=sparse-image` of `patches/mesa-patches/patches-vk1.4/test/vk1.4-options`. Each run is
 a new process. The trace is with `init_fw_trace_mask=0x80007ffe`.
 
 ## Observation

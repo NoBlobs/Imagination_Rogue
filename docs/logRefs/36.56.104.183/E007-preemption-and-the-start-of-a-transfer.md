@@ -3,7 +3,7 @@
 
 # E007: preemption, and what a transfer starts with
 
-2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`). GPU at its default clock.
 
 ## Question

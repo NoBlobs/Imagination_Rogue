@@ -3,7 +3,7 @@
 
 # E102: full Vulkan CTS (`vk-default`)
 
-2026-12-30. BXE-2-32 (`36.29.52.182`, SpacemiT K1, Banana Pi BPI-F3, 819.2 MHz), Linux 7.4 with `patches/patches-linux` (including `07-k1-display`), free firmware v1.2, Mesa `f725b21c8d5` with all patches (`--exp all`, including `16-register-copies`).
+2026-12-30. BXE-2-32 (`36.29.52.182`, SpacemiT K1, Banana Pi BPI-F3, 819.2 MHz), Linux 7.4 with `patches/linux-patches` (including `07-k1-display`), free firmware v1.2, Mesa `f725b21c8d5` with all patches (`--exp all`, including `16-register-copies`).
 
 ## Question
 

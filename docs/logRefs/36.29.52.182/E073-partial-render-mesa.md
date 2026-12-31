@@ -8,7 +8,7 @@
 ## Set-up
 
 2026-12-24, K1 (BXE-2-32) and K3 (BXM-4-64), Linux 7.4, the firmware of E072, tests over the serial console. Mesa
-`f725b21` with the local patches, before and after `patches/patches-mesa/patches-vk1.4/28-partial-render`. The firmware is
+`f725b21` with the local patches, before and after `patches/mesa-patches/patches-vk1.4/28-partial-render`. The firmware is
 the same in both cases.
 
 The lead is in the driver. After a partial render the firmware uses the background program `pds_pr_bgnd` of the fragment

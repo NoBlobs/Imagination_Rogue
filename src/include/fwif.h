@@ -119,7 +119,7 @@ enum {
 /**
  * Payload of ``POST_TIMESTAMP``. The public header names the command but not
  * its payload, so this format is **local** to this firmware and to the kernel
- * patches of this repository (``patches-linux/07-patches-new-features-UAPI1.3-FWIF1.2``). The host sends it
+ * patches of this repository (``linux-patches/07-patches-new-features-UAPI1.3-FWIF1.2``). The host sends it
  * only when the ``.fw`` header has the timestamp flag (``tools/mkfw.py``).
  */
 struct cmd_post_timestamp {

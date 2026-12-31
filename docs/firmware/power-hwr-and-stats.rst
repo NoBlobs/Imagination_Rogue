@@ -115,7 +115,7 @@ Verified in :exp:`E025`:
   that says that it is available, to a GPU address of the client
   (``gpu_write_timestamp()`` in ``src/mmu.c``). The payload of the command is
   **local** (``struct cmd_post_timestamp``): the public header only names the
-  command. The kernel patch is ``patches-linux/07-patches-new-features-UAPI1.3-FWIF1.2/01-job-timestamp``.
+  command. The kernel patch is ``linux-patches/07-patches-new-features-UAPI1.3-FWIF1.2/01-job-timestamp``.
 * **Utilisation**: accumulates elapsed nanoseconds into
   ``stats_counters[ACTIVE | BLOCKED | IDLE]``, updates
   ``last_word = time | state``, updates ``sysdata.start_idle_time`` on idle,

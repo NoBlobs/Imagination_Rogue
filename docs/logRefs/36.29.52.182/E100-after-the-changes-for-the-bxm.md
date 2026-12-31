@@ -4,7 +4,7 @@
 # E100: both suites after the changes for the BXM-4-64
 
 2026-12-26. BXE-2-32 (SpacemiT K1, another board, with 8 GB), our firmware v1.2 (sha256 `191b9e90e9672cd3…`), Linux `7.4.0-00022-gc83ecaf35c99` with
-`patches/patches-linux`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). GPU at 307.2 MHz, the default. `ctx_switch=0xC`, the default, unless noted.
+`patches/linux-patches`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). GPU at 307.2 MHz, the default. `ctx_switch=0xC`, the default, unless noted.
 
 ## Question
 

@@ -9,7 +9,7 @@ Mesa compresses color attachments, and is anything faster?
 ## Set-up
 
 2026-12-25, K1 (BXE-2-32), our firmware as in E077, Mesa `f725b21` with all of the patches, with and without `PVR_DEBUG=fbc`
-(`patches-mesa/EXP-framebuffer-compression`). Two tests of `vk1.4-options`:
+(`mesa-patches/EXP-framebuffer-compression`). Two tests of `vk1.4-options`:
 
 - `fb-comp` compares an image that can be compressed with an equal one that can also be copied, which is not compressed. 13 formats,
   6 sizes, and for each one: draw everything, draw over a part with the rest loaded, only load, only clear, draw again.

@@ -10,7 +10,7 @@ compiles the shaders, writes the commands for the GPU, and gives them to the ker
 OpenGL and OpenGL ES run on top of it, with Zink.
 
 These pages describe the driver as this project uses it: Mesa ``main`` at
-``f725b21c8d5`` with the patches of ``patches/patches-mesa/``, on the BXE-2-32 and the
+``f725b21c8d5`` with the patches of ``patches/mesa-patches/``, on the BXE-2-32 and the
 BXM-4-64. Mesa has its own page about the driver:
 `PowerVR <https://docs.mesa3d.org/drivers/powervr.html>`_.
 

@@ -8,12 +8,12 @@ Build and debug
 Applying the patches
 ====================
 
-``patches/patches-mesa/apply-patches.py`` makes the branch ``pvr-bxe-2-32`` in the clone
-``patches/patches-mesa/mesa`` again, from the patches:
+``patches/mesa-patches/apply-patches.py`` makes the branch ``pvr-bxe-2-32`` in the clone
+``patches/mesa-patches/mesa`` again, from the patches:
 
 .. code-block:: sh
 
-   cd patches/patches-mesa
+   cd patches/mesa-patches
    ./apply-patches.py --dry-run    # only lists the patches
    ./apply-patches.py              # the numbered ones
    ./apply-patches.py --exp all    # and the EXP-* ones

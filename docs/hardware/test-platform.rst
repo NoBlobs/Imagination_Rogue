@@ -27,10 +27,10 @@ Reference board
      - UART console at 115200 baud
    * - OS & boot chain
      - Arch Linux (RISC-V) since :exp:`E045`, Debian 13 before. Linux 7.4 with the patches of
-       ``patches/patches-linux``, booted via U-Boot / GRUB EFI
+       ``patches/linux-patches``, booted via U-Boot / GRUB EFI
    * - Display
      - None in mainline; HDMI at 1920x1080@60Hz works with the ported K1 driver in
-       ``patches/patches-linux/EXTRA/local/k1-display/01-k1-display`` (Vulkan and dEQP tests can also
+       ``patches/linux-patches/EXTRA/local/k1-display/01-k1-display`` (Vulkan and dEQP tests can also
        run headless/off-screen)
    * - Mesa
      - Mesa ``pvr`` Vulkan ICD (``powervr_mesa_icd.riscv64.json``). A Mesa without

@@ -18,7 +18,7 @@ application can see, or that changes how the GPU works, is in the `EXP-*` folder
 | Folder | What it does | Turned on by |
 |---|---|---|
 | `01-pipeline-cache` | Compiled shaders are looked up in the `VkPipelineCache` and in the cache on the disk | always on |
-| `02-cached-memory` | A memory type that is cached on the CPU. Needs `patches-linux/patches-vk1.4/04-cached-memory` | `EXP-enable-cached-memory` |
+| `02-cached-memory` | A memory type that is cached on the CPU. Needs `linux-patches/patches-vk1.4/04-cached-memory` | `EXP-enable-cached-memory` |
 | `03-multi-draw` | `VK_EXT_multi_draw`. Also a fix of `gl_BaseVertex` in consecutive draws | `EXP-enable-multi-draw` |
 | `04-ordered-attachments` | `VK_EXT_rasterization_order_attachment_access`, for colour: the shader reads the pixel that is in the tile | `EXP-enable-multi-draw` |
 | `05-dynamic-states` | The rest of `VK_EXT_extended_dynamic_state3` that the hardware can do, the logic operation, `VK_EXT_vertex_input_dynamic_state`, `VK_EXT_depth_clip_control`. States that change a shader compile a variant when they are used | `EXP-enable-dynamic-states` |
@@ -31,7 +31,7 @@ application can see, or that changes how the GPU works, is in the `EXP-*` folder
 | `12-hidden-fragments` | Objects that can't discard are opaque, so the hardware doesn't shade what is hidden. Also a bug fix, see below | always on |
 | `13-render-setup` | The end-of-tile programs and the datasets of the render targets are kept, and not made again for every render | always on |
 | `14-combined-samplers` | Shaders don't copy the state of the samplers for `VK_EXT_4444_formats`, unless the image and the sampler are separate | always on |
-| `15-submit-without-waiting` | `vkQueueSubmit()` doesn't wait for the previous submit. Needs `patches-linux/patches-bug-fix/11-close-with-running-jobs` | always on |
+| `15-submit-without-waiting` | `vkQueueSubmit()` doesn't wait for the previous submit. Needs `linux-patches/patches-bug-fix/11-close-with-running-jobs` | always on |
 | `16-register-copies` | The compiler reads and writes virtual registers directly inside a block instead of copying through SSA temporaries, and drops no-op `mbyp` copies after register allocation | always on |
 | — | Vertex attributes that follow each other are fetched with one DMA | `EXP-group-vertex-attributes` |
 | — | The rasterizer packs pixels of neighbouring triangles in the same task (the firmware already had the switch) | `EXP-enable-pixel-merging` |

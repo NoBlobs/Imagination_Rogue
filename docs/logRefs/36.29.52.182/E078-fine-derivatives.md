@@ -3,7 +3,7 @@
 
 # E078 — Fragment subgroups on the K1: the fine derivatives were coarse
 
-**Question.** The first run of `patches-mesa/patches-vk1.4/30-fragment-subgroups` on a board gave wrong quad operations and
+**Question.** The first run of `mesa-patches/patches-vk1.4/30-fragment-subgroups` on a board gave wrong quad operations and
 masks with more invocations than the image. Is it the hardware, the firmware or Mesa?
 
 ## Set-up

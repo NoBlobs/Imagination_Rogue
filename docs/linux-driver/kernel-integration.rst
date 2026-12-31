@@ -6,7 +6,7 @@ Kernel integration
 ==================
 
 What Linux 7.4 needs to start the GPU of the K1 and the K3, and how to build it. The patches are in
-``patches/patches-linux/``, and ``apply-patches.py`` puts them on the ``v7.4`` tag, in the branch ``k1-gpu``.
+``patches/linux-patches/``, and ``apply-patches.py`` puts them on the ``v7.4`` tag, in the branch ``k1-gpu``.
 It is one kernel for both boards. What each group adds is in :doc:`index`.
 
 What each SoC needs
@@ -64,11 +64,11 @@ files (``powervr/rogue_<b.v.n.c>_v1.fw``).
 Building the kernel
 ===================
 
-With a clone of Linux that has the ``v7.4`` tag in ``patches/patches-linux/linux``:
+With a clone of Linux that has the ``v7.4`` tag in ``patches/linux-patches/linux``:
 
 .. code-block:: sh
 
-   cd patches/patches-linux && ./apply-patches.py
+   cd patches/linux-patches && ./apply-patches.py
    cd linux
    make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe defconfig
    make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe -j$(nproc) Image modules dtbs

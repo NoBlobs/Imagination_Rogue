@@ -32,8 +32,8 @@ points at a different place:
      - The Khronos Vulkan conformance suite, run the way Mesa's CI runs it
 
 All of them run on the board with the clean-room firmware only. The host stack
-is the kernel with the patches of ``patches/patches-linux/`` and Mesa with the ones
-of ``patches/patches-mesa/`` (:doc:`/linux-driver/index`, :doc:`/mesa-driver/index`).
+is the kernel with the patches of ``patches/linux-patches/`` and Mesa with the ones
+of ``patches/mesa-patches/`` (:doc:`/linux-driver/index`, :doc:`/mesa-driver/index`).
 
 State on 2026-12-26
 ===================

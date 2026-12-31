@@ -65,8 +65,8 @@ Current status
 
 State on 2026-12-26, for both GPUs unless noted: the BXE-2-32 on a Banana Pi BPI-F3
 (SpacemiT K1) and the BXM-4-64 on a K3 Pico-ITX (SpacemiT K3), Linux 7.4 with the
-patches of ``patches/patches-linux``, and Mesa ``pvr`` with the ones of
-``patches/patches-mesa``. The BXM-4-64 has not run the firmware and the patches since 2026-12-25:
+patches of ``patches/linux-patches``, and Mesa ``pvr`` with the ones of
+``patches/mesa-patches``. The BXM-4-64 has not run the firmware and the patches since 2026-12-25:
 its last run is of 2026-12-24.
 
 .. list-table::

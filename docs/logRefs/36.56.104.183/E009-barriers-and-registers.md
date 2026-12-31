@@ -3,7 +3,7 @@
 
 # E009: why compute jobs hung at a barrier, and copies of compressed images
 
-2026-12-26. BXM-4-64 (SpacemiT K3, 1228.8 MHz) and BXE-2-32 (SpacemiT K1, 819.2 MHz), firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with all of the
+2026-12-26. BXM-4-64 (SpacemiT K3, 1228.8 MHz) and BXE-2-32 (SpacemiT K1, 819.2 MHz), firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`, Mesa `f725b21c8d5` with all of the
 patches (`--exp all`). The three CTS cases are the ones that [E008](E008-gpu-clock.md) left open.
 
 ## Question
@@ -16,7 +16,7 @@ Why does a compute job that loads from an image and uses shared memory hang? And
 - **The hang is a deadlock of registers.** A task gets its registers when it starts and keeps them while it waits at a barrier. If the tasks that wait use so many that another one of their work-group can't start,
   nobody ever goes on. **The BXE-2-32 has it too**, but needs more registers: the case of the CTS uses 18, which is only too many on the BXM-4-64.
 - **The `host_image_copy` cases are about `vkCmdCopyBufferToImage`**, not about the copies made by the CPU: images of compressed blocks with more than one layer, or linear.
-- Fixed in `patches/patches-mesa/patches-bug-fix`: `14-spilled-virtual-registers`, `15-barrier-registers` and `16-block-copies`.
+- Fixed in `patches/mesa-patches/patches-bug-fix`: `14-spilled-virtual-registers`, `15-barrier-registers` and `16-block-copies`.
 
 ## The hang
 

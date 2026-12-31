@@ -5,7 +5,7 @@
 Patches and features
 ====================
 
-Mesa changes only with patches, in ``patches/patches-mesa/``. The details of each one, and how it was
+Mesa changes only with patches, in ``patches/mesa-patches/``. The details of each one, and how it was
 tested, are in the ``README.md`` of the groups:
 
 .. list-table::
@@ -15,13 +15,13 @@ tested, are in the ``README.md`` of the groups:
    * - Group
      - What it has
      - Applied
-   * - `patches-bug-fix <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/patches-mesa>`_
+   * - `patches-bug-fix <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/mesa-patches>`_
      - Bugs of the driver
      - Always
-   * - `patches-vk1.4 <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/patches-mesa/patches-vk1.4>`_
+   * - `patches-vk1.4 <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/mesa-patches/patches-vk1.4>`_
      - What Vulkan 1.4 requires, and optional features
      - Always
-   * - `patches-performance <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/patches-mesa/patches-performance>`_
+   * - `patches-performance <https://github.com/NoBlobs/Imagination_Rogue/tree/main/patches/mesa-patches/patches-performance>`_
      - Optional paths that are faster
      - Always
    * - ``EXP-*``

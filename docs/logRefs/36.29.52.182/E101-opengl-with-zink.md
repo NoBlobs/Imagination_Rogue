@@ -4,8 +4,8 @@
 # E101: OpenGL with Zink
 
 2026-12-26. BXE-2-32 (SpacemiT K1, 8 GB, GPU at 819.2 MHz) and BXM-4-64 (SpacemiT K3, GPU at 1 GHz), our firmware v1.2, Linux
-`7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`. The Vulkan driver is Mesa `f725b21c8d5` with all of the patches (`--exp all`). Zink and EGL are
-the ones of Arch Linux, Mesa 26.3.1. The test is [`gl-test`](../../../patches/patches-mesa/patches-performance/test/gl-test.c), without a window.
+`7.4.0-00022-gc83ecaf35c99` with `patches/linux-patches`. The Vulkan driver is Mesa `f725b21c8d5` with all of the patches (`--exp all`). Zink and EGL are
+the ones of Arch Linux, Mesa 26.3.1. The test is [`gl-test`](../../../patches/mesa-patches/patches-performance/test/gl-test.c), without a window.
 
 ## Question
 
