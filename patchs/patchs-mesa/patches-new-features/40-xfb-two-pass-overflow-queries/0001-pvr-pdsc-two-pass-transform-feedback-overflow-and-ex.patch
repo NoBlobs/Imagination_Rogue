@@ -1,0 +1,167 @@
+From b3c72db08cf8acbf8414e8f17bf790d91b099ce9 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 21:41:13 -0300
+Subject: [PATCH] pvr, pdsc: two-pass transform feedback overflow and exact
+ written/needed queries
+
+Use two-pass PDS transform feedback program (pass 1 with tst, pass 2 with
+cc_global_ovf) and report separate written and needed counts in XFB queries.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pdsc/programs/pdsc_xfb_main.h | 52 +++++++++++++++++--
+ src/imagination/vulkan/pvr_query.c            | 24 +++++----
+ 2 files changed, 63 insertions(+), 13 deletions(-)
+
+diff --git a/src/imagination/pdsc/programs/pdsc_xfb_main.h b/src/imagination/pdsc/programs/pdsc_xfb_main.h
+index 33dff5e..28b4c5b 100644
+--- a/src/imagination/pdsc/programs/pdsc_xfb_main.h
++++ b/src/imagination/pdsc/programs/pdsc_xfb_main.h
+@@ -61,7 +61,9 @@ pdsc_xfb_main_runtime_gen(void *mem_ctx,
+                             PVR_XFB_MAIN_PATCH_ID_STM_SRC2_CONST_0 + i);
+    }
+ 
+-   /* Emit STMs for each group */
++   /* Pass 1: test overflow for all groups without writing memory (Q69).
++    * Sets the stream and global overflow predicates and counts primitives needed.
++    */
+    uint32_t varying_idx = 0;
+    for (uint32_t g = 0; g < group_count; g++) {
+       uint32_t gvc = group_varying_counts[g];
+@@ -72,13 +74,56 @@ pdsc_xfb_main_runtime_gen(void *mem_ctx,
+       uint32_t src1_idx = g * PVR_XFB_PTEMP_ENTRIES_PER_VARYING + 1;
+       uint32_t src3_idx = g * PVR_XFB_PTEMP_ENTRIES_PER_VARYING + 2;
+ 
++      for (uint32_t v = 0; v + 1 < gvc; v++) {
++         pdsc_stm(p,
++                  stm_ptemps64[src0_idx],
++                  stm_ptemps64[src1_idx],
++                  stm_consts[varying_idx],
++                  stm_ptemps64[src3_idx],
++                  .tst = true);
++         varying_idx++;
++      }
++
++      pdsc_sftlp64(p,
++                   stm_ptemps64[src3_idx],
++                   stm_ptemps64[src3_idx],
++                   eop_mask,
++                   pdsc_ref_null(),
++                   .lop = PDSC_LOP_XOR);
++      pdsc_stm(p,
++               stm_ptemps64[src0_idx],
++               stm_ptemps64[src1_idx],
++               stm_consts[varying_idx],
++               stm_ptemps64[src3_idx],
++               .tst = true);
++      pdsc_sftlp64(p,
++                   stm_ptemps64[src3_idx],
++                   stm_ptemps64[src3_idx],
++                   eop_mask,
++                   pdsc_ref_null(),
++                   .lop = PDSC_LOP_XOR);
++      varying_idx++;
++   }
++
++   /* Pass 2: write only when no buffer overflowed (global overflow predicate). */
++   varying_idx = 0;
++   for (uint32_t g = 0; g < group_count; g++) {
++      uint32_t gvc = group_varying_counts[g];
++      if (gvc == 0)
++         continue;
++
++      uint32_t src0_idx = g * PVR_XFB_PTEMP_ENTRIES_PER_VARYING;
++      uint32_t src1_idx = g * PVR_XFB_PTEMP_ENTRIES_PER_VARYING + 1;
++      uint32_t src3_idx = g * PVR_XFB_PTEMP_ENTRIES_PER_VARYING + 2;
++
+       /* Non-EOP STMs: varyings 0..(gvc-2) */
+       for (uint32_t v = 0; v + 1 < gvc; v++) {
+          pdsc_stm(p,
+                   stm_ptemps64[src0_idx],
+                   stm_ptemps64[src1_idx],
+                   stm_consts[varying_idx],
+-                  stm_ptemps64[src3_idx]);
++                  stm_ptemps64[src3_idx],
++                  .cc_global_ovf = true);
+          varying_idx++;
+       }
+ 
+@@ -93,7 +138,8 @@ pdsc_xfb_main_runtime_gen(void *mem_ctx,
+                stm_ptemps64[src0_idx],
+                stm_ptemps64[src1_idx],
+                stm_consts[varying_idx],
+-               stm_ptemps64[src3_idx]);
++               stm_ptemps64[src3_idx],
++               .cc_global_ovf = true);
+       pdsc_sftlp64(p,
+                    stm_ptemps64[src3_idx],
+                    stm_ptemps64[src3_idx],
+diff --git a/src/imagination/vulkan/pvr_query.c b/src/imagination/vulkan/pvr_query.c
+index 71ccff1..91c1667 100644
+--- a/src/imagination/vulkan/pvr_query.c
++++ b/src/imagination/vulkan/pvr_query.c
+@@ -359,18 +359,16 @@ static void
+ pvr_xfb_query_pool_get_result(struct pvr_device *device,
+                               const struct pvr_query_pool *pool,
+                               uint32_t query_idx,
+-                              uint64_t *result_out)
++                              uint64_t *written_out,
++                              uint64_t *needed_out)
+ {
+    const volatile uint32_t *counter_data =
+       pvr_bo_suballoc_get_map_addr(pool->result_buffer);
+    uint32_t offset =
+       query_idx * pool->result_elem_stride / sizeof(*counter_data);
+-   uint64_t result = 0;
+ 
+-   for (uint32_t i = 0; i < pool->query_report_count; i++)
+-      result += counter_data[offset + i];
+-
+-   *result_out = result;
++   *written_out = counter_data[offset];
++   *needed_out = counter_data[offset + 1];
+ }
+ 
+ VkResult pvr_GetQueryPoolResults(VkDevice _device,
+@@ -411,6 +409,8 @@ VkResult pvr_GetQueryPoolResults(VkDevice _device,
+       const uint32_t query_idx = firstQuery + i;
+       bool is_available = pvr_query_is_available(pool, query_idx);
+       uint64_t count;
++      uint64_t count2 = 0;
++      uint32_t avail_idx = 1;
+ 
+       if (flags & VK_QUERY_RESULT_WAIT_BIT && !is_available) {
+          result = pvr_wait_for_available(device, pool, query_idx);
+@@ -426,7 +426,8 @@ VkResult pvr_GetQueryPoolResults(VkDevice _device,
+          break;
+ 
+       case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+-         pvr_xfb_query_pool_get_result(device, pool, query_idx, &count);
++         pvr_xfb_query_pool_get_result(device, pool, query_idx, &count, &count2);
++         avail_idx = 2;
+          break;
+ 
+       case VK_QUERY_TYPE_TIMESTAMP: {
+@@ -441,13 +442,16 @@ VkResult pvr_GetQueryPoolResults(VkDevice _device,
+          UNREACHABLE("Unsupported query type");
+       }
+ 
+-      if (is_available || (flags & VK_QUERY_RESULT_PARTIAL_BIT))
++      if (is_available || (flags & VK_QUERY_RESULT_PARTIAL_BIT)) {
+          pvr_write_query_to_buffer(data, flags, 0, count);
+-      else
++         if (pool->query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT)
++            pvr_write_query_to_buffer(data, flags, 1, count2);
++      } else {
+          result = VK_NOT_READY;
++      }
+ 
+       if (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT)
+-         pvr_write_query_to_buffer(data, flags, 1, is_available);
++         pvr_write_query_to_buffer(data, flags, avail_idx, is_available);
+ 
+       data += stride;
+    }
+-- 
+2.47.3
+

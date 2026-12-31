@@ -1,0 +1,17 @@
+Board: 36.29.52.182 (K1)
+Mesa base: 58359c2
+Caselist: union of E012 (436) and E102 (498) = 531 unique cases
+
+Round A (132 standard patches, no experimental) [684.5s]:
+  Fail: 60
+  NotSupported: 200
+  Pass: 147
+  QualityWarning: 9
+  Timeout: 115
+
+Round B (132 standard + 6 EXP-* experimental) [689.2s]:
+  Fail: 102
+  NotSupported: 138
+  Pass: 167
+  QualityWarning: 9
+  Timeout: 115

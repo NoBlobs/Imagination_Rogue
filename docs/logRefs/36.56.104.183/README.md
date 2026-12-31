@@ -17,5 +17,6 @@
 | [E010](E010-display-and-desktops.md) | 2026-12-29 | Do games, compositors and desktops work on the display of the K3? | Yes, after fixes in Mesa, Linux and the firmware: fourteen patches of Mesa, one of `powervr`, and the power domains and the USB of the K3. 0 A.D. is still very slow, cause unknown |
 | [E011](E011-register-copies.md) | 2026-12-29 | Why did arithmetic and loop shaders spend time in `mbyp` copies, and how much faster are they without them? | NIR out-of-SSA virtual register copies plus a dead no-op check in `pco_ra.c`. Fixed in `patchs-performance/16-register-copies`: `mad 64` 264.9 -> 104.9 ms, `present-heavy` 6.8 -> 8.5 fps, 3000 random shaders and all suites pass |
 | [E012](E012-full-vulkan-cts.md) | 2026-12-30 | Full Vulkan CTS (`vk-default`, 3,214,543 cases) | 695,175 Pass (99.94% of executed), 2,518,932 NotSupported, 436 non-Pass (299 Fail, 72 Crash, 30 DeviceLost, 26 Timeout, 9 QW), 44 resets; 403 shared with BXE-2-32 |
+| [E013](E013-cts-failures-recheck.md) | 2026-12-30 | Re-check of all 531 `E012`/`E102` failures on Mesa `58359c2` without vs. with `EXP-*` | No exp: 150 Pass, 9 QW, 200 NS, 65 Fail, 107 Timeout, 0 Crash. With exp: 169 Pass (+22 fragment subgroups), 103 Fail (+40 render-to-single-sampled), 0 Crash |
 
 The raw data is in [data/](data/).

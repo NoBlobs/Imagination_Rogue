@@ -117,8 +117,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# Mesa main, "iris: fix autostrip_state initialization and setting" (2026-12-23).
-BASE = "f725b21c8d5"
+# Mesa main, "ir3: Use cat.u32 with half sources for NIR's pack_*_2x16_split." (2026-12-30).
+BASE = "58359c2"
 
 # patchs-* groups next to the script, with NN-name folders (upstream) inside;
 # and EXP-name folders (experiments) next to the script.
@@ -126,13 +126,23 @@ BASE = "f725b21c8d5"
 # Each entry has the first and the last number that it applies: the bug fixes
 # from 17 on change code of the other two groups.
 GROUPS = (
-    ("patchs-bug-fix", 1, 16),
-    ("patchs-vk1.4", 1, 99),
-    ("patchs-performance", 1, 99),
-    ("patchs-bug-fix", 17, 99),
-    ("patchs-native", 1, 99),
+    ("patches-bugs-fix", 1, 16),
+    ("patches-new-features", 1, 21),
+    ("patches-new-features-emulate", 22, 25),
+    ("patches-new-features", 26, 36),
+    ("patches-platform", 2, 2),
+    ("patches-performance", 1, 16),
+    ("patches-bugs-fix", 17, 22),
+    ("patches-platform", 1, 1),
+    ("patches-bugs-fix", 24, 99),
+    ("patches-new-features", 38, 99),
+    ("patches-performance", 17, 99),
+    ("patches-new-features-emulate", 26, 99),
+    ("patches-new-features-1.2", 1, 99),
+    ("patches-new-features-1.2-emulate", 1, 99),
+    ("patches-platform", 3, 99),
 )
-GROUP_RE = re.compile(r"^patchs-")
+GROUP_RE = re.compile(r"^patches-")
 FOLDER_RE = re.compile(r"^\d\d-")
 EXP_DIR = HERE / "patches-experimental"
 EXP_PREFIX = "EXP-"
@@ -190,10 +200,11 @@ def exp_folders(names):
 
 def collect_patches(exp=()):
     """Return the list of patches in application order."""
-    found = {g.name for g in HERE.iterdir() if g.is_dir() and GROUP_RE.match(g.name)}
+    found = {g.name for g in HERE.iterdir()
+             if g.is_dir() and GROUP_RE.match(g.name) and g.name != EXP_DIR.name}
     known = {g for g, _, _ in GROUPS}
     if found != known:
-        sys.exit("error: the patchs-* folders are not the ones of GROUPS: "
+        sys.exit("error: the patches-* folders are not the ones of GROUPS: "
                  + ", ".join(sorted(found ^ known)))
     dirs = [d for g, first, last in GROUPS for d in sorted((HERE / g).iterdir())
             if d.is_dir() and FOLDER_RE.match(d.name)

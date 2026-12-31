@@ -1,20 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From dc8ff265a6b281cb5d44d3e4b64fae241ffa563f Mon Sep 17 00:00:00 2001
 From: Thalles Campagnani <thallescampagnani@gmail.com>
-Date: Fri, 25 Dec 2026 06:39:27 -0300
+Date: Wed, 30 Dec 2026 22:45:56 -0300
 Subject: [PATCH] pco: use F16SOP for the arithmetic with 16-bit floats
-
-shaderFloat16 was done with 32-bit operations and a conversion after each
-one, so it was slower than 32-bit floats.
-
-F16SOP calculates two sums of two products of 16 bits in one group, and
-takes as long as one 32-bit operation. Add the instruction, and a pass that
-puts two operations that don't depend on each other in one F16SOP. Values
-that stay in a loop or come from an if are kept in the two halves of one
-register, and the operands read the halves directly.
-
-Each product and each sum is rounded, like the operations of NIR, so no
-result changes. ffma has only one rounding and still uses 32 bits. So do
-shaders that ask for 16-bit denormals or rounding towards zero.
 
 Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
 ---
@@ -34,7 +21,7 @@ Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
  create mode 100644 src/imagination/pco/pco_nir_f16.c
 
 diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
-index c4135625a73..b13b70ecf89 100644
+index 99a45a8..9296d50 100644
 --- a/src/compiler/nir/nir_divergence_analysis.c
 +++ b/src/compiler/nir/nir_divergence_analysis.c
 @@ -952,6 +952,8 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
@@ -47,10 +34,10 @@ index c4135625a73..b13b70ecf89 100644
     case nir_intrinsic_is_null_descriptor: {
        unsigned num_srcs = nir_intrinsic_infos[instr->intrinsic].num_srcs;
 diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
-index be1b9168926..6827ae9f681 100644
+index edb10e3..397b060 100644
 --- a/src/compiler/nir/nir_intrinsics.py
 +++ b/src/compiler/nir/nir_intrinsics.py
-@@ -3386,6 +3386,17 @@ intrinsic("smp_write_pco", src_comp=[16, 4, 4], indices=[SMP_FLAGS_PCO, RANGE, A
+@@ -3402,6 +3402,17 @@ intrinsic("smp_write_pco", src_comp=[16, 4, 4], indices=[SMP_FLAGS_PCO, RANGE, A
  # Performs an alpha test on the given parameters, returning float 0/1 depending on the comparison result.
  intrinsic("alphatst_pco", src_comp=[1, 1, 1], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
  
@@ -68,7 +55,7 @@ index be1b9168926..6827ae9f681 100644
  # Load the current instance's number/id within its slot.
  intrinsic("load_instance_num_pco", dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
  
-@@ -3436,6 +3447,8 @@ index("bool", "scale")
+@@ -3452,6 +3463,8 @@ index("bool", "scale")
  index("bool", "roundzero")
  intrinsic("pack_pco", src_comp=[0], dest_comp=1, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[FORMAT], bit_sizes=[32])
  intrinsic("unpack_pco", src_comp=[1], dest_comp=0, flags=[CAN_ELIMINATE, CAN_REORDER], indices=[FORMAT], bit_sizes=[32])
@@ -78,7 +65,7 @@ index be1b9168926..6827ae9f681 100644
  
  # uvsw_write_pco(offset/address, data)
 diff --git a/src/imagination/pco/meson.build b/src/imagination/pco/meson.build
-index f858be9acd2..73a2748e051 100644
+index f75faf1..d43299b 100644
 --- a/src/imagination/pco/meson.build
 +++ b/src/imagination/pco/meson.build
 @@ -19,6 +19,7 @@ libpowervr_compiler_files = files(
@@ -86,14 +73,14 @@ index f858be9acd2..73a2748e051 100644
    'pco_nir_compute.c',
    'pco_nir_descriptors.c',
 +  'pco_nir_f16.c',
+   'pco_nir_gs.c',
    'pco_nir_io.c',
    'pco_nir_lower_null_descriptors.c',
-   'pco_nir_preamble.c',
 diff --git a/src/imagination/pco/pco_internal.h b/src/imagination/pco/pco_internal.h
-index d208ec7db81..ba732ba3c30 100644
+index 4219d0c..748e7cf 100644
 --- a/src/imagination/pco/pco_internal.h
 +++ b/src/imagination/pco/pco_internal.h
-@@ -1860,7 +1860,11 @@ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+@@ -1868,7 +1868,11 @@ bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
  bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
  bool pco_nir_lower_small_access(nir_shader *shader);
  
@@ -107,7 +94,7 @@ index d208ec7db81..ba732ba3c30 100644
  bool pco_nir_widen_small_io_vars(nir_shader *shader);
  
 diff --git a/src/imagination/pco/pco_isa.py b/src/imagination/pco/pco_isa.py
-index d8e90778e64..1311881d9d4 100644
+index d8e9077..1311881 100644
 --- a/src/imagination/pco/pco_isa.py
 +++ b/src/imagination/pco/pco_isa.py
 @@ -127,6 +127,7 @@ F_UINT7 = field_type('uint7', BaseType.uint, 7)
@@ -175,7 +162,7 @@ index d8e90778e64..1311881d9d4 100644
  # GCMP
  I_GCMP = bit_struct(
 diff --git a/src/imagination/pco/pco_map.h.py b/src/imagination/pco/pco_map.h.py
-index 818ac4b8792..a8834936364 100644
+index 818ac4b..a883493 100644
 --- a/src/imagination/pco/pco_map.h.py
 +++ b/src/imagination/pco/pco_map.h.py
 @@ -204,10 +204,15 @@ enum pco_src_variant pco_igrp_src_variant(const pco_igrp *igrp,
@@ -198,7 +185,7 @@ index 818ac4b8792..a8834936364 100644
  
  static inline
 diff --git a/src/imagination/pco/pco_map.py b/src/imagination/pco/pco_map.py
-index c383d67debe..881eda4ac28 100644
+index af4ea35..40db5c2 100644
 --- a/src/imagination/pco/pco_map.py
 +++ b/src/imagination/pco/pco_map.py
 @@ -926,6 +926,17 @@ encode_map(O_FMAD,
@@ -219,7 +206,7 @@ index c383d67debe..881eda4ac28 100644
  encode_map(O_FRCP,
     encodings=[
        (I_SNGL_EXT, [
-@@ -1965,6 +1976,30 @@ group_map(O_FMAD,
+@@ -1967,6 +1978,30 @@ group_map(O_FMAD,
     dests=[('w[0]', ('0', DEST(0)), 'ft0')]
  )
  
@@ -251,10 +238,10 @@ index c383d67debe..881eda4ac28 100644
     hdr=(I_IGRP_HDR_MAIN, [
        ('oporg', 'p0'),
 diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
-index f686018ffd3..0f877a15236 100644
+index 55a05d7..49b70e2 100644
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
-@@ -685,7 +685,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -780,7 +780,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        NIR_PASS(_, nir, pco_nir_16bit_xfb);
  
     if (!internal)
@@ -263,7 +250,7 @@ index f686018ffd3..0f877a15236 100644
  
     /* Splits the subgroup operations that can be done in two halves. */
     NIR_PASS(_, nir, nir_lower_int64);
-@@ -1157,7 +1157,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1466,7 +1466,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
     if (!internal) {
        /* After the robustness, which has to check the size of the access. */
        NIR_PASS(_, nir, pco_nir_lower_small_access);
@@ -272,7 +259,7 @@ index f686018ffd3..0f877a15236 100644
     }
  
     NIR_PASS(_,
-@@ -1458,7 +1458,10 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+@@ -1781,7 +1781,10 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
      * before it is used, so this has to come after them.
      */
     if (!internal) {
@@ -286,7 +273,7 @@ index f686018ffd3..0f877a15236 100644
        NIR_PASS(_, nir, nir_opt_copy_prop);
 diff --git a/src/imagination/pco/pco_nir_f16.c b/src/imagination/pco/pco_nir_f16.c
 new file mode 100644
-index 00000000000..11c80620bcf
+index 0000000..11c8062
 --- /dev/null
 +++ b/src/imagination/pco/pco_nir_f16.c
 @@ -0,0 +1,987 @@
@@ -1278,7 +1265,7 @@ index 00000000000..11c80620bcf
 +   return progress;
 +}
 diff --git a/src/imagination/pco/pco_nir_io.c b/src/imagination/pco/pco_nir_io.c
-index 8f091359697..8453cea3dcd 100644
+index 8f09135..8453cea 100644
 --- a/src/imagination/pco/pco_nir_io.c
 +++ b/src/imagination/pco/pco_nir_io.c
 @@ -318,7 +318,8 @@ bool pco_nir_prop_access(nir_shader *shader)
@@ -1357,7 +1344,7 @@ index 8f091359697..8453cea3dcd 100644
  
  static const struct glsl_type *widen_type(const struct glsl_type *type)
 diff --git a/src/imagination/pco/pco_ops.py b/src/imagination/pco/pco_ops.py
-index 6b6a91b3994..c0c5312bea2 100644
+index f4231e9..01ef073 100644
 --- a/src/imagination/pco/pco_ops.py
 +++ b/src/imagination/pco/pco_ops.py
 @@ -353,6 +353,10 @@ OM_OFFSET_SD = op_mod_enum('offset_sd', [
@@ -1380,10 +1367,10 @@ index 6b6a91b3994..c0c5312bea2 100644
  O_FRSQ = hw_op('frsq', OM_ALU, 1, 1, [], [[RM_ABS, RM_NEG]])
  O_FLOG = hw_op('flog', OM_ALU, 1, 1, [], [[RM_ABS, RM_NEG]])
 diff --git a/src/imagination/pco/pco_trans_nir.c b/src/imagination/pco/pco_trans_nir.c
-index d09549ab63e..079851517de 100644
+index 5c72009..0881a2c 100644
 --- a/src/imagination/pco/pco_trans_nir.c
 +++ b/src/imagination/pco/pco_trans_nir.c
-@@ -3092,6 +3092,31 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -3129,6 +3129,31 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        instr = lower_alphatst(tctx, dest, src[0], src[1], src[2]);
        break;
  
@@ -1415,7 +1402,7 @@ index d09549ab63e..079851517de 100644
     case nir_intrinsic_isp_feedback_pco:
        instr = lower_isp_feedback(tctx, intr, src[0], src[1]);
        break;
-@@ -3230,6 +3255,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
+@@ -3267,6 +3292,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        break;
     }
  
@@ -1430,3 +1417,6 @@ index d09549ab63e..079851517de 100644
     case nir_intrinsic_as_uniform:
        instr = pco_mov(&tctx->b, dest, src[0]);
        break;
+-- 
+2.47.3
+

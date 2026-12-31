@@ -1,0 +1,90 @@
+From 7fbf64693a57e4dd5a5e2e81300582872fe3a139 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 21:41:30 -0300
+Subject: [PATCH] pvr: enable VK_EXT_mutable_descriptor_type
+
+Support VK_DESCRIPTOR_TYPE_MUTABLE_EXT allocation, host-only descriptor sets,
+and cross-stride CopyDescriptorSet, and advertise VK_EXT_mutable_descriptor_type.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_descriptor_set.c | 15 ++++++++++-----
+ src/imagination/vulkan/pvr_descriptor_set.c      |  5 +++++
+ src/imagination/vulkan/pvr_physical_device.c     |  4 ++++
+ 3 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_descriptor_set.c b/src/imagination/vulkan/pvr_arch_descriptor_set.c
+index a40b4e1..49e3882 100644
+--- a/src/imagination/vulkan/pvr_arch_descriptor_set.c
++++ b/src/imagination/vulkan/pvr_arch_descriptor_set.c
+@@ -443,11 +443,16 @@ void PVR_PER_ARCH(UpdateDescriptorSets)(
+          vk_debug_ignored_stype(sType);
+       }
+ 
+-      assert(src_binding->stage_flags == dst_binding->stage_flags);
+-      if (!src_binding->stage_flags)
+-         continue;
++      const bool is_mutable =
++         src_binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT ||
++         dst_binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
++      if (!is_mutable) {
++         assert(src_binding->stage_flags == dst_binding->stage_flags);
++         if (!src_binding->stage_flags)
++            continue;
+ 
+-      assert(src_binding->stride == dst_binding->stride);
++         assert(src_binding->stride == dst_binding->stride);
++      }
+ 
+       if (vk_descriptor_type_is_dynamic(src_binding->type)) {
+          const unsigned src_desc_offset =
+@@ -476,7 +481,7 @@ void PVR_PER_ARCH(UpdateDescriptorSets)(
+             void *dst_desc_mapping =
+                (uint8_t *)dst_set->mapping + dst_desc_offset;
+ 
+-            memcpy(dst_desc_mapping, src_desc_mapping, src_binding->stride);
++            memcpy(dst_desc_mapping, src_desc_mapping, MIN2(src_binding->stride, dst_binding->stride));
+          }
+       }
+    }
+diff --git a/src/imagination/vulkan/pvr_descriptor_set.c b/src/imagination/vulkan/pvr_descriptor_set.c
+index 3193403..0e791a3 100644
+--- a/src/imagination/vulkan/pvr_descriptor_set.c
++++ b/src/imagination/vulkan/pvr_descriptor_set.c
+@@ -105,6 +105,11 @@ static unsigned pvr_descriptor_size(VkDescriptorType type)
+    case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
+       return 1u;
+ 
++   case VK_DESCRIPTOR_TYPE_MUTABLE_EXT:
++      return MAX3(sizeof(struct pvr_buffer_descriptor),
++                  sizeof(struct pvr_combined_image_sampler_descriptor),
++                  sizeof(struct pvr_image_descriptor));
++
+    default:
+       mesa_loge("Unsupported descriptor type %s.\n",
+                 vk_DescriptorType_to_str(type));
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 8bb5011..3288f91 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -228,6 +228,7 @@ static void pvr_physical_device_get_supported_extensions(
+       .EXT_load_store_op_none = true,
+       .EXT_map_memory_placed = true,
+       .EXT_memory_budget = true,
++      .EXT_mutable_descriptor_type = true,
+       .EXT_non_seamless_cube_map = true,
+       .EXT_physical_device_drm = true,
+       .EXT_primitive_topology_list_restart = true,
+@@ -499,6 +500,9 @@ static void pvr_physical_device_get_supported_features(
+       .memoryMapRangePlaced = false,
+       .memoryUnmapReserve = true,
+ 
++      /* VK_EXT_mutable_descriptor_type */
++      .mutableDescriptorType = true,
++
+       /* VK_EXT_non_seamless_cube_map */
+       .nonSeamlessCubeMap = true,
+ 
+-- 
+2.47.3
+
