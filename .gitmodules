@@ -4,3 +4,12 @@
 [submodule "docsClean_BXM-4-64"]
 	path = docsClean/BXM-4-64
 	url = https://github.com/NoBlobs-docsClean/Imagination_BXM-4-64
+[submodule "patches/linux-upstream"]
+	path = patches/linux-upstream
+	url = https://github.com/torvalds/linux.git
+	shallow = true
+[submodule "patches/mesa-upstream"]
+	path = patches/mesa-upstream
+	url = https://gitlab.freedesktop.org/mesa/mesa.git
+	branch = main
+	shallow = true
