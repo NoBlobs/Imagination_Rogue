@@ -8,15 +8,15 @@ Build and debug
 Applying the patches
 ====================
 
-``patchs/patchs-mesa/apply-patchs.py`` makes the branch ``pvr-bxe-2-32`` in the clone
-``patchs/patchs-mesa/mesa`` again, from the patches:
+``patches/patches-mesa/apply-patches.py`` makes the branch ``pvr-bxe-2-32`` in the clone
+``patches/patches-mesa/mesa`` again, from the patches:
 
 .. code-block:: sh
 
-   cd patchs/patchs-mesa
-   ./apply-patchs.py --dry-run    # only lists the patches
-   ./apply-patchs.py              # the numbered ones
-   ./apply-patchs.py --exp all    # and the EXP-* ones
+   cd patches/patches-mesa
+   ./apply-patches.py --dry-run    # only lists the patches
+   ./apply-patches.py              # the numbered ones
+   ./apply-patches.py --exp all    # and the EXP-* ones
 
 It stops if the clone has changes that are in no patch. ``--force`` discards the **commits** that are in no
 patch, so export them before.
@@ -47,7 +47,7 @@ Running
    export VK_DRIVER_FILES=$HOME/mesa-dev/share/vulkan/icd.d/powervr_mesa_icd.riscv64.json
    vulkaninfo --summary
 
-The driver is not conformant and says so, but ``patchs-vk1.4/37-start-without-variable`` lets the BXE-2-32 and
+The driver is not conformant and says so, but ``patches-vk1.4/37-start-without-variable`` lets the BXE-2-32 and
 the BXM-4-64 start. A Mesa without this patch needs ``PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1``. The kernel module needs
 ``exp_hw_support=1`` (:doc:`/linux-driver/testing-and-workflow`).
 
@@ -109,9 +109,9 @@ Tests
    * - ``testGpuFwVulkan``
      - :doc:`/acceptance-tests/testgpufwvulkan`
    * - ``vk1.4-test``, ``vk1.4-options``
-     - ``patchs-vk1.4/test``: each feature of Vulkan 1.4, required and optional
+     - ``patches-vk1.4/test``: each feature of Vulkan 1.4, required and optional
    * - ``perf-test``
-     - ``patchs-performance/test``: each faster path against the usual one
+     - ``patches-performance/test``: each faster path against the usual one
    * - The conformance tests
      - :doc:`/acceptance-tests/mesa-cts`
 

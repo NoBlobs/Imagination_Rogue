@@ -41,7 +41,7 @@ operations at once, so the last pass puts instructions that fit together in one 
 
 When NIR leaves SSA, values that come from branches or change in loops become virtual
 registers, which PCO read and wrote with separate ``mbyp`` instructions.
-``patchs-performance/16-register-copies`` adds ``pco_opt_vregs()`` right after the first
+``patches-performance/16-register-copies`` adds ``pco_opt_vregs()`` right after the first
 ``pco_opt()`` to read and write virtual registers directly inside a basic block when safe,
 and fixes the no-op ``mbyp`` removal at the end of ``pco_ra`` so copies such as
 ``mbyp r0, r0`` are dropped (:exp:`36.56.104.183/E011`).
@@ -56,8 +56,8 @@ Each invocation has at most 248 temporary registers of 32 bits. What does not fi
 memory (*spilling*), which is slower.
 
 Values that come from an ``if``, or change in a loop, can go to memory too, since
-``patchs-bug-fix/14-spilled-virtual-registers``. Vectors can't. If there are still too many registers when only vectors are left,
-``patchs-bug-fix/10-spilled-vectors`` allocates again, with a register for each component and a new
+``patches-bug-fix/14-spilled-virtual-registers``. Vectors can't. If there are still too many registers when only vectors are left,
+``patches-bug-fix/10-spilled-vectors`` allocates again, with a register for each component and a new
 vector before each use. Before it, the compiler aborted (:exp:`E082`).
 
 **With more than one sample there are fewer.** A fragment task takes the registers of all of
@@ -81,13 +81,13 @@ starts and the GPU hangs:
      - 96
      - 100
 
-``patchs-bug-fix/08-multisample-registers`` limits them. Without the merging of pixels
+``patches-bug-fix/08-multisample-registers`` limits them. Without the merging of pixels
 (``EXP-enable-pixel-merging``) twice as many run, but that is slower than using memory. The BXM-4-64
 uses the same limits, which were not measured there (Q53, :exp:`E083`).
 
 **With a barrier there are fewer too.** A compute task gets its registers when it starts, and keeps them
 while it waits. If the tasks that wait leave no room for another one of their work-group, none of them
-ever goes on and the GPU hangs (:exp:`36.56.104.183/E009`). ``patchs-bug-fix/15-barrier-registers`` has the
+ever goes on and the GPU hangs (:exp:`36.56.104.183/E009`). ``patches-bug-fix/15-barrier-registers`` has the
 limits, for work-groups of more than 32 invocations, which have more than one task. It also puts a fence
 between two shaders with barriers if one of them runs one work-group at a time:
 
@@ -125,7 +125,7 @@ two operations of 16 bits at once (:exp:`E079`).
 Linking without compiling
 =========================
 
-With ``patchs-performance/10-fast-linking``, a pipeline made of libraries is linked by putting
+With ``patches-performance/10-fast-linking``, a pipeline made of libraries is linked by putting
 binaries that already exist one after the other:
 
 .. code-block:: text

@@ -36,7 +36,7 @@ Each position alone is valid for Vulkan. But the same commands must give the sam
 
 ## Fix
 
-`patchs-bug-fix/11-centroid`, in the compiler: a `centroid` input is calculated at the sample of the instance, which is always covered.
+`patches-bug-fix/11-centroid`, in the compiler: a `centroid` input is calculated at the sample of the instance, which is always covered.
 
 The new test `perf-test centroid` draws the same 400 times:
 

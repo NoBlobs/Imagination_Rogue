@@ -3,7 +3,7 @@
 
 # E007: preemption, and what a transfer starts with
 
-2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`). GPU at its default clock.
 
 ## Question
@@ -72,7 +72,7 @@ there. No false alarm in the suites below.
 
 ## A power-off between a geometry and its fragment
 
-With a driver without `patchs-bug-fix/06-power-between-geometry-and-fragment`, `rec-gap` passes 5 of 5: the GPU was off in each of the 8 pauses, and all 512 pages are right. So the state that
+With a driver without `patches-bug-fix/06-power-between-geometry-and-fragment`, `rec-gap` passes 5 of 5: the GPU was off in each of the 8 pauses, and all 512 pages are right. So the state that
 the firmware saves (Q47) is enough here too. `geom-hold` fails with that driver, which shows that the patch was not in it.
 
 ## Preemption

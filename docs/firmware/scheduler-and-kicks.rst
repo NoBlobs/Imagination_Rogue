@@ -122,7 +122,7 @@ Preemption
 
 When a task finds its data master busy with a context of a **lower** priority, the firmware asks the GPU to
 store that job (``frag_csw_request()``, ``cdm_csw_request()``, ``geom_csw_request()``). The host allows it for each data
-master, with ``fw_os_config_flags`` (``ctx_switch`` of the kernel, :doc:`/linux-driver/index`):
+master, with ``fw_os_config_flags``. The :doc:`Linux driver </linux-driver/index>` enables only fragment preemption on K1 and K3 by default. Override with ``powervr.ctx_switch``.
 
 .. list-table::
    :header-rows: 1

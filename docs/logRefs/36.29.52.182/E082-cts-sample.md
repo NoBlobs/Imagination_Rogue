@@ -20,15 +20,15 @@ All of them are in Mesa, none in the firmware. The first run was stopped after 3
 
 | Cases | Cause | Fixed in |
 |---|---|---|
-| 45 crashes, `pipeline.fast_linked_library.stencil.nocolor.*` | Ours: linking a pipeline without color attachments read a blend state that doesn't exist | `patchs-performance/10-fast-linking`, `0003` |
-| 1 crash, `draw.dynamic_rendering.partial_secondary_cmd_buff.*.draw_indirect_byte_count.*` | Mesa main: the barrier event before the draw ended the render without keeping it, and in a secondary command buffer it was executed as if it was a render | `patchs-vk1.4/31-byte-count-draws` |
-| 3 failures, `image.host_image_copy.dispatch_*.linear.*` | Mesa main: `textureSize()` gave half of the size of linear images, so the shader read one texel of each two. The texture state of an image with a stride has the number of levels (1) in the bits where the other images have the base level | `patchs-bug-fix/06-linear-image-size` |
+| 45 crashes, `pipeline.fast_linked_library.stencil.nocolor.*` | Ours: linking a pipeline without color attachments read a blend state that doesn't exist | `patches-performance/10-fast-linking`, `0003` |
+| 1 crash, `draw.dynamic_rendering.partial_secondary_cmd_buff.*.draw_indirect_byte_count.*` | Mesa main: the barrier event before the draw ended the render without keeping it, and in a secondary command buffer it was executed as if it was a render | `patches-vk1.4/31-byte-count-draws` |
+| 3 failures, `image.host_image_copy.dispatch_*.linear.*` | Mesa main: `textureSize()` gave half of the size of linear images, so the shader read one texel of each two. The texture state of an image with a stride has the number of levels (1) in the bits where the other images have the base level | `patches-bug-fix/06-linear-image-size` |
 
 With the fixes, all of the 49 cases pass.
 
 `perf-test link` found one more, which is also in Mesa main: with early fragment tests and write masks of zero for all of the
 attachments, the driver draws the object as opaque. The hardware then doesn't shade what is behind it, and the pixels lose what they
-had. Now these shaders are treated as the ones that read the framebuffer (`patchs-bug-fix/05-masked-attachments`, `perf-test masked`).
+had. Now these shaders are treated as the ones that read the framebuffer (`patches-bug-fix/05-masked-attachments`, `perf-test masked`).
 If at least one attachment is written, the epilog already reads the old values, so that case was right before.
 
 ## Results
@@ -48,11 +48,11 @@ All of them fail again alone, so none is random.
 | Cases | Cause | Fixed in |
 |---|---|---|
 | 2 resets, `write_image_fragment_*` with `r32g32b32a32_sfloat` | Ours, in the firmware: a false alarm of the progress check, see [E084](E084-progress-false-alarm.md) | `src/hwr.c` |
-| 1 reset, `robustness.index_access.draw_indexed_pipeline_robustness_1_vert_frag` | Mesa main: the hardware reads any index that the draw asks for. The number of indices is now limited, by the CPU for direct draws and by the PDS program for indirect ones | `patchs-vk1.4/33-index-buffer-bounds` |
-| 2 crashes, `ssbo.phys.layout.*.row_major_mat4` and `mat3` | Mesa main: addresses are vectors of two words, which live as long as the whole shader (up to 402 registers, of 243) and could not be spilled, so the compiler aborted. If nothing else is left, a new vector is made before each use, and only its components live for long | `patchs-bug-fix/10-spilled-vectors` |
-| 2 fails, `robustness2.*.storage_texel_buffer.no_fmt_qual.null_descriptor.*` | Ours: the bounds check came before the check for null. A null buffer has a size of zero, so it gave the value for "out of bounds", which is (0, 0, 0, 1) without a format | `patchs-vk1.4/32-null-descriptors` |
-| 1 fail, `synchronization2.cross_instance.*.write_ssbo_compute_read_vertex_input.*` | Mesa main: `INDEX_INPUT`, `VERTEX_ATTRIBUTE_INPUT` and `PRE_RASTERIZATION_SHADERS` were not known, so semaphores and barriers with only these stages waited for nothing. 32 of the 70 supported cases around it failed, and all pass now | `patchs-bug-fix/09-synchronization2-stages` |
-| 1 fail, `sampler.view_type.2d_array.format.astc_12x12_srgb_block.*.all_mode_clamp_to_border_custom_0011` | Ours: see below | `patchs-vk1.4/15-astc-and-host-copy` |
+| 1 reset, `robustness.index_access.draw_indexed_pipeline_robustness_1_vert_frag` | Mesa main: the hardware reads any index that the draw asks for. The number of indices is now limited, by the CPU for direct draws and by the PDS program for indirect ones | `patches-vk1.4/33-index-buffer-bounds` |
+| 2 crashes, `ssbo.phys.layout.*.row_major_mat4` and `mat3` | Mesa main: addresses are vectors of two words, which live as long as the whole shader (up to 402 registers, of 243) and could not be spilled, so the compiler aborted. If nothing else is left, a new vector is made before each use, and only its components live for long | `patches-bug-fix/10-spilled-vectors` |
+| 2 fails, `robustness2.*.storage_texel_buffer.no_fmt_qual.null_descriptor.*` | Ours: the bounds check came before the check for null. A null buffer has a size of zero, so it gave the value for "out of bounds", which is (0, 0, 0, 1) without a format | `patches-vk1.4/32-null-descriptors` |
+| 1 fail, `synchronization2.cross_instance.*.write_ssbo_compute_read_vertex_input.*` | Mesa main: `INDEX_INPUT`, `VERTEX_ATTRIBUTE_INPUT` and `PRE_RASTERIZATION_SHADERS` were not known, so semaphores and barriers with only these stages waited for nothing. 32 of the 70 supported cases around it failed, and all pass now | `patches-bug-fix/09-synchronization2-stages` |
+| 1 fail, `sampler.view_type.2d_array.format.astc_12x12_srgb_block.*.all_mode_clamp_to_border_custom_0011` | Ours: see below | `patches-vk1.4/15-astc-and-host-copy` |
 
 ### Border color of ASTC textures
 

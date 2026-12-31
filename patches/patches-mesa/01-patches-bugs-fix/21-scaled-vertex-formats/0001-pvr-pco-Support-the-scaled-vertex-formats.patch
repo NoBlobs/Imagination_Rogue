@@ -1,0 +1,155 @@
+From 3aaf6a90e1c4b4338fa96e54b1d27f859f57ba46 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:35 -0300
+Subject: [PATCH] pvr, pco: Support the scaled vertex formats
+
+OpenGL has them, for example in GL_SHORT without normalization, which
+glamor uses. Without them, Zink converts the vertices on the CPU for
+every draw. Read them as integers and convert them in the shader. Only
+R8G8_SSCALED was supported.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir_pvfio.c       | 13 +++++++++---
+ src/imagination/vulkan/pvr_arch_formats.c | 26 +++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/src/imagination/pco/pco_nir_pvfio.c b/src/imagination/pco/pco_nir_pvfio.c
+index ec2964b..3bb7b8d 100644
+--- a/src/imagination/pco/pco_nir_pvfio.c
++++ b/src/imagination/pco/pco_nir_pvfio.c
+@@ -230,13 +230,14 @@ static nir_def *unpack_from_format(nir_builder *b,
+    }
+ 
+    /* Special case: can't be unpacked with op, need bit-unpacking instead. */
+-   else if (util_format_is_pure_integer(format)) {
++   else if (util_format_is_pure_integer(format) ||
++            util_format_is_scaled(format)) {
++      const bool is_uint = desc->channel[0].type == UTIL_FORMAT_TYPE_UNSIGNED;
+       nir_def *(*nir_bitfield_extract_imm)(nir_builder *,
+                                            nir_def *,
+                                            uint32_t,
+                                            uint32_t) =
+-         util_format_is_pure_uint(format) ? nir_ubitfield_extract_imm
+-                                          : nir_ibitfield_extract_imm;
++         is_uint ? nir_ubitfield_extract_imm : nir_ibitfield_extract_imm;
+ 
+       for (unsigned u = 0; u < desc->nr_channels; ++u) {
+          unsigned dword = desc->channel[u].shift / 32;
+@@ -245,6 +246,12 @@ static nir_def *unpack_from_format(nir_builder *b,
+ 
+          unpacked_comps[u] =
+             nir_bitfield_extract_imm(b, packed_comps[dword], offset, size);
++
++         /* The scaled formats are integers that the shader reads as floats. */
++         if (util_format_is_scaled(format)) {
++            unpacked_comps[u] = is_uint ? nir_u2f32(b, unpacked_comps[u])
++                                        : nir_i2f32(b, unpacked_comps[u]);
++         }
+       }
+    }
+ 
+diff --git a/src/imagination/vulkan/pvr_arch_formats.c b/src/imagination/vulkan/pvr_arch_formats.c
+index fe68973..48dd8d8 100644
+--- a/src/imagination/vulkan/pvr_arch_formats.c
++++ b/src/imagination/vulkan/pvr_arch_formats.c
+@@ -90,16 +90,21 @@ static const struct pvr_format pvr_format_table[] = {
+    FORMAT(B5G5R5A1_UNORM,      A1R5G5B5,     VTR_),
+    FORMAT(R8_UNORM,            U8,           VTRI),
+    FORMAT(R8_SNORM,            S8,           VTRI),
++   FORMAT(R8_USCALED,          U8,           V___),
++   FORMAT(R8_SSCALED,          S8,           V___),
+    FORMAT(R8_UINT,             U8,           VTRI),
+    FORMAT(R8_SINT,             S8,           VTRI),
+    FORMAT(R8G8_UNORM,          U8U8,         VTRI),
+    FORMAT(R8G8_SNORM,          S8S8,         VTRI),
+    FORMAT(R8G8_SSCALED,        S8S8,         V___),
++   FORMAT(R8G8_USCALED,        U8U8,         V___),
+    FORMAT(R8G8_UINT,           U8U8,         VTRI),
+    FORMAT(R8G8_SINT,           S8S8,         VTRI),
+    FORMAT(R8G8B8_UINT,         U8U8U8,       VTR_),
+    FORMAT(R8G8B8A8_UNORM,      U8U8U8U8,     VTRI),
+    FORMAT(R8G8B8A8_SNORM,      S8S8S8S8,     VTRI),
++   FORMAT(R8G8B8A8_USCALED,    U8U8U8U8,     V___),
++   FORMAT(R8G8B8A8_SSCALED,    S8S8S8S8,     V___),
+    FORMAT(R8G8B8A8_UINT,       U8U8U8U8,     VTRI),
+    FORMAT(R8G8B8A8_SINT,       S8S8S8S8,     VTRI),
+    FORMAT(R8G8B8A8_SRGB,       U8U8U8U8,     _TR_),
+@@ -121,19 +126,27 @@ static const struct pvr_format pvr_format_table[] = {
+    FORMAT(R10G10B10A2_UINT,    A2R10B10G10,  VTRI),
+    FORMAT(R16_UNORM,           U16,          VTRI),
+    FORMAT(R16_SNORM,           S16,          VTRI),
++   FORMAT(R16_USCALED,         U16,          V___),
++   FORMAT(R16_SSCALED,         S16,          V___),
+    FORMAT(R16_UINT,            U16,          VTRI),
+    FORMAT(R16_SINT,            S16,          VTRI),
+    FORMAT(R16_FLOAT,           F16,          VTRI),
+    FORMAT(R16G16_UNORM,        U16U16,       VTRI),
+    FORMAT(R16G16_SNORM,        S16S16,       VTRI),
++   FORMAT(R16G16_USCALED,      U16U16,       V___),
++   FORMAT(R16G16_SSCALED,      S16S16,       V___),
+    FORMAT(R16G16_UINT,         U16U16,       VTRI),
+    FORMAT(R16G16_SINT,         S16S16,       VTRI),
+    FORMAT(R16G16_FLOAT,        F16F16,       VTRI),
+    FORMAT(R16G16B16_SNORM,     S16S16S16,    VTR_),
++   FORMAT(R16G16B16_USCALED,   U16U16U16,    V___),
++   FORMAT(R16G16B16_SSCALED,   S16S16S16,    V___),
+    FORMAT(R16G16B16_UINT,      U16U16U16,    VTR_),
+    FORMAT(R16G16B16_SINT,      S16S16S16,    VTR_),
+    FORMAT(R16G16B16A16_UNORM,  U16U16U16U16, VTRI),
+    FORMAT(R16G16B16A16_SNORM,  S16S16S16S16, VTRI),
++   FORMAT(R16G16B16A16_USCALED, U16U16U16U16, V___),
++   FORMAT(R16G16B16A16_SSCALED, S16S16S16S16, V___),
+    FORMAT(R16G16B16A16_UINT,   U16U16U16U16, VTRI),
+    FORMAT(R16G16B16A16_SINT,   S16S16S16S16, VTRI),
+    FORMAT(R16G16B16A16_FLOAT,  F16F16F16F16, VTRI),
+@@ -200,16 +213,21 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+    FORMAT(B5G5R5A1_UNORM, A1R5G5B5, U8),
+    FORMAT(R8_UNORM, U8, U8),
+    FORMAT(R8_SNORM, S8, S8),
++   FORMAT(R8_USCALED, U8, INVALID),
++   FORMAT(R8_SSCALED, S8, INVALID),
+    FORMAT(R8_UINT, U8, UINT8),
+    FORMAT(R8_SINT, S8, SINT8),
+    FORMAT(R8G8_UNORM, U8U8, U8),
+    FORMAT(R8G8_SNORM, S8S8, S8),
+    FORMAT(R8G8_SSCALED, S8S8, INVALID),
++   FORMAT(R8G8_USCALED, U8U8, INVALID),
+    FORMAT(R8G8_UINT, U8U8, UINT8),
+    FORMAT(R8G8_SINT, S8S8, SINT8),
+    FORMAT(R8G8B8_UINT, U8U8U8, UINT8),
+    FORMAT(R8G8B8A8_UNORM, U8U8U8U8, U8),
+    FORMAT(R8G8B8A8_SNORM, S8S8S8S8, S8),
++   FORMAT(R8G8B8A8_USCALED, U8U8U8U8, INVALID),
++   FORMAT(R8G8B8A8_SSCALED, S8S8S8S8, INVALID),
+    FORMAT(R8G8B8A8_UINT, U8U8U8U8, UINT8),
+    FORMAT(R8G8B8A8_SINT, S8S8S8S8, SINT8),
+    FORMAT(R8G8B8A8_SRGB, U8U8U8U8, F16),
+@@ -230,19 +248,27 @@ static const struct pvr_pbe_format pvr_pbe_format_table[] = {
+    FORMAT(R10G10B10A2_UINT, U32, U1010102),
+    FORMAT(R16_UNORM, U16, U16),
+    FORMAT(R16_SNORM, S16, S16),
++   FORMAT(R16_USCALED, U16, INVALID),
++   FORMAT(R16_SSCALED, S16, INVALID),
+    FORMAT(R16_UINT, U16, UINT16),
+    FORMAT(R16_SINT, S16, SINT16),
+    FORMAT(R16_FLOAT, F16, F16),
+    FORMAT(R16G16_UNORM, U16U16, U16),
+    FORMAT(R16G16_SNORM, S16S16, S16),
++   FORMAT(R16G16_USCALED, U16U16, INVALID),
++   FORMAT(R16G16_SSCALED, S16S16, INVALID),
+    FORMAT(R16G16_UINT, U16U16, UINT16),
+    FORMAT(R16G16_SINT, S16S16, SINT16),
+    FORMAT(R16G16_FLOAT, F16F16, F16),
+    FORMAT(R16G16B16_SNORM, S16S16S16, S16),
++   FORMAT(R16G16B16_USCALED, U16U16U16, INVALID),
++   FORMAT(R16G16B16_SSCALED, S16S16S16, INVALID),
+    FORMAT(R16G16B16_UINT, U16U16U16, UINT16),
+    FORMAT(R16G16B16_SINT, S16S16S16, SINT16),
+    FORMAT(R16G16B16A16_UNORM, U16U16U16U16, U16),
+    FORMAT(R16G16B16A16_SNORM, S16S16S16S16, S16),
++   FORMAT(R16G16B16A16_USCALED, U16U16U16U16, INVALID),
++   FORMAT(R16G16B16A16_SSCALED, S16S16S16S16, INVALID),
+    FORMAT(R16G16B16A16_UINT, U16U16U16U16, UINT16),
+    FORMAT(R16G16B16A16_SINT, S16S16S16S16, SINT16),
+    FORMAT(R16G16B16A16_FLOAT, F16F16F16F16, F16),

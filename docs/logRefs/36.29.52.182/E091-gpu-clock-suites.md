@@ -4,7 +4,7 @@
 # E091: all of the suites at 819.2 MHz, and 1 GHz again
 
 2026-12-25. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2 (sha256 `9d27b85e2fc5891f…`), Linux `7.4.0-00022-gc83ecaf35c99` with
-`patchs/patchs-linux`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). `powervr` loaded with `ctx_switch=0x4`.
+`patches/patches-linux`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). `powervr` loaded with `ctx_switch=0x4`.
 
 ## Question
 

@@ -9,8 +9,8 @@ after a power-off?
 ## Set-up
 
 2026-12-24, K1 (BXE-2-32) and K3 (BXM-4-64), Linux 7.4 with the module of
-`patchs-linux/patchs-vk1.4` (UAPI 1.2.0, called 1.3.0 on that day), Mesa `f725b21` with the local patches, over the serial console.
-Test: `patchs/patchs-mesa/patchs-vk1.4/test`, `timestamps` and `DRIFT=50`.
+`patches-linux/patches-vk1.4` (UAPI 1.2.0, called 1.3.0 on that day), Mesa `f725b21` with the local patches, over the serial console.
+Test: `patches/patches-mesa/patches-vk1.4/test`, `timestamps` and `DRIFT=50`.
 
 ## Observation
 
@@ -34,7 +34,7 @@ clocks do not drift apart in a way that this can measure.
 
 **Found on the way.** The mainline driver did not wait for the firmware after a runtime resume, so the
 time of the host was written before the boot and replaced by the firmware
-(`patchs-linux/patchs-vk1.4/02-wait-for-fw-boot`).
+(`patches-linux/patches-vk1.4/02-wait-for-fw-boot`).
 
 ## Conclusion
 

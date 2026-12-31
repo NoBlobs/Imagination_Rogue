@@ -6,7 +6,7 @@ Kernel integration
 ==================
 
 What Linux 7.4 needs to start the GPU of the K1 and the K3, and how to build it. The patches are in
-``patchs/patchs-linux/``, and ``apply-patchs.py`` puts them on the ``v7.4`` tag, in the branch ``k1-gpu``.
+``patches/patches-linux/``, and ``apply-patches.py`` puts them on the ``v7.4`` tag, in the branch ``k1-gpu``.
 It is one kernel for both boards. What each group adds is in :doc:`index`.
 
 What each SoC needs
@@ -45,13 +45,13 @@ The node of the K1, without the table of frequencies:
    };
 
 * It is under ``multimedia-bus``, whose ``dma-ranges`` map the view of the GPU (``0x80000000 → 0x1_00000000``).
-* ``06-k1-gpu-clock`` sets 819.2 MHz. Without it the GPU stays at the 307.2 MHz that it has after
+* ``01-patches-enable/0012`` sets 819.2 MHz. Without it the GPU stays at the 307.2 MHz that it has after
   reset (:exp:`E091`).
-* ``patchs-performance/01-dvfs`` adds the table: 307.2, 409.6, 491.52, 614.4 and 819.2 MHz. The driver
+* ``06-patches-performance-FWIF1.2/01-dvfs`` adds the table: 307.2, 409.6, 491.52, 614.4 and 819.2 MHz. The driver
   uses it only with ``powervr.dvfs=linux`` or ``powervr.dvfs=firmware`` (:exp:`E097`).
 
 The node of the K3 has the same address and interrupt, ``K3_PMDOMAIN_GPU``, and no table.
-``08-k3-gpu-clock`` sets 1 GHz (:exp:`36.56.104.183/E008`). It needs ``CLK_SET_RATE_UNGATE`` in the clock driver:
+``01-patches-enable/0010–0011`` sets 1 GHz (:exp:`36.56.104.183/E008`). It needs ``CLK_SET_RATE_UNGATE`` in the clock driver:
 if the rate changes with the gate closed, a CPU hangs at the first load of ``powervr``.
 
 The number of the GPU
@@ -64,11 +64,11 @@ files (``powervr/rogue_<b.v.n.c>_v1.fw``).
 Building the kernel
 ===================
 
-With a clone of Linux that has the ``v7.4`` tag in ``patchs/patchs-linux/linux``:
+With a clone of Linux that has the ``v7.4`` tag in ``patches/patches-linux/linux``:
 
 .. code-block:: sh
 
-   cd patchs/patchs-linux && ./apply-patchs.py
+   cd patches/patches-linux && ./apply-patches.py
    cd linux
    make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe defconfig
    make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- O=../build-bxe -j$(nproc) Image modules dtbs

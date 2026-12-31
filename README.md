@@ -8,7 +8,7 @@ Imagination PowerVR Rogue **B-Series** GPUs. It is a clean-room implementation
 and runs under the mainline Linux `powervr` driver and the Mesa `pvr` Vulkan
 driver. The firmware needs only one change in the driver: accepting the BVNC as
 experimental. The patches for the two boards, and the bug fixes found on the way,
-are in [patchs/](#patches).
+are in [patches/](#patches).
 
 | GPU | BVNC | SoC | Board | State |
 |---|---|---|---|---|
@@ -44,8 +44,8 @@ Both GPUs, unless noted:
 | Parameter memory: free list grow, out of memory | works, but see the partial renders below |
 | Hardware recovery (HWR) | works, also for errors of the parameter manager: the job at fault is discarded and reported to the host, with the address of a page fault. Other jobs that are lost with it are reported too |
 | Statistics | GPU utilisation counters and time correlation published for the host |
-| Timestamps of Vulkan | works, with the kernel patch `patchs-vk1.4/03-job-timestamp` |
-| Preemption (context switch) | works for fragments and compute, and is on by default with our kernel patches (`ctx_switch=0xC` of `patchs/patchs-linux/patchs-experimental`). **Compute needs our Mesa**: with another one, load `powervr` with `ctx_switch=0x4`. Both of our suites pass on the BXE-2-32 ([E092](docs/logRefs/36.29.52.182/E092-compute-preemption.md)) and on the BXM-4-64 ([E007](docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md)) |
+| Timestamps of Vulkan | works, with the kernel patch `patches-vk1.4/03-job-timestamp` |
+| Preemption (context switch) | The [Linux patch](patches/patches-linux/03-patches-new-features/) enables fragment preemption on the K1 and K3 by BVNC. See [K1 tests](docs/logRefs/36.29.52.182/E090-fragment-preemption-suites.md) and [K3 tests](docs/logRefs/36.56.104.183/E007-preemption-and-the-start-of-a-transfer.md). |
 | Clock that follows the load | works on the BXE-2-32 only (our device tree has no frequencies for the BXM-4-64 yet), chosen by Linux or by the firmware. **Off by default**, and then the BXE-2-32 stays at 819.2 MHz and the BXM-4-64 at 1 GHz: add `powervr.dvfs=linux` or `powervr.dvfs=firmware` to the command line of the kernel ([E097](docs/logRefs/36.29.52.182/E097-clock-follows-the-load.md)) |
 | Performance counters | work on the BXE-2-32, with `tools/pvr-perf.py` ([E098](docs/logRefs/36.29.52.182/E098-performance-counters.md)) |
 
@@ -54,13 +54,11 @@ Known problems:
 - **Partial renders** need a patch for Mesa: when a frame has so much geometry that the
   parameter memory runs out (`bigpb` from 5 million triangles on the BXE-2-32, 12
   million on the BXM-4-64), Mesa without
-  `patchs/patchs-mesa/patchs-vk1.4/28-partial-render` loses the image
+  `patches/patches-mesa/03-patches-new-features/20-partial-render` loses the image
   ([E073](docs/logRefs/36.29.52.182/E073-partial-render-mesa.md)).
 - **A reset takes innocent work with it.** What runs or waits next to the job at fault can be lost, and its application gets
   `VK_ERROR_DEVICE_LOST` ([E085](docs/logRefs/36.29.52.182/E085-innocent-render-and-unbind.md)).
-- **No preemption of transfers, and geometry is off by default:** urgent work waits for the end of that part of the job that runs. `ctx_switch=0xE` turns
-  geometry on ([E095](docs/logRefs/36.29.52.182/E095-geometry-and-layer-preemption.md)). With a Mesa without our
-  patches, that of compute must be off too (`ctx_switch=0x4`), or programs lose the device.
+- **Only fragments are preempted by default on K1 and K3.** Use [`powervr.ctx_switch`](patches/patches-linux/03-patches-new-features/01-ctx-switch/#boot-time-override) for testing. Urgent work can wait for transfers, geometry and compute jobs. Compute and geometry preemption require additional Mesa support.
 - **Lost contexts:** applications only get `VK_ERROR_DEVICE_LOST` with the kernel patches and
   with the patches for Mesa.
 
@@ -98,8 +96,8 @@ driver sources. Gaps in the specification are sent back as questions in
 docsClean/   functional specifications from the dirty team, one git submodule per GPU (read-only)
 src/         firmware: C23, Makefile, linker script
 src/bvnc/<b.v.n.c>/  per-GPU constants (bvnc.h), sequences (seq.c) and microMIPS assembly (boot.S, vectors.S)
-patchs/patchs-linux/  Linux patches and the script that applies them
-patchs/patchs-mesa/   Mesa patches and the script that applies them
+patches/patches-linux/  Linux patches and the script that applies them
+patches/patches-mesa/   Mesa patches and the script that applies them
 tools/       .fw packer, trace-ID generator, deploy / test / register-probe scripts
 docs/        implementation documentation
 docs/logRefs/<b.v.n.c>/  experiment log of each GPU (E001…)
@@ -145,28 +143,32 @@ Build flags, the toolchain and the experiment knobs are described in
 
 ## Patches
 
+The default kernel series uses UAPI 1.3 with FWIF 1.2 for Vulkan timestamps.
+For FWIF 1.1, use `make -C src FWIF=1.1` and pass `--uapi 1.2` to the Linux
+patch script. The same Mesa build supports both configurations.
+
 | Folder | Content |
 |---|---|
-| [patchs-enable-k1-bxe_2_32](patchs/patchs-linux/patchs-enable-k1-bxe_2_32/README.md) | GPU of the K1: power domain, BVNC, device tree, defconfig |
-| [patchs-enable-k3-bxm_4_64](patchs/patchs-linux/patchs-enable-k3-bxm_4_64/README.md) | the same for the K3, and its UFS, USB and DisplayPort output |
-| [patchs-bug-fix](patchs/patchs-linux/patchs-bug-fix/README.md) | bugs of the `powervr` driver that affect every GPU; three can be triggered without privileges |
-| [patchs-vk1.4](patchs/patchs-linux/patchs-vk1.4/README.md) | UAPI that a Vulkan 1.4 driver needs: reporting lost contexts, timestamps, memory that is cached on the CPU, and asynchronous binds (`VM_BIND`) |
-| [patchs-experimental](patchs/patchs-linux/patchs-experimental/README.md) | `ctx_switch` and `hcs_deadline_ms` parameters |
-| [patchs-performance](patchs/patchs-linux/patchs-performance/README.md) | the clock that follows the load, and the performance counters |
-| `patchs-community-k1`, `-k3`, `-pvr` | series by other authors that are not in mainline yet |
-| [patchs-mesa](patchs/patchs-mesa/README.md) | fixes to the Mesa `pvr` driver, Vulkan 1.4, and [optional paths that are faster](patchs/patchs-mesa/patchs-performance/README.md) |
+| [Linux series](patches/patches-linux/README.md) | Ordered profiles, firmware versions, application instructions and replay tests |
+| [GPU enablement](patches/patches-linux/01-patches-enable/) | K1 and K3 power domains, BVNCs, device trees and defconfig |
+| [Common fixes](patches/patches-linux/02-patches-bugs-fix/) | Twelve fixes for the PowerVR driver |
+| [Clock rates](patches/patches-linux/01-patches-enable/) and [preemption](patches/patches-linux/03-patches-new-features/) | GPU clocks and scheduler controls |
+| [UAPI 1.2](patches/patches-linux/05-patches-new-features-UAPI1.2/) | Lost contexts, CPU-cached memory and asynchronous VM_BIND |
+| [FWIF 1.2](patches/patches-linux/06-patches-performance-FWIF1.2/) and [UAPI 1.3](patches/patches-linux/07-patches-new-features-UAPI1.3-FWIF1.2/) | DVFS and counters, then job timestamps |
+| [Board extras](patches/patches-linux/EXTRA/) | EEPROM, UFS, display and USB |
+| [patches-mesa](patches/patches-mesa/README.md) | fixes to the Mesa `pvr` driver, Vulkan 1.4, and [optional paths that are faster](patches/patches-mesa/05-patches-performance/README.md) |
 
 ## Running on a board
 
 1. Build the kernel. With a clone of Linux that has the `v7.4` tag in
-   `patchs/patchs-linux/linux`, this script creates the branch `k1-gpu`, which is for
+   `patches/patches-linux/linux`, this script creates the branch `k1-gpu`, which is for
    both boards:
 
    ```bash
-   cd patchs/patchs-linux && ./apply-patchs.py
+   cd patches/patches-linux && ./apply-patches.py
    ```
 
-   The READMEs of the two `patchs-enable-*` folders say how to build it.
+   The READMEs of the two `patches-enable-*` folders say how to build it.
 2. Install the firmware where the kernel finds it before the stock location (for the
    K3, change both names to `36.56.104.183`):
 
@@ -182,9 +184,9 @@ Build flags, the toolchain and the experiment knobs are described in
    ```
 
    The kernel log should show `FW version v1.2 (build 1 OS)` and
-   `Initialized powervr 1.2.0 for cac00000.gpu`.
+   `Initialized powervr 1.3.0 for cac00000.gpu`.
 4. For Vulkan, build Mesa with its patches: see
-   [patchs/patchs-mesa/README.md](patchs/patchs-mesa/README.md).
+   [patches/patches-mesa/README.md](patches/patches-mesa/README.md).
 
 `tools/deploy.sh` and the other scripts automate these steps for the K1.
 

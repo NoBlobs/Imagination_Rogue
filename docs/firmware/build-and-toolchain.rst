@@ -258,7 +258,7 @@ Passed via ``make -C src -B EXP="-DNAME[=value]"``:
        for a value that never comes, 2 = an MLIST address that is not mapped
    * - ``EXP_CSW_FORCE``
      - Allow the preemption of geometry, fragments and compute even if the host does not
-       (``ctx_switch=0``)
+       (``fw_os_config_flags = 0``)
    * - ``EXP_WATCHDOG_MS=<n>``
      - Deadline of every job, instead of the one of its context (:exp:`E025`)
    * - ``EXP_FORCED_IDLE_DRAIN``

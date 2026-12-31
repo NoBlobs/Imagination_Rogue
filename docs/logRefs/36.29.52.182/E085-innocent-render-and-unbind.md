@@ -30,12 +30,12 @@ log has the notice.
 ## The kernel driver
 
 **Unbind while in use.** `dev-unbind` failed: files that are open use what the removal frees. Fixed in
-`patchs-bug-fix/08-unbind-while-in-use`. The first version still had an oops in `arch_sync_dma_for_cpu()`: memory was unmapped from DMA
+`patches-bug-fix/08-unbind-while-in-use`. The first version still had an oops in `arch_sync_dma_for_cpu()`: memory was unmapped from DMA
 when the file was closed, after the unbind. Now the removal unmaps all of it.
 
 **Hard reset of a GPU that hangs.** With a test build of the firmware that asks for a GPU restart instead of recovering, `null-threads`
 lost the device. The hard reset waits for the GPU to be idle, and a GPU that hangs never is. Fixed in
-`patchs-bug-fix/09-hard-reset-of-a-hung-gpu`: 5 runs, 5 hard resets, no device lost.
+`patches-bug-fix/09-hard-reset-of-a-hung-gpu`: 5 runs, 5 hard resets, no device lost.
 
 **Hang of the board (test patch only).** The kernel patch `0001` of `testGpuFwLinuxPvr` freed a page after the GPU was off. The
 flush of the MMU failed, and the driver reset a GPU without power, which stops the CPU. Only the tests that load the module again

@@ -1,0 +1,31 @@
+From 536cc6e64f50c85022b7d6df047a213d030b1e46 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 24 Dec 2026 09:24:37 -0300
+Subject: [PATCH] pco: remove the second blend source after blending
+
+The common blend lowering already uses the second source. Remove its
+variable, which has the location of the first color attachment.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index 4c4bee8..70a93ae 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1220,6 +1220,13 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+ 
+       NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+ 
++      /* The second source is only used by the blending. */
++      nir_foreach_shader_out_variable_safe(var, nir)
++      {
++         if (var->data.index)
++            exec_node_remove(&var->node);
++      }
++
+       nir_opt_peephole_select_options peep_opts = {
+          .limit = 0,
+          .discard_ok = true,

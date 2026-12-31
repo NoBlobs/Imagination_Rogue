@@ -1,0 +1,57 @@
+From 6e633f9d5ee242885e0941a677508bc64b6af727 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Tue, 29 Dec 2026 15:58:34 -0300
+Subject: [PATCH] pvr, pco: choose the border color in combined image samplers
+
+With VK_EXT_4444_formats, the shader changed the state of the sampler
+for the formats with the alpha in the high bits. The state has to be in
+shared registers, so each task took a mutex, copied it and waited for
+the texture, and only one of them could sample at a time.
+
+The image is known when a combined image sampler is written: choose the
+border color there. Only separate images and samplers do it in the
+shader.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir_tex.c                | 7 ++++---
+ src/imagination/vulkan/pvr_arch_descriptor_set.c | 7 +++++++
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/imagination/pco/pco_nir_tex.c b/src/imagination/pco/pco_nir_tex.c
+index 9004c69..7c4282e 100644
+--- a/src/imagination/pco/pco_nir_tex.c
++++ b/src/imagination/pco/pco_nir_tex.c
+@@ -555,10 +555,11 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+ 
+    /* The border color is packed for the format of the hardware, which is the
+     * same for alpha in the low and in the high bits. Opaque black has another
+-    * entry for the latter.
++    * entry for the latter. The driver has already selected it in the combined
++    * image samplers, whose state can then be used without copying it.
+     */
+-   if (data->common.formats_4444 && tex->op != nir_texop_txf &&
+-       tex->op != nir_texop_txf_ms && tex->op != nir_texop_lod) {
++   if (data->common.formats_4444 && tex->texture_index != tex->sampler_index &&
++       tex->op != nir_texop_txf && tex->op != nir_texop_txf_ms && tex->op != nir_texop_lod) {
+       nir_def *border =
+          nir_load_smp_meta_pco(b,
+                                1,
+diff --git a/src/imagination/vulkan/pvr_arch_descriptor_set.c b/src/imagination/vulkan/pvr_arch_descriptor_set.c
+index 5f0e69d..49e3882 100644
+--- a/src/imagination/vulkan/pvr_arch_descriptor_set.c
++++ b/src/imagination/vulkan/pvr_arch_descriptor_set.c
+@@ -140,6 +140,13 @@ write_image_sampler(const struct pvr_descriptor_set *set,
+                image_view->sampler_words[i];
+          }
+       }
++
++      /* The index of the border color, see lower_tex() in the compiler. */
++      const uint64_t border =
++         image_sampler_desc.sampler.meta[PCO_SAMPLER_META_BORDER] &
++         image_sampler_desc.image.meta[PCO_IMAGE_META_PCK_INFO];
++      image_sampler_desc.sampler.words[0] |= border << 32;
++      image_sampler_desc.sampler.gather_words[0] |= border << 32;
+    }
+ 
+    memcpy(desc_mapping, &image_sampler_desc, sizeof(image_sampler_desc));

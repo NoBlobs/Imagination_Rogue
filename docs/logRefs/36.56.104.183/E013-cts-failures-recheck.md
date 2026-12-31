@@ -3,7 +3,7 @@
 
 # E013: Vulkan CTS failure re-check (`58359c2`, without vs. with experimental patches)
 
-2026-12-30. BXM-4-64 (`36.56.104.183`, SpacemiT K3 Pico-ITX, 1 GHz), Linux 7.4 with `patchs/patchs-linux`, free firmware v1.2, Mesa `58359c2` with the reorganized `patchs/patchs-mesa` series.
+2026-12-30. BXM-4-64 (`36.56.104.183`, SpacemiT K3 Pico-ITX, 1 GHz), Linux 7.4 with `patches/patches-linux`, free firmware v1.2, Mesa `58359c2` with the reorganized `patches/patches-mesa` series.
 
 ## Question
 

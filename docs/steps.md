@@ -56,7 +56,7 @@ What each one needs before the decision to turn it on by default. Where it says 
 | Linux | Clock that follows the load | `powervr.dvfs=linux` or `powervr.dvfs=firmware`, with `dvfs_min_mhz` and `dvfs_max_mhz` as limits | How much power it saves. Both modes pass the tests on the BXE-2-32 ([E097](logRefs/36.29.52.182/E097-clock-follows-the-load.md)) |
 | Linux | Performance counters | `tools/pvr-perf.py` | Nothing: they are a tool, and stay off when nobody reads them ([E098](logRefs/36.29.52.182/E098-performance-counters.md)) |
 | Linux | The two GPUs | `exp_hw_support=1` | If the driver is ready to stop calling them experimental: more of the CTS |
-| Mesa | The 20 `EXP-*` patches, with Vulkan 1.3 and 1.4 | `apply-patchs.py --exp all` | If more of the CTS passes: both suites and the samples do, on both GPUs. Without them the driver reports Vulkan 1.2 |
+| Mesa | The 20 `EXP-*` patches, with Vulkan 1.3 and 1.4 | `apply-patches.py --exp all` | If more of the CTS passes: both suites and the samples do, on both GPUs. Without them the driver reports Vulkan 1.2 |
 | Mesa | Compressed attachments, one of the 20 | also `PVR_DEBUG=fbc` | If it helps where the memory is the limit: the first test had no gain. A render area not aligned to 16 can lose pixels ([E080](logRefs/36.29.52.182/E080-framebuffer-compression.md)) |
 
 **Memory for depth and stencil on demand** (`ZSBUFFER_BACKING`, [E052](logRefs/36.29.52.182/E052-zsbuffer-on-demand.md)) is on in the firmware, but Mesa and the kernel never ask for it. Only the commands

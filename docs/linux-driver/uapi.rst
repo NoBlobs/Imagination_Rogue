@@ -46,19 +46,20 @@ Versions
      - Linux 7.4
    * - 1.1
      - ``DRM_PVR_DEV_QUERY_FW_INFO_GET``
-     - ``patchs-linux/patchs-community-pvr``
+     - ``patches-linux/00-patches-community-pvr``
    * - 1.2
-     - ``GET_CONTEXT_STATE``, timestamps of jobs, memory cached on the CPU,
-       ``VM_BIND``
-     - ``patchs-linux/patchs-vk1.4``
+     - ``GET_CONTEXT_STATE``, CPU-cached memory, ``VM_BIND``
+     - ``05-patches-new-features-UAPI1.2``
+   * - 1.3
+     - Job timestamps and the firmware timestamp capability flag
+     - ``07-patches-new-features-UAPI1.3-FWIF1.2``
 
-The UAPI and the FWIF both stay at **1.2** for now, one more than the versions of the
-manufacturer, also when something is added. So the version does not say everything
-that a kernel has: see `Finding out what a kernel has`_.
+Folder 07 adds FWIF 1.2 performance features while keeping UAPI 1.2.
+See `Finding out what a kernel has`_.
 
 .. warning::
 
-   What 1.2 adds is **local to this repository**. It was not accepted in Linux, and
+   What 1.2 and 1.3 add is **local to this repository**. It was not accepted in Linux, and
    the numbers, the fields and the version may change. Build the kernel, Mesa and
    the firmware from the same revision.
 
@@ -154,7 +155,7 @@ size of the struct.
    * - ``STATIC_DATA_AREAS_GET``
      - Places in the heaps that are reserved for small programs that all contexts use
    * - ``FW_INFO_GET`` (1.1)
-     - Version of the firmware. Since 1.2 also ``flags``, with what it supports
+     - Version of the firmware. Since 1.3 also ``flags``, with what it supports
 
 Memory
 ======
@@ -221,7 +222,7 @@ timeline. If the ioctl fails, ``jobs.count`` is the index of the job with the er
 Timestamps
 ----------
 
-Since 1.2, ``drm_pvr_job.timestamp_addr`` is the GPU address of a
+Since 1.3, ``drm_pvr_job.timestamp_addr`` is the GPU address of a
 ``struct drm_pvr_job_timestamp``. The firmware writes it when the job ends, before the
 sync objects signal:
 
@@ -300,9 +301,8 @@ For example, for ``VM_BIND``:
 Changing the UAPI
 =================
 
-* The kernel changes only with patches, in ``patchs/patchs-linux/``. The folders of
-  ``patchs-vk1.4`` say why each part exists, and how it was tested.
-* The version stays 1.2. Give each new feature a way to find out if it is there.
+* The kernel changes only with patches, in ``patches/patches-linux/``. Folders 06 and 08 say why each part exists, and how it was tested.
+* Give each new feature a way to find out if it is there.
 * New fields go at the end of a struct, and zero has to mean the old behaviour.
 * Copy the header to ``include/drm-uapi/pvr_drm.h`` of Mesa, as a patch too, and add
   the case to ``testGpuFwLinuxPvr`` (:doc:`/acceptance-tests/testgpufwlinuxpvr`).

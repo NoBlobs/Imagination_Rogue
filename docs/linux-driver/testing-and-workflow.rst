@@ -74,6 +74,11 @@ Scripts in ``tools/``
      - Board
      - Show the performance counters, one line for each job, or the totals of a program with
        ``--summary -- <program>`` (:exp:`E098`)
+   * - ``pvr-top.py``
+     - Board or host
+     - Monitor GPU and per-process activity on a board, or summarize a
+       ``pvr-perf.py`` capture on the host with ``--csv capture.csv``.
+       Keep both scripts in the same directory.
    * - ``oracle.sh``
      - Board
      - The acceptance checks of ``docsClean/board-testing-oracle.md``: boot, Vulkan, power-off, recovery

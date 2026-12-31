@@ -356,7 +356,7 @@ all at ``0``, our kernel patches set ``FRAG`` and ``CDM``). Behaviour on the BXE
   bit 1 (stored). No new workgroup starts, and those that run go to their
   end, so the wait depends on their length. Only the shared registers are saved, by
   a program of the host. With a Mesa without
-  ``patchs-bug-fix/12-compute-context-store`` this program faults at ``0xD0``
+  ``patches-bug-fix/12-compute-context-store`` this program faults at ``0xD0``
   (Q58, :exp:`E092`).
 * **Inter-DM overlap rules**: scheduling blocks a DM while HWR is active,
   when ``DISABLE_DM_OVERLAP`` is set and another DM runs, or while a partial

@@ -4,7 +4,7 @@
 # E100: both suites after the changes for the BXM-4-64
 
 2026-12-26. BXE-2-32 (SpacemiT K1, another board, with 8 GB), our firmware v1.2 (sha256 `191b9e90e9672cd3…`), Linux `7.4.0-00022-gc83ecaf35c99` with
-`patchs/patchs-linux`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). GPU at 307.2 MHz, the default. `ctx_switch=0xC`, the default, unless noted.
+`patches/patches-linux`, Mesa `f725b21c8d5` with all of the patches (`--exp all`). GPU at 307.2 MHz, the default. `ctx_switch=0xC`, the default, unless noted.
 
 ## Question
 
@@ -20,7 +20,7 @@
 | testGpuFwVulkan, recovery, priority, load and benchmarks | 29 of 29. `kill-busy` takes 457 s at this clock |
 | testGpuFwLinuxPvr | 112 of 113; `sys-suspend` cannot run. `soak` 60 s: 2034 rounds, no leak. `fuzz-stream`: 20 replays |
 | Recoveries with `TEST_FW_GPU_RESTART_ON_HWR` | 15 of 15 |
-| `rec-gap` without `patchs-bug-fix/06-power-between-geometry-and-fragment` | 5 of 5, the GPU off in every pause |
+| `rec-gap` without `patches-bug-fix/06-power-between-geometry-and-fragment` | 5 of 5, the GPU off in every pause |
 | `vk1.4-test`, `vk1.4-options`, `perf-test` | 32, 115 and 121 results, all pass |
 
 There was no warning of the kernel, and no reset in `all` or in the priority tests.

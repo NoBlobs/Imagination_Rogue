@@ -29,7 +29,7 @@ writing ``1`` to ``*fwptr(osdata.power_sync_fw_addr)``:
 A render whose fragment is kicked after a power-off keeps its state: the stack
 pointers and catalogue bases go to the HWRTData and the free lists are stored at
 ``OFF_REQ``, and the next kick loads them again (:exp:`E075`). Both GPUs pass without the
-kernel patch ``patchs-bug-fix/06-power-between-geometry-and-fragment``
+kernel patch ``02-patches-bugs-fix/06-power-between-geometry-and-fragment``
 (:exp:`36.56.104.183/E007`), which keeps the GPU on until the fragment is submitted. With this
 firmware it is only a second protection.
 
@@ -115,7 +115,7 @@ Verified in :exp:`E025`:
   that says that it is available, to a GPU address of the client
   (``gpu_write_timestamp()`` in ``src/mmu.c``). The payload of the command is
   **local** (``struct cmd_post_timestamp``): the public header only names the
-  command. The kernel patch is ``patchs-linux/patchs-vk1.4/03-job-timestamp``.
+  command. The kernel patch is ``patches-linux/07-patches-new-features-UAPI1.3-FWIF1.2/01-job-timestamp``.
 * **Utilisation**: accumulates elapsed nanoseconds into
   ``stats_counters[ACTIVE | BLOCKED | IDLE]``, updates
   ``last_word = time | state``, updates ``sysdata.start_idle_time`` on idle,

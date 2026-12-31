@@ -1,0 +1,43 @@
+From 5b1d4c86e0f5f04a097a129d2b94ab05990e46d8 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 21:41:13 -0300
+Subject: [PATCH] pvr, pco: raise maxComputeSharedMemorySize to 32 KiB with
+ spill above 16128 B
+
+Spill compute shared memory above 16128 bytes in pco_nir and raise
+maxComputeSharedMemorySize to 32 KiB.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/pco/pco_nir.c                | 4 ++++
+ src/imagination/vulkan/pvr_physical_device.c | 2 +-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/imagination/pco/pco_nir.c b/src/imagination/pco/pco_nir.c
+index a417101..6932160 100644
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -1221,6 +1221,10 @@ static inline bool should_spill_shmem(const pco_ctx *ctx, unsigned shared_size)
+    /* Dword -> byte granularity. */
+    const unsigned max_shmem = max_shmem_regs << 2u;
+ 
++   /* Reserve headroom for software barrier counters in coefficients (Q67). */
++   if (shared_size > 16128U)
++      return true;
++
+    return ((float)shared_size / (float)max_shmem) > PCO_SHMEM_THRESHOLD;
+ }
+ 
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index 7b3fd2f..cd82eb0 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -785,7 +785,7 @@ static bool pvr_physical_device_get_properties(
+       .maxFragmentCombinedOutputResources = 16U,
+ 
+       /* Compute Shader Limits */
+-      .maxComputeSharedMemorySize = 16U * 1024U,
++      .maxComputeSharedMemorySize = 32U * 1024U,
+       .maxComputeWorkGroupCount = {
+          [0] = (64U * 1024U) - 1,
+          [1] = (64U * 1024U) - 1,

@@ -1,0 +1,47 @@
+From 0e06287eaa1aa74da07dcfe0e1f58a6323b2e218 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Fri, 25 Dec 2026 07:33:47 -0300
+Subject: [PATCH] pvr: split the render for the draws with the count of the
+ transform feedback
+
+vkCmdDrawIndirectByteCountEXT() computes the arguments in a geometry job, and
+the draw has to be in the next one. The barrier event between them ended the
+render: what was drawn before was lost, and in a secondary command buffer
+the event was executed as if it was a render, which crashed.
+
+Split the render instead, as for the other cases.
+
+Fixes dEQP-VK.draw.dynamic_rendering.partial_secondary_cmd_buff.*.
+draw_indirect_byte_count.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 46371f7..de6dca7 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -10133,11 +10133,16 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
+ 
+    pvr_update_draw_state(state, &draw_state);
+ 
+-   result = pvr_cmd_buffer_insert_barrier_event(cmd_buffer,
+-                                                PVR_PIPELINE_STAGE_GEOM_BIT,
+-                                                PVR_PIPELINE_STAGE_GEOM_BIT);
+-   if (result != VK_SUCCESS)
+-      return;
++   /* The draw goes to another geometry job, which reads what this one wrote. The
++    * render is split, because the barrier event of a secondary command buffer
++    * can't be inside of the render of the primary.
++    */
++   if (state->current_sub_cmd &&
++       state->current_sub_cmd->type == PVR_SUB_CMD_TYPE_GRAPHICS) {
++      result = pvr_cmd_buffer_split_render(cmd_buffer);
++      if (result != VK_SUCCESS)
++         return;
++   }
+ 
+    result = pvr_validate_draw_state(cmd_buffer);
+    if (result != VK_SUCCESS)

@@ -1,0 +1,98 @@
+From c6581cee12a1d162d989c1a885a0a29a8fd24ad6 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Sun, 29 Nov 2026 14:27:50 -0300
+Subject: [PATCH] drm/imagination: Enable fragment preemption on SpacemiT K1 and K3
+
+A high-priority render can wait for a long-running fragment job to
+finish. Allow the firmware to preempt fragment work between tiles on
+the BXE-2-32 and BXM-4-64 variants tested on SpacemiT K1 and K3.
+
+Match the full BVNC to leave other cores unchanged. Keep compute and
+geometry preemption disabled as their context stores require additional
+userspace support.
+
+Allow powervr.ctx_switch to select auto (the BVNC default), none,
+all or a list of data masters joined by underscores. For example,
+geometry_compute enables only geometry and compute.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ drivers/gpu/drm/imagination/pvr_fw.c | 58 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/drivers/gpu/drm/imagination/pvr_fw.c b/drivers/gpu/drm/imagination/pvr_fw.c
+index f48718789ae2..c311f2eba389 100644
+--- a/drivers/gpu/drm/imagination/pvr_fw.c
++++ b/drivers/gpu/drm/imagination/pvr_fw.c
+@@ -308,6 +308,63 @@ fw_osinit_init(void *cpu_ptr, void *priv)
+ 	rogue_fwif_compchecks_bvnc_init(&fwif_osinit->rogue_comp_checks.fw_bvnc);
+ }
+ 
++static char pvr_ctx_switch[64] = "auto";
++module_param_string(ctx_switch, pvr_ctx_switch, sizeof(pvr_ctx_switch), 0444);
++MODULE_PARM_DESC(ctx_switch,
++		 "Preemption: auto (default), none, all or names joined by _ (tdm, geometry, fragment, compute)");
++
++static int pvr_parse_ctx_switch(const char *value)
++{
++	char buf[sizeof(pvr_ctx_switch)];
++	char *next = buf, *name;
++	int mask = 0;
++
++	if (!strcmp(value, "auto"))
++		return -1;
++	if (!strcmp(value, "none"))
++		return 0;
++	if (!strcmp(value, "all"))
++		return ROGUE_FWIF_INICFG_OS_CTXSWITCH_DM_ALL;
++
++	if (strscpy(buf, value, sizeof(buf)) < 0)
++		return -EINVAL;
++
++	while ((name = strsep(&next, "_"))) {
++		if (!strcmp(name, "tdm"))
++			mask |= ROGUE_FWIF_INICFG_OS_CTXSWITCH_TDM_EN;
++		else if (!strcmp(name, "geometry"))
++			mask |= ROGUE_FWIF_INICFG_OS_CTXSWITCH_GEOM_EN;
++		else if (!strcmp(name, "fragment"))
++			mask |= ROGUE_FWIF_INICFG_OS_CTXSWITCH_FRAG_EN;
++		else if (!strcmp(name, "compute"))
++			mask |= ROGUE_FWIF_INICFG_OS_CTXSWITCH_CDM_EN;
++		else
++			return -EINVAL;
++	}
++
++	return mask;
++}
++
++static u32 pvr_ctx_switch_flags(struct pvr_device *pvr_dev)
++{
++	int mask = pvr_parse_ctx_switch(pvr_ctx_switch);
++
++	if (mask >= 0)
++		return mask;
++
++	if (mask != -1)
++		dev_warn(pvr_dev->base.dev, "Invalid ctx_switch='%s', using BVNC default\n",
++			 pvr_ctx_switch);
++
++	switch (pvr_gpu_id_to_packed_bvnc(&pvr_dev->gpu_id)) {
++	case PVR_PACKED_BVNC(36, 29, 52, 182):
++	case PVR_PACKED_BVNC(36, 56, 104, 183):
++		return ROGUE_FWIF_INICFG_OS_CTXSWITCH_FRAG_EN;
++	default:
++		return 0;
++	}
++}
++
+ static void
+ fw_osdata_init(void *cpu_ptr, void *priv)
+ {
+@@ -316,6 +373,7 @@ fw_osdata_init(void *cpu_ptr, void *priv)
+ 	struct pvr_fw_mem *fw_mem = &pvr_dev->fw_dev.mem;
+ 
+ 	pvr_fw_object_get_fw_addr(fw_mem->power_sync_obj, &fwif_osdata->power_sync_fw_addr);
++	fwif_osdata->fw_os_config_flags = pvr_ctx_switch_flags(pvr_dev);
+ }
+ 
+ static void

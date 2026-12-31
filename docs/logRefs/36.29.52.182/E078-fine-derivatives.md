@@ -3,7 +3,7 @@
 
 # E078 — Fragment subgroups on the K1: the fine derivatives were coarse
 
-**Question.** The first run of `patchs-mesa/patchs-vk1.4/30-fragment-subgroups` on a board gave wrong quad operations and
+**Question.** The first run of `patches-mesa/patches-vk1.4/30-fragment-subgroups` on a board gave wrong quad operations and
 masks with more invocations than the image. Is it the hardware, the firmware or Mesa?
 
 ## Set-up
@@ -32,7 +32,7 @@ other 3 only in the mask. The reductions count them with the right values.
 ## Conclusion
 
 - The derivatives are a bug of Mesa, for any shader that uses `dFdxFine()` or `dFdyFine()`, not only for the subgroups. Fixed by
-  `patchs-bug-fix/04-fine-derivatives`.
+  `patches-bug-fix/04-fine-derivatives`.
 - The extra invocations are helper invocations: quads that a triangle covers in part. The image has no edge of a triangle, but
   one triangle is much larger than it, so the hardware probably divides it. That division was not observed directly. Vulkan
   allows helper invocations in the subgroup operations. The test was wrong, and now accepts them only in a quad that

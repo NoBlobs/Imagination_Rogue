@@ -1,0 +1,47 @@
+From b3a7480c1b2b5c1c921d2467eefc179a3559d42d Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 14:10:00 -0300
+Subject: [PATCH] pvr: Skip NULL descriptor sets and layouts when binding
+
+With graphics pipeline libraries, unused descriptor set slots in a
+pipeline layout may be VK_NULL_HANDLE and the bound descriptor set may
+be NULL. Guard the dynamic buffer offset loop so binding does not
+dereference a NULL set or set layout.
+
+Fixes dEQP-VK.pipeline.pipeline_library.graphics_library.misc.
+always_null_set_layout.*.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index 5df0738..25f3ae6 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -3190,14 +3190,16 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
+                      pBindDescriptorSetsInfo->pDescriptorSets[u]);
+       unsigned desc_set = u + pBindDescriptorSetsInfo->firstSet;
+ 
+-      const struct pvr_descriptor_set_layout *set_layout =
+-         vk_to_pvr_descriptor_set_layout(
+-            pipeline_layout->set_layouts[desc_set]);
+-
+-      for (unsigned u = 0; u < set_layout->dynamic_buffer_count; ++u) {
+-         set->dynamic_buffers[u].offset =
+-            has_dyn_offs ? pBindDescriptorSetsInfo->pDynamicOffsets[dyn_off++]
+-                         : 0;
++      if (set && pipeline_layout->set_layouts[desc_set]) {
++         const struct pvr_descriptor_set_layout *set_layout =
++            vk_to_pvr_descriptor_set_layout(
++               pipeline_layout->set_layouts[desc_set]);
++
++         for (unsigned u = 0; u < set_layout->dynamic_buffer_count; ++u) {
++            set->dynamic_buffers[u].offset =
++               has_dyn_offs ? pBindDescriptorSetsInfo->pDynamicOffsets[dyn_off++]
++                            : 0;
++         }
+       }
+ 
+       if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {

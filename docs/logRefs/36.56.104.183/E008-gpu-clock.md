@@ -3,7 +3,7 @@
 
 # E008: the GPU at 1000 and 1228.8 MHz, and the first CTS samples
 
-2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), firmware v1.2 (sha256 `fc0a07f69da96f4b…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXM-4-64 (SpacemiT K3, K3 Pico-ITX), firmware v1.2 (sha256 `fc0a07f69da96f4b…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`), `ctx_switch=0xC`.
 
 ## Question
@@ -103,7 +103,7 @@ The register (`0xd42828cc`) shows the new rate and no pending change, so it does
 | Device tree with 1 GHz, `CLK_SET_RATE_UNGATE` on `gpu_clk` (three boots) | works |
 
 After the GPU was used once and its power domain is off, a change stays pending (bit 15) until the domain is on again, and then works.
-The patches are in `patchs-enable-k3-bxm_4_64/08-k3-gpu-clock`, with the results of the suites.
+The patches are in `patches-enable-k3-bxm_4_64/08-k3-gpu-clock`, with the results of the suites.
 
 `systemctl reboot` stops at "Restarting system" on this K3 (twice, once with each device tree) until the power is cycled.
 With `warm` in `/sys/kernel/reboot/mode` it restarts.

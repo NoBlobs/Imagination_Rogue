@@ -18,7 +18,7 @@ The compiler puts the values that don't fit in the registers in memory (it *spil
 instruction that uses two of them got the second one twice. The image depended on which values were chosen, so the shader compiled
 whole and the linked one were different. This is a bug of Mesa main.
 
-`patchs-bug-fix/07-spilled-registers` gives each load and each store its own variable. With it, seeds 1, 3 and 4 pass. The new test `spill` compares with the CPU, but it passes with the old driver too, so it doesn't show this bug.
+`patches-bug-fix/07-spilled-registers` gives each load and each store its own variable. With it, seeds 1, 3 and 4 pass. The new test `spill` compares with the CPU, but it passes with the old driver too, so it doesn't show this bug.
 
 ## Hang with several samples: too many registers
 
@@ -63,7 +63,7 @@ A Mesa with the limit of 768, which turned the merging off for the shaders that 
 
 So 384 stays.
 
-**Fix:** `patchs-bug-fix/08-multisample-registers`. The limit of a fragment shader is 384 divided by the samples of the pipeline, and what doesn't
+**Fix:** `patches-bug-fix/08-multisample-registers`. The limit of a fragment shader is 384 divided by the samples of the pipeline, and what doesn't
 fit goes to memory. If the samples aren't known (dynamic state, or a library that is linked later) it uses the most that the GPU has, 4.
 
 With the fix, 210, 240 and 320 values are right with 4 samples (`spill`: 110 ms in the GPU, 35 ms with 1 sample), and `link` passes with all of

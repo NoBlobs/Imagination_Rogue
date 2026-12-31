@@ -8,7 +8,7 @@ had never run on this GPU. Are the results the same?
 
 ## Set-up
 
-2026-12-23, K3 Pico-ITX, Linux 7.4 with all the patches of `patchs/patchs-linux`, Mesa `f725b21`
+2026-12-23, K3 Pico-ITX, Linux 7.4 with all the patches of `patches/patches-linux`, Mesa `f725b21`
 with the local patches, firmware of E071 (build C). `bigpb-rta` is the local test of E069.
 
 ## Observation

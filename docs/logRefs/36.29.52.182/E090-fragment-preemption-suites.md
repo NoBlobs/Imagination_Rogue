@@ -3,7 +3,7 @@
 
 # E090: all of the suites with preemption of the fragments
 
-2026-12-25. BXE-2-32, our firmware v1.2 (sha256 `9d27b85e2fc5891f…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`, Mesa
+2026-12-25. BXE-2-32, our firmware v1.2 (sha256 `9d27b85e2fc5891f…`), Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa
 `f725b21c8d5` with all of the patches (`--exp all`). `powervr` loaded with `ctx_switch=0x4`: only fragment jobs can be preempted.
 
 ## Question
@@ -53,4 +53,4 @@ A user without privileges cannot ask for a high priority, but can ask for a low 
 ## State
 
 Preemption stays **off by default** and experimental: the BXM-4-64 has not run it, and it needs the `ctx_switch` parameter of
-`patchs/patchs-linux/patchs-experimental`.
+`patches/patches-linux/patches-experimental`.

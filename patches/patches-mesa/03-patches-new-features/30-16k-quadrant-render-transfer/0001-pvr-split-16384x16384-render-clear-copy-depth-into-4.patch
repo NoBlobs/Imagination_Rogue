@@ -1,0 +1,628 @@
+From 886f9ba3bfd7b323cae2fda7d09225ab7c494ff4 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Wed, 30 Dec 2026 21:41:13 -0300
+Subject: [PATCH] pvr: split 16384x16384 render/clear/copy/depth into 4x
+ 8192x8192 quadrants
+
+Split >8192x8192 transfers, clears, copies, blits, and color/depth renders
+across up to four 8192x8192 quadrants, disable FBC above 8192, and raise
+maxImageDimension1D/2D/Cube, maxViewportDimensions, and maxFramebufferWidth/Height to 16384.
+
+Signed-off-by: Thalles Campagnani <thallescampagnani@gmail.com>
+---
+ src/imagination/vulkan/pvr_arch_cmd_buffer.c  | 198 +++++++++++++++++-
+ src/imagination/vulkan/pvr_arch_framebuffer.c |   8 +-
+ src/imagination/vulkan/pvr_arch_job_render.c  |   4 +-
+ .../vulkan/pvr_arch_job_transfer.c            | 179 +++++++++++++++-
+ src/imagination/vulkan/pvr_arch_queue.c       |  29 +++
+ src/imagination/vulkan/pvr_cmd_buffer.h       |   9 +
+ src/imagination/vulkan/pvr_formats.c          |   2 +-
+ src/imagination/vulkan/pvr_physical_device.c  |  18 +-
+ 8 files changed, 424 insertions(+), 23 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_arch_cmd_buffer.c b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+index c82e47c..5e6e7d1 100644
+--- a/src/imagination/vulkan/pvr_arch_cmd_buffer.c
++++ b/src/imagination/vulkan/pvr_arch_cmd_buffer.c
+@@ -1091,7 +1091,32 @@ static inline uint32_t pvr_stride_from_pitch(uint32_t pitch, VkFormat vk_format)
+    return pitch / cpp;
+ }
+ 
+-static void pvr_setup_pbe_state(
++static uint64_t pvr_render_quadrant_offset(uint32_t width,
++                                           uint32_t height,
++                                           uint32_t stride,
++                                           enum pvr_memlayout mem_layout,
++                                           VkFormat vk_format,
++                                           uint32_t qx,
++                                           uint32_t qy)
++{
++   const uint64_t bpp = vk_format_get_blocksize(vk_format);
++
++   if (mem_layout == PVR_MEMLAYOUT_TWIDDLED) {
++      const uint32_t pw = util_next_power_of_two(width);
++      const uint32_t ph = util_next_power_of_two(height);
++
++      if (pw > 8192U && ph > 8192U)
++         return (uint64_t)((qx << 1) | qy) * 8192ULL * 8192ULL * bpp;
++      else if (pw > 8192U)
++         return (uint64_t)qx * 8192ULL * ph * bpp;
++      else
++         return (uint64_t)qy * pw * 8192ULL * bpp;
++   }
++
++   return ((uint64_t)qy * 8192ULL * stride + (uint64_t)qx * 8192ULL) * bpp;
++}
++
++static void pvr_setup_pbe_state_quad(
+    const struct pvr_device_info *dev_info,
+    const struct pvr_render_state *rstate,
+    uint32_t mrt_index,
+@@ -1102,7 +1127,9 @@ static void pvr_setup_pbe_state(
+    const uint32_t samples,
+    uint32_t pbe_cs_words[static const ROGUE_NUM_PBESTATE_STATE_WORDS],
+    uint64_t pbe_reg_words[static const ROGUE_NUM_PBESTATE_REG_WORDS],
+-   uint32_t view_index)
++   uint32_t view_index,
++   uint32_t quad_x,
++   uint32_t quad_y)
+ {
+    const struct pvr_image *image = pvr_image_view_get_image(iview);
+    const struct pvr_image_plane *plane =
+@@ -1165,6 +1192,24 @@ static void pvr_setup_pbe_state(
+    surface_params.z_only_render = false;
+    surface_params.down_scale = down_scale;
+ 
++   const uint32_t qx0 = quad_x * 8192U;
++   const uint32_t qy0 = quad_y * 8192U;
++   if (surface_params.width > 8192U || surface_params.height > 8192U) {
++      surface_params.addr = PVR_DEV_ADDR_OFFSET(
++         surface_params.addr,
++         pvr_render_quadrant_offset(surface_params.width,
++                                    surface_params.height,
++                                    surface_params.stride,
++                                    surface_params.mem_layout,
++                                    iview->vk.format,
++                                    quad_x,
++                                    quad_y));
++      surface_params.width = MIN2(surface_params.width - qx0, 8192U);
++      surface_params.height = MIN2(surface_params.height - qy0, 8192U);
++      if (surface_params.mem_layout == PVR_MEMLAYOUT_TWIDDLED)
++         surface_params.stride = surface_params.width;
++   }
++
+    /* Setup render parameters. */
+ 
+    if (mrt_resource->type == USC_MRT_RESOURCE_TYPE_MEMORY) {
+@@ -1224,6 +1269,34 @@ static void pvr_setup_pbe_state(
+                            pbe_reg_words);
+ }
+ 
++static void pvr_setup_pbe_state(
++   const struct pvr_device_info *dev_info,
++   const struct pvr_render_state *rstate,
++   uint32_t mrt_index,
++   const struct usc_mrt_resource *mrt_resource,
++   const struct pvr_image_view *const iview,
++   const VkRect2D *render_area,
++   const bool down_scale,
++   const uint32_t samples,
++   uint32_t pbe_cs_words[static const ROGUE_NUM_PBESTATE_STATE_WORDS],
++   uint64_t pbe_reg_words[static const ROGUE_NUM_PBESTATE_REG_WORDS],
++   uint32_t view_index)
++{
++   pvr_setup_pbe_state_quad(dev_info,
++                            rstate,
++                            mrt_index,
++                            mrt_resource,
++                            iview,
++                            render_area,
++                            down_scale,
++                            samples,
++                            pbe_cs_words,
++                            pbe_reg_words,
++                            view_index,
++                            0U,
++                            0U);
++}
++
+ static struct pvr_render_target *
+ pvr_get_render_target(uint32_t samples, const struct pvr_render_state *rstate)
+ {
+@@ -1717,6 +1790,101 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+       memcpy(job->pbe_reg_words,
+              emit_state.pbe_reg_words,
+              sizeof(job->pbe_reg_words));
++
++      if (rstate->width > 8192U || rstate->height > 8192U) {
++         const uint32_t qx_count = rstate->width > 8192U ? 2U : 1U;
++         const uint32_t qy_count = rstate->height > 8192U ? 2U : 1U;
++         const VkRect2D *ra = &render_pass_info->render_area;
++
++         sub_cmd->quadrant_mask = 0U;
++         for (uint32_t qx = 0U; qx < qx_count; qx++) {
++            for (uint32_t qy = 0U; qy < qy_count; qy++) {
++               const int32_t qx0 = (int32_t)(qx * 8192U);
++               const int32_t qy0 = (int32_t)(qy * 8192U);
++               const int32_t qx1 = qx0 + (int32_t)MIN2(rstate->width - (uint32_t)qx0, 8192U);
++               const int32_t qy1 = qy0 + (int32_t)MIN2(rstate->height - (uint32_t)qy0, 8192U);
++
++               if (ra->offset.x >= qx1 ||
++                   ra->offset.x + (int32_t)ra->extent.width <= qx0 ||
++                   ra->offset.y >= qy1 ||
++                   ra->offset.y + (int32_t)ra->extent.height <= qy0) {
++                  continue;
++               }
++
++               const uint32_t q = (qx << 1) | qy;
++               struct pvr_emit_state q_emit = { 0 };
++               memset(q_emit.tile_buffer_ids, ~0, sizeof(q_emit.tile_buffer_ids));
++
++               q_emit.emit_count = 0;
++               for (uint32_t resource_type = USC_MRT_RESOURCE_TYPE_OUTPUT_REG;
++                    resource_type <= USC_MRT_RESOURCE_TYPE_MEMORY;
++                    resource_type++) {
++                  for (uint32_t i = 0; i < hw_render->eot_surface_count; i++) {
++                     const struct pvr_renderpass_hwsetup_eot_surface *surface =
++                        &hw_render->eot_surfaces[i];
++                     const struct pvr_image_view *iview =
++                        render_pass_info->attachments[surface->attachment_idx];
++                     const struct usc_mrt_resource *mrt_resource =
++                        &hw_render->eot_setup.mrt_resources[surface->mrt_idx];
++                     if (mrt_resource->type != resource_type)
++                        continue;
++                     if (surface->need_resolve &&
++                         surface->resolve_type != PVR_RESOLVE_TYPE_PBE)
++                        continue;
++
++                     q_emit.tile_buffer_ids[q_emit.emit_count] =
++                        mrt_resource->type == USC_MRT_RESOURCE_TYPE_MEMORY
++                           ? mrt_resource->mem.tile_buffer
++                           : ~0;
++                     pvr_setup_pbe_state_quad(
++                        dev_info,
++                        rstate,
++                        q_emit.emit_count,
++                        mrt_resource,
++                        iview,
++                        ra,
++                        surface->need_resolve,
++                        1U,
++                        q_emit.pbe_cs_words[q_emit.emit_count],
++                        q_emit.pbe_reg_words[q_emit.emit_count],
++                        0U,
++                        qx,
++                        qy);
++                     q_emit.emit_count++;
++                  }
++               }
++
++               if (q_emit.emit_count == 0) {
++                  q_emit.emit_count = 1;
++                  pvr_csb_pack (&q_emit.pbe_cs_words[0][1],
++                                PBESTATE_STATE_WORD1,
++                                st) {
++                     st.emptytile = true;
++                  }
++               }
++
++               struct pvr_pds_upload q_pds = { 0 };
++               unsigned pixel_output_width =
++                  pvr_get_pixel_output_width(hw_render, dev_info);
++               result = pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
++                  cmd_buffer,
++                  q_emit.emit_count,
++                  q_emit.pbe_cs_words[0],
++                  q_emit.tile_buffer_ids,
++                  q_emit.layer_size,
++                  pixel_output_width,
++                  &q_pds);
++               if (result != VK_SUCCESS)
++                  return result;
++
++               memcpy(sub_cmd->quad_pbe_reg_words[q],
++                      q_emit.pbe_reg_words,
++                      sizeof(sub_cmd->quad_pbe_reg_words[q]));
++               sub_cmd->quad_pds_pixel_event_offset[q] = q_pds.data_offset;
++               sub_cmd->quadrant_mask |= BITFIELD_BIT(q);
++            }
++         }
++      }
+    }
+ 
+    if (sub_cmd->barrier_load) {
+@@ -1839,6 +2007,32 @@ static VkResult pvr_sub_cmd_gfx_job_init(const struct pvr_device_info *dev_info,
+          job->ds.base_array_layer = ds_iview->vk.base_array_layer;
+          job->ds.layer_size = ds_plane->layer_size;
+ 
++         if (sub_cmd->quadrant_mask != 0U) {
++            const uint32_t ds_w = ds_iview->vk.extent.width;
++            const uint32_t ds_h = ds_iview->vk.extent.height;
++            u_foreach_bit (q, sub_cmd->quadrant_mask) {
++               const uint32_t qx = (q >> 1) & 1U;
++               const uint32_t qy = q & 1U;
++               sub_cmd->quad_ds_offset[q] = pvr_render_quadrant_offset(
++                  ds_w,
++                  ds_h,
++                  job->ds.stride,
++                  ds_image->memlayout,
++                  ds_image->vk.format,
++                  qx,
++                  qy);
++               sub_cmd->quad_ds_width[q] = MIN2(ds_w - qx * 8192U, 8192U);
++               sub_cmd->quad_ds_height[q] = MIN2(ds_h - qy * 8192U, 8192U);
++            }
++            job->ds.height = MIN2(job->ds.height, 8192U);
++            job->ds.physical_extent.width =
++               MIN2(job->ds.physical_extent.width, 8192U);
++            job->ds.physical_extent.height =
++               MIN2(job->ds.physical_extent.height, 8192U);
++            if (ds_image->memlayout == PVR_MEMLAYOUT_TWIDDLED)
++               job->ds.stride = MIN2(job->ds.stride, 8192U);
++         }
++
+          job->ds_clear_value = default_ds_clear_value;
+ 
+          if (hw_render->ds_attach_idx < render_pass_info->clear_value_count) {
+diff --git a/src/imagination/vulkan/pvr_arch_framebuffer.c b/src/imagination/vulkan/pvr_arch_framebuffer.c
+index e0bc337..e29480f 100644
+--- a/src/imagination/vulkan/pvr_arch_framebuffer.c
++++ b/src/imagination/vulkan/pvr_arch_framebuffer.c
+@@ -146,8 +146,8 @@ pvr_arch_render_state_setup(struct pvr_device *device,
+       goto err_finish_render_targets;
+ 
+    result = pvr_arch_ppp_state_create(device,
+-                                      rstate->width,
+-                                      rstate->height,
++                                      MIN2(rstate->width, 8192U),
++                                      MIN2(rstate->height, 8192U),
+                                       &rstate->ppp_state_bo,
+                                       &rstate->ppp_state_size);
+    if (result != VK_SUCCESS)
+@@ -213,8 +213,8 @@ pvr_render_pass_get_scratch_buffer_size(struct pvr_device *device,
+       pass->hw_setup->renders,
+       pass->hw_setup->render_count,
+       pass->max_sample_count,
+-      rstate->width,
+-      rstate->height);
++      MIN2(rstate->width, 8192U),
++      MIN2(rstate->height, 8192U));
+ }
+ 
+ VkResult
+diff --git a/src/imagination/vulkan/pvr_arch_job_render.c b/src/imagination/vulkan/pvr_arch_job_render.c
+index 0b64b21..813a63c 100644
+--- a/src/imagination/vulkan/pvr_arch_job_render.c
++++ b/src/imagination/vulkan/pvr_arch_job_render.c
+@@ -627,8 +627,8 @@ VkResult pvr_arch_render_target_dataset_create(
+    VkResult result;
+ 
+    assert(device->global_free_list);
+-   assert(width <= rogue_get_render_size_max_x(dev_info));
+-   assert(height <= rogue_get_render_size_max_y(dev_info));
++   width = MIN2(width, rogue_get_render_size_max_x(dev_info));
++   height = MIN2(height, rogue_get_render_size_max_y(dev_info));
+    assert(layers > 0 && layers <= PVR_MAX_FRAMEBUFFER_LAYERS);
+ 
+    pvr_arch_rt_mtile_info_init(dev_info, &mtile_info, width, height, samples);
+diff --git a/src/imagination/vulkan/pvr_arch_job_transfer.c b/src/imagination/vulkan/pvr_arch_job_transfer.c
+index 7a36ea9..b9f4e75 100644
+--- a/src/imagination/vulkan/pvr_arch_job_transfer.c
++++ b/src/imagination/vulkan/pvr_arch_job_transfer.c
+@@ -1126,7 +1126,7 @@ static VkResult pvr_pbe_setup(const struct pvr_transfer_cmd *transfer_cmd,
+    uint32_t pbe_setup_words[PVR_TRANSFER_MAX_RENDER_TARGETS *
+                             ROGUE_NUM_PBESTATE_STATE_WORDS];
+    struct pvr_pbe_render_params render_params;
+-   struct pvr_pbe_surf_params surf_params;
++   struct pvr_pbe_surf_params surf_params = { 0 };
+    VkResult result;
+ 
+    if (state->custom_mapping.pass_count > 0U)
+@@ -5859,6 +5859,175 @@ static VkResult pvr_queue_transfer(struct pvr_transfer_ctx *ctx,
+    return VK_SUCCESS;
+ }
+ 
++static uint64_t
++pvr_transfer_quadrant_offset(const struct pvr_transfer_cmd_surface *surf,
++                             uint32_t qx,
++                             uint32_t qy)
++{
++   const uint64_t bpp = vk_format_get_blocksize(surf->vk_format);
++
++   if (surf->mem_layout == PVR_MEMLAYOUT_TWIDDLED) {
++      const uint32_t pw = util_next_power_of_two(surf->width);
++      const uint32_t ph = util_next_power_of_two(surf->height);
++
++      if (pw > 8192U && ph > 8192U)
++         return (uint64_t)((qx << 1) | qy) * 8192ULL * 8192ULL * bpp;
++      else if (pw > 8192U)
++         return (uint64_t)qx * 8192ULL * ph * bpp;
++      else
++         return (uint64_t)qy * pw * 8192ULL * bpp;
++   }
++
++   /* Linear: PBE writes any <= 8192x8192 region with row stride up to 32768 (Q68.5). */
++   return ((uint64_t)qy * 8192ULL * surf->stride + (uint64_t)qx * 8192ULL) * bpp;
++}
++
++static bool pvr_clip_rect_to_quad(const VkRect2D *rect,
++                                  int32_t qx0,
++                                  int32_t qy0,
++                                  int32_t qx1,
++                                  int32_t qy1,
++                                  VkRect2D *out)
++{
++   const int32_t x0 = MAX2(rect->offset.x, qx0);
++   const int32_t y0 = MAX2(rect->offset.y, qy0);
++   const int32_t x1 = MIN2(rect->offset.x + (int32_t)rect->extent.width, qx1);
++   const int32_t y1 = MIN2(rect->offset.y + (int32_t)rect->extent.height, qy1);
++
++   if (x0 >= x1 || y0 >= y1)
++      return false;
++
++   out->offset.x = x0 - qx0;
++   out->offset.y = y0 - qy0;
++   out->extent.width = (uint32_t)(x1 - x0);
++   out->extent.height = (uint32_t)(y1 - y0);
++   return true;
++}
++
++static VkResult pvr_queue_transfer_quadrants(struct pvr_transfer_ctx *ctx,
++                                             struct pvr_transfer_cmd *transfer_cmd,
++                                             struct vk_sync *wait_sync,
++                                             struct vk_sync *signal_sync)
++{
++   const uint32_t qx_count = transfer_cmd->dst.width > 8192U ? 2U : 1U;
++   const uint32_t qy_count = transfer_cmd->dst.height > 8192U ? 2U : 1U;
++
++   if (qx_count == 1U && qy_count == 1U)
++      return pvr_queue_transfer(ctx, transfer_cmd, wait_sync, signal_sync);
++
++   struct pvr_transfer_cmd quads[4];
++   uint32_t quad_count = 0U;
++
++   for (uint32_t qx = 0U; qx < qx_count; qx++) {
++      for (uint32_t qy = 0U; qy < qy_count; qy++) {
++         const int32_t qx0 = (int32_t)(qx * 8192U);
++         const int32_t qy0 = (int32_t)(qy * 8192U);
++         const uint32_t qw = MIN2(transfer_cmd->dst.width - (uint32_t)qx0, 8192U);
++         const uint32_t qh = MIN2(transfer_cmd->dst.height - (uint32_t)qy0, 8192U);
++         const int32_t qx1 = qx0 + (int32_t)qw;
++         const int32_t qy1 = qy0 + (int32_t)qh;
++
++         struct pvr_transfer_cmd sub = *transfer_cmd;
++         if (!pvr_clip_rect_to_quad(&transfer_cmd->scissor,
++                                    qx0,
++                                    qy0,
++                                    qx1,
++                                    qy1,
++                                    &sub.scissor)) {
++            continue;
++         }
++
++         sub.dst.dev_addr = PVR_DEV_ADDR_OFFSET(
++            transfer_cmd->dst.dev_addr,
++            pvr_transfer_quadrant_offset(&transfer_cmd->dst, qx, qy));
++         sub.dst.width = qw;
++         sub.dst.height = qh;
++         if (sub.dst.mem_layout == PVR_MEMLAYOUT_TWIDDLED)
++            sub.dst.stride = qw;
++
++         if (sub.source_count > 0U) {
++            uint32_t out_srcs = 0U;
++            for (uint32_t s = 0U; s < sub.source_count; s++) {
++               struct pvr_transfer_cmd_source src = sub.sources[s];
++               uint32_t out_maps = 0U;
++
++               for (uint32_t m = 0U; m < src.mapping_count; m++) {
++                  const struct pvr_rect_mapping *orig = &src.mappings[m];
++                  VkRect2D clipped_dst;
++                  if (!pvr_clip_rect_to_quad(&orig->dst_rect,
++                                             qx0,
++                                             qy0,
++                                             qx1,
++                                             qy1,
++                                             &clipped_dst)) {
++                     continue;
++                  }
++
++                  struct pvr_rect_mapping mapped = *orig;
++                  const int32_t dx0 = (clipped_dst.offset.x + qx0) - orig->dst_rect.offset.x;
++                  const int32_t dy0 = (clipped_dst.offset.y + qy0) - orig->dst_rect.offset.y;
++                  const int32_t dx1 = dx0 + (int32_t)clipped_dst.extent.width;
++                  const int32_t dy1 = dy0 + (int32_t)clipped_dst.extent.height;
++                  const int32_t orig_dw = (int32_t)orig->dst_rect.extent.width;
++                  const int32_t orig_dh = (int32_t)orig->dst_rect.extent.height;
++                  const int32_t orig_sw = (int32_t)orig->src_rect.extent.width;
++                  const int32_t orig_sh = (int32_t)orig->src_rect.extent.height;
++
++                  int32_t sx0, sx1, sy0, sy1;
++                  if (orig->flip_x) {
++                     sx0 = orig->src_rect.offset.x + (int32_t)((int64_t)(orig_dw - dx1) * orig_sw / orig_dw);
++                     sx1 = orig->src_rect.offset.x + (int32_t)((int64_t)(orig_dw - dx0) * orig_sw / orig_dw);
++                  } else {
++                     sx0 = orig->src_rect.offset.x + (int32_t)((int64_t)dx0 * orig_sw / orig_dw);
++                     sx1 = orig->src_rect.offset.x + (int32_t)((int64_t)dx1 * orig_sw / orig_dw);
++                  }
++                  if (orig->flip_y) {
++                     sy0 = orig->src_rect.offset.y + (int32_t)((int64_t)(orig_dh - dy1) * orig_sh / orig_dh);
++                     sy1 = orig->src_rect.offset.y + (int32_t)((int64_t)(orig_dh - dy0) * orig_sh / orig_dh);
++                  } else {
++                     sy0 = orig->src_rect.offset.y + (int32_t)((int64_t)dy0 * orig_sh / orig_dh);
++                     sy1 = orig->src_rect.offset.y + (int32_t)((int64_t)dy1 * orig_sh / orig_dh);
++                  }
++
++                  mapped.dst_rect = clipped_dst;
++                  mapped.src_rect.offset.x = sx0;
++                  mapped.src_rect.offset.y = sy0;
++                  mapped.src_rect.extent.width = (uint32_t)MAX2(1, sx1 - sx0);
++                  mapped.src_rect.extent.height = (uint32_t)MAX2(1, sy1 - sy0);
++                  src.mappings[out_maps++] = mapped;
++               }
++
++               if (out_maps > 0U) {
++                  src.mapping_count = out_maps;
++                  sub.sources[out_srcs++] = src;
++               }
++            }
++
++            if (out_srcs == 0U)
++               continue;
++            sub.source_count = out_srcs;
++         }
++
++         quads[quad_count++] = sub;
++      }
++   }
++
++   if (quad_count == 0U)
++      return pvr_queue_transfer(ctx, transfer_cmd, wait_sync, signal_sync);
++
++   for (uint32_t i = 0U; i < quad_count; i++) {
++      VkResult result = pvr_queue_transfer(
++         ctx,
++         &quads[i],
++         i == 0U ? wait_sync : NULL,
++         i + 1U == quad_count ? signal_sync : NULL);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   return VK_SUCCESS;
++}
++
+ VkResult pvr_arch_transfer_job_submit(struct pvr_transfer_ctx *ctx,
+                                       struct pvr_sub_cmd_transfer *sub_cmd,
+                                       struct vk_sync *wait_sync,
+@@ -5888,10 +6057,10 @@ VkResult pvr_arch_transfer_job_submit(struct pvr_transfer_ctx *ctx,
+          last_cmd_signal_sync = signal_sync;
+       }
+ 
+-      result = pvr_queue_transfer(ctx,
+-                                  transfer_cmd,
+-                                  first_cmd_wait_sync,
+-                                  last_cmd_signal_sync);
++      result = pvr_queue_transfer_quadrants(ctx,
++                                            transfer_cmd,
++                                            first_cmd_wait_sync,
++                                            last_cmd_signal_sync);
+       if (result != VK_SUCCESS)
+          return result;
+    }
+diff --git a/src/imagination/vulkan/pvr_arch_queue.c b/src/imagination/vulkan/pvr_arch_queue.c
+index 137c6a8..e8cb9ce 100644
+--- a/src/imagination/vulkan/pvr_arch_queue.c
++++ b/src/imagination/vulkan/pvr_arch_queue.c
+@@ -403,6 +403,35 @@ static VkResult pvr_process_graphics_cmd(struct pvr_device *device,
+ {
+    const pvr_dev_addr_t ds_addr = sub_cmd->job.ds.addr;
+ 
++   if (sub_cmd->quadrant_mask != 0U) {
++      u_foreach_bit (q, sub_cmd->quadrant_mask) {
++         memcpy(sub_cmd->job.pbe_reg_words,
++                sub_cmd->quad_pbe_reg_words[q],
++                sizeof(sub_cmd->job.pbe_reg_words));
++         sub_cmd->job.view_state.view[0].pds_pixel_event_data_offset =
++            sub_cmd->quad_pds_pixel_event_offset[q];
++         if (sub_cmd->job.has_depth_attachment ||
++             sub_cmd->job.has_stencil_attachment) {
++            sub_cmd->job.ds.addr =
++               PVR_DEV_ADDR_OFFSET(ds_addr, sub_cmd->quad_ds_offset[q]);
++            sub_cmd->job.ds.height = sub_cmd->quad_ds_height[q];
++            sub_cmd->job.ds.physical_extent.width = sub_cmd->quad_ds_width[q];
++            sub_cmd->job.ds.physical_extent.height = sub_cmd->quad_ds_height[q];
++         }
++
++         VkResult result = pvr_process_graphics_cmd_for_view(device,
++                                                             queue,
++                                                             cmd_buffer,
++                                                             sub_cmd,
++                                                             0U);
++         sub_cmd->job.ds.addr = ds_addr;
++         if (result != VK_SUCCESS)
++            return result;
++      }
++
++      return VK_SUCCESS;
++   }
++
+    u_foreach_bit (view_idx, sub_cmd->view_mask) {
+       VkResult result;
+ 
+diff --git a/src/imagination/vulkan/pvr_cmd_buffer.h b/src/imagination/vulkan/pvr_cmd_buffer.h
+index 8c06af5..0ed3084 100644
+--- a/src/imagination/vulkan/pvr_cmd_buffer.h
++++ b/src/imagination/vulkan/pvr_cmd_buffer.h
+@@ -206,6 +206,15 @@ struct pvr_sub_cmd_gfx {
+ 
+    bool empty_cmd;
+ 
++   /* 4-quadrant split for > 8192x8192 render targets (Q68). */
++   uint8_t quadrant_mask;
++   uint64_t quad_pbe_reg_words[4][PVR_MAX_COLOR_ATTACHMENTS]
++                              [ROGUE_NUM_PBESTATE_REG_WORDS];
++   uint32_t quad_pds_pixel_event_offset[4];
++   uint64_t quad_ds_offset[4];
++   uint32_t quad_ds_width[4];
++   uint32_t quad_ds_height[4];
++
+    /* True if any fragment shader used in this sub command uses atomic
+     * operations.
+     */
+diff --git a/src/imagination/vulkan/pvr_formats.c b/src/imagination/vulkan/pvr_formats.c
+index f90622b..929f3e5 100644
+--- a/src/imagination/vulkan/pvr_formats.c
++++ b/src/imagination/vulkan/pvr_formats.c
+@@ -762,7 +762,7 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
+ 
+    if (usage & render_usage) {
+       const uint32_t max_render_size =
+-         rogue_get_render_size_max(&pdevice->dev_info);
++         rogue_get_texture_extent_max(&pdevice->dev_info);
+ 
+       pImageFormatProperties->maxExtent.width = max_render_size;
+       pImageFormatProperties->maxExtent.height = max_render_size;
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index cd82eb0..3f8bf09 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -717,10 +717,10 @@ static bool pvr_physical_device_get_properties(
+       .deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+       /* deviceName and pipelineCacheUUID are filled below .*/
+ 
+-      .maxImageDimension1D = max_render_size,
+-      .maxImageDimension2D = max_render_size,
++      .maxImageDimension1D = rogue_get_texture_extent_max(dev_info),
++      .maxImageDimension2D = rogue_get_texture_extent_max(dev_info),
+       .maxImageDimension3D = pvr_get_texture_extent_max_z(dev_info),
+-      .maxImageDimensionCube = max_render_size,
++      .maxImageDimensionCube = rogue_get_texture_extent_max(dev_info),
+       .maxImageArrayLayers = rogue_get_render_size_max_z(dev_info),
+       .maxTexelBufferElements = 128U * 1024U * 1024U,
+       .maxUniformBufferRange = 64U * 1024U,
+@@ -809,10 +809,10 @@ static bool pvr_physical_device_get_properties(
+       .maxSamplerAnisotropy = 16.0f, /* Requires samplerAnisotropy */
+       .maxViewports = 1U, /* Requires multiViewport */
+ 
+-      .maxViewportDimensions[0] = max_render_size,
+-      .maxViewportDimensions[1] = max_render_size,
+-      .viewportBoundsRange[0] = -(int32_t)(2U * max_render_size),
+-      .viewportBoundsRange[1] = 2U * max_render_size,
++      .maxViewportDimensions[0] = rogue_get_texture_extent_max(dev_info),
++      .maxViewportDimensions[1] = rogue_get_texture_extent_max(dev_info),
++      .viewportBoundsRange[0] = -(int32_t)(2U * rogue_get_texture_extent_max(dev_info)),
++      .viewportBoundsRange[1] = 2U * rogue_get_texture_extent_max(dev_info),
+ 
+       .viewportSubPixelBits = 0U,
+       .minMemoryMapAlignment = pdevice->ws->page_size,
+@@ -832,8 +832,8 @@ static bool pvr_physical_device_get_properties(
+       .maxInterpolationOffset = 0.5f,
+       .subPixelInterpolationOffsetBits = 4U,
+ 
+-      .maxFramebufferWidth = max_render_size,
+-      .maxFramebufferHeight = max_render_size,
++      .maxFramebufferWidth = rogue_get_texture_extent_max(dev_info),
++      .maxFramebufferHeight = rogue_get_texture_extent_max(dev_info),
+       .maxFramebufferLayers = 256U,
+ 
+       /* Note: update nir_shader_compiler_options.max_samples when changing this. */

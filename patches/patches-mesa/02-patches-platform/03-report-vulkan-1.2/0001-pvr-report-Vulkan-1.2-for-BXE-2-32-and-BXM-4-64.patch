@@ -1,0 +1,114 @@
+From 87706617801ddaf25e351b2f74228ad544e2d526 Mon Sep 17 00:00:00 2001
+From: Thalles Campagnani <thallescampagnani@gmail.com>
+Date: Thu, 31 Dec 2026 02:13:35 -0300
+Subject: [PATCH] pvr: report Vulkan 1.2 for BXE-2-32 and BXM-4-64
+
+Give these two BVNCs a separate API version policy. Keep the version
+override and the startup warning. Do not inherit the CTS version of
+other devices while these GPUs have no recorded conformance approval.
+---
+ src/imagination/vulkan/pvr_physical_device.c | 58 +++++++++++---------
+ 1 file changed, 31 insertions(+), 27 deletions(-)
+
+diff --git a/src/imagination/vulkan/pvr_physical_device.c b/src/imagination/vulkan/pvr_physical_device.c
+index a6a5998..b8f8fb9 100644
+--- a/src/imagination/vulkan/pvr_physical_device.c
++++ b/src/imagination/vulkan/pvr_physical_device.c
+@@ -614,12 +614,36 @@ static void pvr_physical_device_get_supported_features(
+    };
+ }
+ 
+-static uint32_t get_api_version(void)
++static bool pvr_is_spacemit_gpu(const struct pvr_device_info *info)
++{
++   const uint64_t bvnc = pvr_get_packed_bvnc(info);
++   switch (bvnc) {
++   case PVR_BVNC_PACK(36, 29, 52, 182):
++   case PVR_BVNC_PACK(36, 56, 104, 183):
++      return true;
++
++   default:
++      break;
++   }
++
++   return false;
++}
++
++static uint32_t
++pvr_spacemit_api_version(const struct pvr_physical_device *pdevice)
++{
++   return VK_MAKE_API_VERSION(0, 1, 2, VK_HEADER_VERSION);
++}
++
++static uint32_t get_api_version(const struct pvr_physical_device *pdevice)
+ {
+    const uint32_t version_override = vk_get_version_override();
+    if (version_override)
+       return version_override;
+ 
++   if (pvr_is_spacemit_gpu(&pdevice->dev_info))
++      return pvr_spacemit_api_version(pdevice);
++
+    return VK_MAKE_API_VERSION(0, 1, 2, VK_HEADER_VERSION);
+ }
+ 
+@@ -684,7 +708,7 @@ static bool pvr_physical_device_get_properties(
+ 
+    *properties = (struct vk_properties){
+       /* Vulkan 1.0 */
+-      .apiVersion = get_api_version(),
++      .apiVersion = get_api_version(pdevice),
+       .driverVersion = vk_get_driver_version(),
+       .vendorID = pdevice->instance->drirc.debug.force_vk_vendor ?
+                   pdevice->instance->drirc.debug.force_vk_vendor : VK_VENDOR_ID_IMAGINATION,
+@@ -900,12 +924,10 @@ static bool pvr_physical_device_get_properties(
+       .driverID = VK_DRIVER_ID_IMAGINATION_OPEN_SOURCE_MESA,
+       .driverName = "Imagination open-source Mesa driver",
+       .driverInfo = "Mesa " PACKAGE_VERSION MESA_GIT_SHA1,
+-      .conformanceVersion = {
+-         .major = 1,
+-         .minor = 4,
+-         .subminor = 5,
+-         .patch = 3,
+-      },
++      /* An advertised API version does not establish CTS conformance. */
++      .conformanceVersion = pvr_is_spacemit_gpu(dev_info)
++                               ? (VkConformanceVersion){ 0 }
++                               : (VkConformanceVersion){ 1, 4, 5, 3 },
+ 
+       /* VK_EXT_extended_dynamic_state3 */
+       .dynamicPrimitiveTopologyUnrestricted = false,
+@@ -1174,24 +1196,6 @@ static bool pvr_device_is_conformant(const struct pvr_device_info *info)
+    return false;
+ }
+ 
+-/* Devices that work well enough for daily use, although they have not passed
+- * the whole of the CTS. They only get the warning.
+- */
+-static bool pvr_device_is_usable(const struct pvr_device_info *info)
+-{
+-   const uint64_t bvnc = pvr_get_packed_bvnc(info);
+-   switch (bvnc) {
+-   case PVR_BVNC_PACK(36, 29, 52, 182):
+-   case PVR_BVNC_PACK(36, 56, 104, 183):
+-      return true;
+-
+-   default:
+-      break;
+-   }
+-
+-   return false;
+-}
+-
+ /* Minimum required by the Vulkan spec Limits (maxMemoryAllocationSize) */
+ #define PVR_MAX_MEMORY_ALLOCATION_SIZE (1ull << 30)
+ 
+@@ -1287,7 +1291,7 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
+       goto err_pvr_winsys_destroy;
+ 
+    if (!pvr_device_is_conformant(&pdevice->dev_info)) {
+-      if (!pvr_device_is_usable(&pdevice->dev_info) &&
++      if (!pvr_is_spacemit_gpu(&pdevice->dev_info) &&
+           !os_get_option("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER")) {
+          result = vk_errorf(instance,
+                             VK_ERROR_INCOMPATIBLE_DRIVER,

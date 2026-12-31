@@ -3,7 +3,7 @@
 
 # E092: preemption of compute
 
-2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`).
 
 ## Question
@@ -13,7 +13,7 @@ Does the store work here without them?
 
 ## Result
 
-**Yes.** With `patchs-bug-fix/12-compute-context-store` in Mesa and `ctx_switch=0x8` or `0xC`, a compute job is stored, an urgent one runs, and the first one goes on with the right results.
+**Yes.** With `patches-bug-fix/12-compute-context-store` in Mesa and `ctx_switch=0x8` or `0xC`, a compute job is stored, an urgent one runs, and the first one goes on with the right results.
 
 | Urgent dispatch next to a long job, 307.2 MHz | Alone | Without preemption, worst | With it, mean | With it, worst |
 |---|---|---|---|---|

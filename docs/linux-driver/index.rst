@@ -21,7 +21,7 @@ Mesa to the firmware. It does not start the jobs on the GPU: the firmware does
    GPU
 
 These pages describe the driver as this project uses it: Linux 7.4 with the patches of
-``patchs/patchs-linux/``, which make one kernel for the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3).
+``patches/patches-linux/``, which make one kernel for the BXE-2-32 (SpacemiT K1) and the BXM-4-64 (SpacemiT K3).
 
 What the patches add
 ====================
@@ -33,28 +33,38 @@ What the patches add
    * - Group
      - What it has
      - By default
-   * - ``patchs-enable-k1-bxe_2_32``, ``patchs-enable-k3-bxm_4_64``
-     - The power domain, the device tree, the number of each GPU, and the ported K1 HDMI display driver
+   * - ``00-patches-community-pvr``
+     - Firmware version query
      - On
-   * - ``patchs-community-*``
-     - Work of others that is not in Linux yet. ``-pvr`` lets Mesa ask for the version of the firmware,
-       and ``-k3`` has the drivers of the UFS and of the display
+   * - ``01-patches-enable``
+     - Experimental GPU IDs, power domains, device trees, defconfig and initial GPU clock rates
      - On
-   * - ``patchs-bug-fix``
-     - Eleven bugs of the driver. Three of them can be triggered by any program
+   * - ``02-patches-bugs-fix``
+     - Twelve common driver fixes
      - On
-   * - ``patchs-vk1.4``
-     - What Mesa needs for Vulkan 1.4: lost contexts, timestamps, memory cached on the CPU, and
-       changes of the memory map in the order of the queue (``VM_BIND``)
+   * - ``03-patches-new-features``
+     - Context switching
+     - Fragments only on K1 and K3
+   * - ``04-patches-supported``
+     - GPU support promotions for validation
+     - Opt in with ``--supported``
+   * - ``05-patches-new-features-UAPI1.2``
+     - Lost contexts, CPU-cached memory and VM_BIND
      - On
-   * - ``patchs-experimental``
-     - The parameters for the preemption
-     - Fragments and compute
-   * - ``patchs-performance``
-     - The clock that follows the load, and the performance counters
-     - Off
+   * - ``06-patches-performance-FWIF1.2``
+     - Dynamic clocks and counters
+     - Fixed clock, counters off
+   * - ``07-patches-new-features-UAPI1.3-FWIF1.2``
+     - Job timestamps with supporting firmware
+     - On
+   * - ``08-patches-experimental``
+     - Hard context switch deadline
+     - Opt in with ``--until 08``
+   * - ``EXTRA/``
+     - EEPROM, UFS, display and USB
+     - On
 
-Only the first group is needed to start the GPU. All of the results of this project are with all of the groups.
+Use ``--numbered-only`` to omit board extras or ``--review`` for 00 and 02 alone.
 The display of the K3 and the ported HDMI display of the K1 were added on 2026-12-29: the results before
 :exp:`36.56.104.183/E010` don't have them.
 
@@ -75,11 +85,12 @@ They are read when the module is loaded, also from the command line of the kerne
      - 0
      - 1 is **required**: the driver still calls both GPUs experimental
    * - ``ctx_switch``
-     - ``0xC``
-     - What can be preempted: ``0x2`` geometry, ``0x4`` fragments, ``0x8`` compute. Compute and geometry need
-       our Mesa (:exp:`E092`, :exp:`E095`)
+     - ``auto``
+     - Select by BVNC, use ``none`` or ``all``, or join engine names with underscores.
+       Example: ``powervr.ctx_switch=geometry_fragment_compute``. The fourth name is ``tdm``.
+       Geometry and compute require matching Mesa fixes. Numeric masks are invalid.
    * - ``hcs_deadline_ms``
-     - 0
+     - 0 (folder 08 only)
      - Resets the GPU if a preemption takes longer. The job that is stopped is lost (:exp:`E096`)
    * - ``dvfs``
      - ``fixed``

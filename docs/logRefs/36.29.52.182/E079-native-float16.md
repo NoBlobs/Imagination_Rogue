@@ -9,7 +9,7 @@ does it make 16-bit floats faster?
 ## Set-up
 
 2026-12-25, K1 (BXE-2-32), our firmware as in E077, Mesa `f725b21` with all of the patches, with and without
-`patchs-mesa/EXP-native-float16`. The patch puts two additions, products, sums of products, minimums or maximums of 16 bits in one
+`patches-mesa/EXP-native-float16`. The patch puts two additions, products, sums of products, minimums or maximums of 16 bits in one
 instruction, and keeps the values in the two halves of a register. A new test, `half-ops` of `vk1.4-options`, compares 16
 shapes of expressions with the CPU: the results have to be exact.
 

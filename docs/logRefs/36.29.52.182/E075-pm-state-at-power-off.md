@@ -9,7 +9,7 @@ parameter manager when the host powers the GPU off, as the answer to Q47 says?
 ## Set-up
 
 2026-12-25, K1 (BXE-2-32), Linux 7.4. The kernel that was installed does **not** have the workaround
-`patchs-bug-fix/06-power-between-geometry-and-fragment`, so the GPU is really powered off. The test is `rec-gap` of
+`patches-bug-fix/06-power-between-geometry-and-fragment`, so the GPU is really powered off. The test is `rec-gap` of
 `testGpuFwLinuxPvr`, with a recording of `testGpuFwVulkan multiframe`: it submits each geometry alone, waits 150 ms,
 and then submits the fragment.
 

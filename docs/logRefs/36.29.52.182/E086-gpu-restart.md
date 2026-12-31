@@ -32,7 +32,7 @@ With this, `hwr-storm` passes, but `hwr-pm` stopped the driver, and only a reset
 1. The GPU was idle, and its runtime suspend started. It disables the interrupt, which waits for the interrupt handler.
 2. The handler was processing the request of the restart, which first resumes the GPU. That waits for the suspend.
 
-The growth and the reconstruction of free lists take the same path. Fixed in `patchs-bug-fix/10-irq-handler-waits-for-suspend`.
+The growth and the reconstruction of free lists take the same path. Fixed in `patches-bug-fix/10-irq-handler-waits-for-suspend`.
 
 ## Result
 

@@ -104,7 +104,7 @@ Run on 2026-12-26 with the firmware v1.2 (sha256 ``fc0a07f69da96f4b…``) and th
 * ``hwr``: 20 of 20. 15 of them also pass with the test firmware whose recoveries all fail and end in a GPU restart; the
   other 5 did not run with it;
 * ``fwcmd``, with the test-only kernel patches: 35 of 35;
-* ``rec-gap`` also passes without ``patchs-bug-fix/06-power-between-geometry-and-fragment``, with the GPU off between each
+* ``rec-gap`` also passes without ``02-patches-bugs-fix/06-power-between-geometry-and-fragment``, with the GPU off between each
   geometry and its fragment;
 * ``soak``: 300 s, 10555 rounds, 177707 checks, no leak; ``fuzz-stream``: 20 mutated replays.
 
@@ -129,16 +129,16 @@ Tests of 2026-12-25 that found something
      - ``src/pm.c`` (:exp:`E085`)
    * - ``dev-unbind``
      - The driver could not be unbound while in use
-     - ``patchs-bug-fix/08-unbind-while-in-use``
+     - ``02-patches-bugs-fix/10-unbind-while-in-use``
    * - ``null-threads``, with a firmware that asks for a restart
      - The driver gave up the hard reset of a GPU that hangs, and the device was lost
-     - ``patchs-bug-fix/09-hard-reset-of-a-hung-gpu``
+     - ``02-patches-bugs-fix/09-hard-reset-of-a-hung-gpu``
    * - ``hwr-storm``, with the same firmware
      - After the restart, the firmware forgot the jobs that waited, and they never ended
      - ``src/sched.c`` (:exp:`E086`)
    * - ``hwr-pm``, with the same firmware
      - The IRQ handler of the driver and a runtime suspend waited for each other
-     - ``patchs-bug-fix/10-irq-handler-waits-for-suspend``
+     - ``02-patches-bugs-fix/11-irq-handler-waits-for-suspend``
 
 Older bugs that it found
 ------------------------

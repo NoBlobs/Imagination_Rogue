@@ -10,7 +10,7 @@ compiles the shaders, writes the commands for the GPU, and gives them to the ker
 OpenGL and OpenGL ES run on top of it, with Zink.
 
 These pages describe the driver as this project uses it: Mesa ``main`` at
-``f725b21c8d5`` with the patches of ``patchs/patchs-mesa/``, on the BXE-2-32 and the
+``f725b21c8d5`` with the patches of ``patches/patches-mesa/``, on the BXE-2-32 and the
 BXM-4-64. Mesa has its own page about the driver:
 `PowerVR <https://docs.mesa3d.org/drivers/powervr.html>`_.
 
@@ -36,18 +36,18 @@ What the patches add
    * - Group
      - What it has
      - By default
-   * - ``patchs-bug-fix``
+   * - ``patches-bug-fix``
      - 13 bugs of the driver. The last two are for the preemption of compute and geometry
      - On
-   * - ``patchs-vk1.4``
+   * - ``patches-vk1.4``
      - 36 folders: what Vulkan 1.3 and 1.4 require, and optional features, up to ``robustBufferAccess2``
      - The code is there, but not reported
-   * - ``patchs-performance``
+   * - ``patches-performance``
      - 10 folders: a pipeline cache, multi draw, dynamic states, pipeline libraries, multisampling that stays in the tiles
      - In part
    * - ``EXP-*``
      - 20 patches that turn the new features on
-     - Off: ``apply-patchs.py --exp all``
+     - Off: ``apply-patches.py --exp all``
 
 .. list-table::
    :header-rows: 1

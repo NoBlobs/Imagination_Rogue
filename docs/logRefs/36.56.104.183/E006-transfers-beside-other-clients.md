@@ -84,7 +84,7 @@ still selected. **Not run on a board yet.**
 A write through old translations can also reach pages that went back to the kernel. Reading the driver for this showed a bug of
 its own: `pvr_mmu_flush_exec()` returns at once when another thread has just taken the flush flags, so the pages are freed before
 the flush. With the real function in a model with 8 threads, 233 of 12000 unmaps returned too early, and none with the fix
-([`07-mmu-flush-race`](../../../patchs/patchs-linux/patchs-bug-fix/07-mmu-flush-race/README.md)). Neither is proven to be the
+([`07-mmu-flush-race`](../../../patches/patches-linux/patches-bug-fix/07-mmu-flush-race/README.md)). Neither is proven to be the
 cause of the panic.
 
 ## Conclusion

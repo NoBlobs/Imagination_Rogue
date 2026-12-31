@@ -3,7 +3,7 @@
 
 # E095: preemption of geometry and of renders with several layers
 
-2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`, Mesa `f725b21c8d5` with
+2026-12-26. BXE-2-32 (SpacemiT K1, Banana Pi BPI-F3), our firmware v1.2, Linux `7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`, Mesa `f725b21c8d5` with
 all of the patches (`--exp all`). GPU at 819.2 MHz.
 
 ## Question
@@ -45,4 +45,4 @@ For the layers, the state of the resumed layer (`CR_ISP_RENDER`, `0x0298`, `0x01
 ## The default
 
 Geometry stays off by default (`ctx_switch=0xC`). With it on, all of the 93 tests of testGpuFwVulkan pass: 64 of `all`, and the other 29 with recovery, priorities and benchmarks. The suite of the driver (111 of 111, [E097](E097-clock-follows-the-load.md)) and the sample of the CTS (1996 of 1996) pass too. It needs
-`patchs-bug-fix/13-geometry-context-store` in Mesa. With another Mesa, a geometry that is stored goes on with shared registers of zero. The BXM-4-64 has not run any of this.
+`patches-bug-fix/13-geometry-context-store` in Mesa. With another Mesa, a geometry that is stored goes on with shared registers of zero. The BXM-4-64 has not run any of this.

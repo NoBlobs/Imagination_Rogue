@@ -291,7 +291,7 @@ the PDS after the store program) and `CDM_CONTEXT_LOAD_PDS0` (the resume). The h
 7. **Has a compute store ever worked** with these GPUs in what you have seen? With which host, and what was different there?
 8. Is it different on the BXM-4-64, apart from the core mask?
 
-**Implemented:** the firmware changes between the state buffers A and B, and the corrections are in `patchs-bug-fix/12-compute-context-store`. Preemption of compute needs this Mesa: with an
+**Implemented:** the firmware changes between the state buffers A and B, and the corrections are in `patches-bug-fix/12-compute-context-store`. Preemption of compute needs this Mesa: with an
 older one the store still faults.
 
 #### Q57 — Which errors of the parameter manager end in a GPU restart, and how are they found? (answered in `085e960`: a poll that ends without its value, or a page fault of the PM; recovery at once: [E093](logRefs/36.29.52.182/E093-pm-errors.md))
@@ -360,7 +360,7 @@ BXE-2-32 the limit is exactly 384 registers for all of the samples: 2 x 192 and 
 2. **BXM-4-64** (depth of 256): is it 768? This firmware doesn't write `BCAST[0x4050]` there, because of Q46 item 2. Does it change the limit?
 3. **Other tasks:** do vertex and compute tasks that run at the same time make it smaller?
 
-**Implemented** in Mesa (`patchs-bug-fix/08-multisample-registers`): 384, because merging with some values in memory is faster than 768 without it.
+**Implemented** in Mesa (`patches-bug-fix/08-multisample-registers`): 384, because merging with some values in memory is faster than 768 without it.
 The BXM-4-64 uses the same limits, not measured there.
 
 #### Q52 — Sample positions (`0x0FA0` and `0x0FA8`): which jobs write them, and with what? (answered in `6007b5e`: a render writes only `0x0FA8`, a transfer only with several samples; implemented in E076)
@@ -505,7 +505,7 @@ both GPUs, with a page fault at address 0 or a hang
 3. **Both GPUs:** is the answer the same for the BXE-2-32 and the BXM-4-64?
 
 **Assumption until answered:** the SLC is flushed and nothing else is kept. A kernel patch
-(`patchs-bug-fix/06-power-between-geometry-and-fragment`) keeps the GPU on between the two jobs.
+(`patches-bug-fix/06-power-between-geometry-and-fragment`) keeps the GPU on between the two jobs.
 
 **Answer (`6007b5e`, `power-management.md`):** implemented in [E075](logRefs/36.29.52.182/E075-pm-state-at-power-off.md), with one difference: the catalogue bases go to `*_last_cat_base`. Not run on the BXM-4-64.
 

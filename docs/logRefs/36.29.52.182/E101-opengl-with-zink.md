@@ -4,8 +4,8 @@
 # E101: OpenGL with Zink
 
 2026-12-26. BXE-2-32 (SpacemiT K1, 8 GB, GPU at 819.2 MHz) and BXM-4-64 (SpacemiT K3, GPU at 1 GHz), our firmware v1.2, Linux
-`7.4.0-00022-gc83ecaf35c99` with `patchs/patchs-linux`. The Vulkan driver is Mesa `f725b21c8d5` with all of the patches (`--exp all`). Zink and EGL are
-the ones of Arch Linux, Mesa 26.3.1. The test is [`gl-test`](../../../patchs/patchs-mesa/patchs-performance/test/gl-test.c), without a window.
+`7.4.0-00022-gc83ecaf35c99` with `patches/patches-linux`. The Vulkan driver is Mesa `f725b21c8d5` with all of the patches (`--exp all`). Zink and EGL are
+the ones of Arch Linux, Mesa 26.3.1. The test is [`gl-test`](../../../patches/patches-mesa/patches-performance/test/gl-test.c), without a window.
 
 ## Question
 
@@ -14,18 +14,18 @@ Until now only the version that Zink reports was known. Does it draw the right p
 ## Result
 
 **Yes, after two fixes.** Mesa chooses Zink when the kernel driver is `powervr`, without `MESA_LOADER_DRIVER_OVERRIDE`. With
-`patchs-vk1.4/37-start-without-variable` no variable is needed. Without that patch and without the variable, no Vulkan device is found.
+`patches-vk1.4/37-start-without-variable` no variable is needed. Without that patch and without the variable, no Vulkan device is found.
 
 | Driver | BXE-2-32, OpenGL | BXE-2-32, ES | BXM-4-64, OpenGL | BXM-4-64, ES |
 |---|---|---|---|---|
 | Before | 9 pass, 6 fail | 11 pass, 6 fail | not run | not run |
-| With `patchs-performance/11-fully-dynamic-states` | 15 pass, 2 skip | 17 pass | 15 pass, 2 skip | 17 pass |
+| With `patches-performance/11-fully-dynamic-states` | 15 pass, 2 skip | 17 pass | 15 pass, 2 skip | 17 pass |
 
 The software renderer of Mesa passes all of them, so the test is right. The two skips are compute shaders in OpenGL and geometry shaders, which are missing.
 
 ## The two bugs
 
-Both were in our `patchs-performance/05-dynamic-states`, which compiles the shaders in the first draw if a dynamic state changes them. Zink makes nearly all states dynamic.
+Both were in our `patches-performance/05-dynamic-states`, which compiles the shaders in the first draw if a dynamic state changes them. Zink makes nearly all states dynamic.
 
 - **Blending and color masks did nothing.** If all of the blend state is dynamic, the runtime of Mesa doesn't fill `vk_graphics_pipeline_state::cb`. The code took that
   for a pipeline without blending.

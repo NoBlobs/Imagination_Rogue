@@ -48,7 +48,7 @@ BXM-4-64, whose specification describes another check.
 
 - **Not run on the K3.**
 - `partial-render` and `pb-contexts` lose the image of renders that run out of parameter memory. The Mesa on the board
-  was built before `patchs-vk1.4/28-partial-render`, which fixes that (E073).
+  was built before `patches-vk1.4/28-partial-render`, which fixes that (E073).
 - A compute job in which nothing moves (0.4 s in the specification) was not tested.
 - `hwr-matrix`: the fragment that is discarded signals its fence without an error, and its context is not reported as innocent.
 

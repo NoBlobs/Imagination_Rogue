@@ -9,7 +9,7 @@ Does other work survive?
 ## Set-up
 
 2026-12-23, K1 (BXE-2-32), firmware of E071 (build C). Kernel 7.4 with and without
-`patchs-vk1.4/01-context-state`, which marks lost contexts. `testGpuFwVulkan` group `hwr`, with the
+`patches-vk1.4/01-context-state`, which marks lost contexts. `testGpuFwVulkan` group `hwr`, with the
 context state read by an `LD_PRELOAD` shim, and the `hwr` tests of `testGpuFwLinuxPvr`.
 
 `hwr-fault` and `hwr-3d-fault` used an index that wrapped to a mapped address, so they never
