@@ -1,0 +1,50 @@
+From 2b0b98c5b8cd154be3e6ffb8c76e0906b8b05ecc Mon Sep 17 00:00:00 2001
+From: NoBlobs <noreply@github.com>
+Date: Fri, 1 Jan 2027 20:52:15 -0300
+Subject: [PATCH] loader: select Zink by default for PowerVR
+
+Select Zink in the DRI loader so EGL, GLX and GBM see it before choosing their screen setup. Keep the DRM descriptor available through the existing Gallium path and preserve explicit overrides.
+
+Generated-by: LLM
+---
+ src/loader/loader.c    | 8 ++++++++
+ src/loader/meson.build | 4 ++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/src/loader/loader.c b/src/loader/loader.c
+index babf20a5dc..bad619864f 100644
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -828,6 +828,14 @@ loader_get_driver_for_fd(int fd)
+    if (!driver)
+       driver = loader_get_kernel_driver_name(fd);
+ 
++#ifdef HAVE_ZINK
++   /* Use Zink for PowerVR before the frontend chooses its screen type. */
++   if (driver && strcmp(driver, "powervr") == 0) {
++      free(driver);
++      return strdup("zink");
++   }
++#endif
++
+    return driver;
+ }
+ 
+diff --git a/src/loader/meson.build b/src/loader/meson.build
+index 876ad9fd22..dff2f329ae 100644
+--- a/src/loader/meson.build
++++ b/src/loader/meson.build
+@@ -37,6 +37,10 @@ endif
+ loader_c_args = [
+   '-DUSE_DRICONF',
+ ]
++if with_gallium_zink
++  loader_c_args += '-DHAVE_ZINK'
++endif
++
+ libloader = static_library(
+   'loader',
+   ['loader_dri_helper.c', 'loader.c', sha1_h],
+-- 
+2.98.0
+

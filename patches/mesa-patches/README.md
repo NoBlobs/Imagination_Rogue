@@ -32,7 +32,7 @@ The default branch remains `pvr-bxe-2-32`.
 
 ## Physical device API version
 
-The 136 standard patches report Vulkan 1.2 at group 02 and 1.3 at groups
+The standard patches report Vulkan 1.2 at group 02 and 1.3 at groups
 06 and 10 for BXE-2-32 and BXM-4-64. Group 14 upgrades to 1.4 when the DRM
 winsys reports timestamp support. Otherwise it retains 1.3. Other BVNCs
 retain the upstream default. The Mesa version override takes precedence.
@@ -41,6 +41,18 @@ These checkpoints affect `VkPhysicalDeviceProperties.apiVersion`. The loader
 and instance version can differ. For the two target BVNCs, the driver keeps
 its non-conformance warning and returns `0.0.0.0` for `conformanceVersion`
 pending formal validation. See [Phase B](plan.md#phase-b-version-reporting).
+
+## OpenGL and OpenGL ES
+
+Group 14 also selects Zink in Mesa's DRI loader when it identifies a PowerVR
+render device and Mesa was built with Zink. Builds that ship both components
+include `zink` in `-Dgallium-drivers` and `imagination` in `-Dvulkan-drivers`,
+with EGL and the desired OpenGL APIs enabled. Install the Vulkan driver and its
+manifest in the normal loader search path so Zink can find it.
+
+After loading the kernel module manually, start a new application or EGL test.
+OpenGL and OpenGL ES contexts report the versions supported by Zink on the
+Vulkan device. No driver-selection override is required on the PowerVR path.
 
 | Group | Series | Patch files | Cumulative |
 |---|---:|---:|---:|
@@ -57,7 +69,7 @@ pending formal validation. See [Phase B](plan.md#phase-b-version-reporting).
 | [`11-patches-new-features-UAPI1.3-FWIF1.2`](11-patches-new-features-UAPI1.3-FWIF1.2/) | 1 | 2 | 135 |
 | [`12-patches-new-features-emulate-UAPI1.3-FWIF1.2`](12-patches-new-features-emulate-UAPI1.3-FWIF1.2/) | 0 | 0 | 135 |
 | [`13-patches-performance-UAPI1.3-FWIF1.2`](13-patches-performance-UAPI1.3-FWIF1.2/) | 0 | 0 | 135 |
-| [`14-patches-platform-UAPI1.3-FWIF1.2`](14-patches-platform-UAPI1.3-FWIF1.2/) | 1 | 1 | 136 |
+| [`14-patches-platform-UAPI1.3-FWIF1.2`](14-patches-platform-UAPI1.3-FWIF1.2/) | 2 | 2 | 137 |
 
 The following catalog records earlier testing. Its folder numbers and
 experimental switches refer to the series at the time of those tests.
